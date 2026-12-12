@@ -1,7 +1,8 @@
 # Release: build runyard for the hosts (Linux x86-64, statically linked with musl, so it runs on
 # any of them without a toolchain) and for macOS on Apple silicon (aarch64), and publish them on
 # GitHub Releases with SHA256SUMS and a signed build provenance (artifact attestation).
-# Runs on a tag vX.Y.Z pushed by hand; the tag must equal the version in Cargo.toml, CHANGELOG.md
+# Runs on a tag vX.Y.Z pushed by hand (never on a -DEV version, which main carries between
+# releases: the release pull request drops it); the tag must equal the version in Cargo.toml, CHANGELOG.md
 # must have its section (the release notes), and each binary must be a release build of the
 # tagged commit. Run by hand (workflow_dispatch) it is a dry run: the same builds and checks, as
 # development builds, and nothing is published. Meant for the public repository, whose
