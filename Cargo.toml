@@ -1,6 +1,6 @@
 [package]
 name = "runyard"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines"

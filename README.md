@@ -136,6 +136,6 @@ install.sh            installs a release binary after checking its SHA-256
 
 ## 8. License and security
 
-runyard is licensed under the MIT License ([LICENSE](LICENSE)).
+runyard is licensed under the MIT License ([LICENSE](LICENSE)). Releases and their changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Please report security problems privately through GitHub's "Report a vulnerability" on this repository's Security tab, not in a public issue.

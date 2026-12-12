@@ -126,12 +126,16 @@ impl Sandbox {
     pub fn s(&self, rel: &str) -> String {
         self.p(rel).to_string_lossy().into_owned()
     }
+    /// Write a file in one rename: the fake commands read these files while a test changes
+    /// them, and must never see one half-written (an empty state file reads as "inactive").
     pub fn set(&self, rel: &str, text: &str) {
         let p = self.p(rel);
         if let Some(d) = p.parent() {
             let _ = fs::create_dir_all(d);
         }
-        if let Err(e) = fs::write(&p, text) {
+        let mut tmp = p.clone().into_os_string();
+        tmp.push(".new");
+        if let Err(e) = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, &p)) {
             panic!("{}: {e}", p.display());
         }
     }
