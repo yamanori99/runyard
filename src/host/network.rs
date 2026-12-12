@@ -19,7 +19,7 @@ use super::Paths;
 use crate::sys;
 use std::fs;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Always denied: private and shared address space, link-local, multicast, broadcast.
 pub const DENY: &[&str] = &[
@@ -288,30 +288,91 @@ fn observe(conf: &sys::Conf) -> Result<Seen, String> {
     Ok((subnets(&a.stdout), setting(conf)?, gw))
 }
 
+/// What one datagram to an address met: refused by the access lists (EPERM, at once), or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    Refused,
+    Sent,
+    /// Refused for another reason (no route, ...): not the lists, so not "refused" here.
+    Other(String),
+}
+
+/// Send one UDP datagram to port 9 (discard) of `ip`. A TCP connect cannot be used: when an
+/// egress filter drops the SYN, tcp_connect ignores the EPERM and retransmits, so the connect
+/// only times out, the same as a host that drops port 9. A UDP send gets the EPERM back at once
+/// (udp_send_skb returns the error of ip_send_skb), and nothing has to answer.
+pub fn reach(ip: IpAddr) -> Reach {
+    use std::net::{SocketAddr, UdpSocket};
+    let local: SocketAddr = match ip {
+        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0),
+        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0),
+    };
+    let sock = match UdpSocket::bind(local) {
+        Ok(s) => s,
+        Err(e) => return Reach::Other(format!("bind: {e}")),
+    };
+    match sock.send_to(b"runyard network check\n", SocketAddr::new(ip, 9)) {
+        Ok(_) => Reach::Sent,
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => Reach::Refused,
+        Err(e) => Reach::Other(e.to_string()),
+    }
+}
+
 /// `host net-probe --denied A --allowed B`: in the unit under test, A must be refused by the
 /// access list (EPERM) and B must not be.
 pub fn probe(denied: &[IpAddr], allowed: &[IpAddr]) -> i32 {
-    use std::net::{SocketAddr, TcpStream};
-    use std::time::Duration;
-    let blocked = |ip: &IpAddr| match TcpStream::connect_timeout(
-        &SocketAddr::new(*ip, 9),
-        Duration::from_secs(3),
-    ) {
-        Err(e) => e.raw_os_error() == Some(libc::EPERM),
-        Ok(_) => false,
-    };
     let mut ok = true;
     for ip in denied {
-        let b = blocked(ip);
-        println!("{ip}: {}", if b { "denied" } else { "NOT DENIED" });
-        ok &= b;
+        let r = reach(*ip);
+        match &r {
+            Reach::Refused => println!("{ip}: denied"),
+            Reach::Sent => println!("{ip}: NOT DENIED (a datagram went out)"),
+            Reach::Other(e) => println!("{ip}: NOT DENIED ({e}, not the access list)"),
+        }
+        ok &= r == Reach::Refused;
     }
     for ip in allowed {
-        let b = blocked(ip);
-        println!("{ip}: {}", if b { "DENIED" } else { "allowed" });
-        ok &= !b;
+        let r = reach(*ip);
+        match &r {
+            Reach::Refused => println!("{ip}: DENIED"),
+            Reach::Sent => println!("{ip}: allowed"),
+            Reach::Other(e) => println!("{ip}: allowed ({e})"),
+        }
+        ok &= r != Reach::Refused;
     }
     if ok { 0 } else { 1 }
+}
+
+/// Run `runyard host net-probe ARGS` in a short unit of its own in runyard-system.slice (named,
+/// so that doctor knows it as runyard's), with `props`.
+fn probe_unit(bin: &Path, role: &str, props: &[String], args: &[String]) -> sys::Out {
+    let unit = format!("--unit=runyard-netcheck-{role}-{}", std::process::id());
+    let mut a: Vec<String> = vec![
+        "--wait".into(),
+        "--pipe".into(),
+        "--quiet".into(),
+        "--collect".into(),
+        unit,
+        "--slice=runyard-system.slice".into(),
+        "-p".into(),
+        "DynamicUser=yes".into(),
+    ];
+    for p in props {
+        a.push("-p".into());
+        a.push(p.clone());
+    }
+    a.push(bin.display().to_string());
+    a.push("host".into());
+    a.push("net-probe".into());
+    a.extend(args.iter().cloned());
+    let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+    sys::capture("systemd-run", &refs)
+}
+
+fn said(o: &sys::Out) -> String {
+    format!("{} {}", o.stdout.trim(), o.stderr.trim())
+        .trim()
+        .replace('\n', "; ")
 }
 
 /// `host network-check`: write the lists (reloading systemd if they changed), try them out in a
@@ -404,36 +465,31 @@ fn check_in(p: &Paths, out: &mut dyn super::Out) -> Result<(), String> {
     } else {
         std::env::current_exe().map_err(|e| e.to_string())?
     };
-    let o = sys::capture(
-        "systemd-run",
+    let t = target.to_string();
+    // first without the lists: the address must be reachable then, or the check cannot tell
+    // the lists apart from something else on this host that refuses it (a firewall)
+    let control = probe_unit(&bin, "control", &[], &["--allowed".into(), t.clone()]);
+    if !control.ok {
+        return Err(format!(
+            "could not judge the access lists: {t} is refused even without them ({}), so a refusal would not show that they hold; no runner goes online",
+            said(&control)
+        ));
+    }
+    let o = probe_unit(
+        &bin,
+        "lists",
         &[
-            "--wait",
-            "--pipe",
-            "--quiet",
-            "--collect",
-            "-p",
-            "DynamicUser=yes",
-            "-p",
-            &format!("IPAddressDeny={deny}"),
-            "-p",
-            &format!("IPAddressAllow={allowed}"),
-            &bin.display().to_string(),
-            "host",
-            "net-probe",
-            "--denied",
-            &target.to_string(),
-            "--allowed",
-            "127.0.0.1",
+            format!("IPAddressDeny={deny}"),
+            format!("IPAddressAllow={allowed}"),
         ],
+        &["--denied".into(), t, "--allowed".into(), "127.0.0.1".into()],
     );
     if o.ok {
         Ok(())
     } else {
         Err(format!(
-            "the access lists do not hold here ({}): jobs could reach the LAN, so no runner goes online. Does the kernel support cgroup BPF (systemd needs it for IPAddressDeny)?",
-            format!("{} {}", o.stdout.trim(), o.stderr.trim())
-                .trim()
-                .replace('\n', "; ")
+            "the access lists do not hold here ({}): jobs could reach the LAN, so no runner goes online",
+            said(&o)
         ))
     }
 }
@@ -498,6 +554,11 @@ mod tests {
         assert!(d.contains("# 192.0.2.10/32: test-printer\nIPAddressAllow=192.0.2.10/32\n"));
         // the lists are reset first, so that nothing from elsewhere adds to them
         assert!(d.contains("IPAddressDeny=\n") && d.contains("IPAddressAllow=\n"));
+    }
+
+    #[test]
+    fn a_datagram_to_localhost_goes_out() {
+        assert_eq!(reach("127.0.0.1".parse().unwrap()), Reach::Sent);
     }
 
     #[test]

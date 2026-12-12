@@ -999,7 +999,12 @@ fn direct(c: &mut Check) -> R<()> {
     })?;
     let after = must(&format!("systemctl show -p NRestarts --value {unit}"))?;
     if !running()?.contains(&unit)
-        || procs("listener")?.trim() != "Runner.Listener"
+        // (the stand-in listener's own `sleep 1` counts as the listener's)
+        || procs("listener")?
+            .split_whitespace()
+            .filter(|c| *c != "sleep")
+            .collect::<Vec<_>>()
+            != ["Runner.Listener"]
         || after != restarts
     {
         return Err(format!(
@@ -1057,6 +1062,11 @@ fn direct(c: &mut Check) -> R<()> {
         c.ok(
             "an exception with its reason (allow-networks CIDR:reason) opens that address to jobs",
         );
+        // the restart above started the stand-in's job again: end it, so that the runner is idle
+        must(&format!("/root/runyard host stop-job {unit}"))?;
+        wait_for("the job's processes end", 10, &mut || {
+            Ok(procs("job")?.trim().is_empty())
+        })?;
     }
     // what doctor sees on the host: a runner user's process outside the runners' units fails;
     // a service nobody declared is unknown until it is declared with a reason
