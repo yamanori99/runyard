@@ -132,6 +132,14 @@ proptest! {
                 prop_assert_eq!(h.holders.len(), h.limit);
                 prop_assert!(secs as f64 >= h.dwell - 1.0);
                 prop_assert!(h.waiters.iter().any(|s| s.unit == to));
+                // the repository it is meant for has no idle runner online
+                let tg = h.waiters.iter().find(|s| s.unit == to).map(|s| s.group.clone());
+                let idle_there = h.holders.iter().any(|s| {
+                    Some(&s.group) == tg.as_ref()
+                        && h.started.contains(&s.unit)
+                        && !h.busy.contains(&s.unit)
+                });
+                prop_assert!(!idle_there, "a seat went to a repository with an idle runner");
             }
             Some(Decision::Demand { unit, to, queued }) => {
                 prop_assert_eq!(h.holders.len(), h.limit);

@@ -134,6 +134,14 @@ pub enum Decision {
 }
 
 impl Decision {
+    /// The waiting runner the seat is meant for (none when the limit was lowered).
+    pub fn to(&self) -> Option<&str> {
+        match self {
+            Decision::Shed { .. } => None,
+            Decision::Idle { to, .. } | Decision::Demand { to, .. } => Some(to),
+        }
+    }
+
     /// The runner that gives its seat up.
     pub fn unit(&self) -> &str {
         match self {
@@ -197,16 +205,54 @@ pub fn decide(
     }
 }
 
-/// Without the demand: the runner idle longest (at least `dwell`) gives its seat to the first
-/// waiter of another repository.
+/// Without the demand, a repository with no runner online gets a turn once its runners have
+/// waited this long: it may have jobs queued that nobody can see.
+pub const DISCOVERY: f64 = 300.0;
+
+/// Without the demand (no token, or GitHub cannot be asked), what the host itself shows stands in
+/// for it. A seat goes to, in this order:
+///
+/// 1. a repository with no runner online whose runners have waited at least [`DISCOVERY`]
+///    seconds (the longest first): it may have jobs queued that nobody sees;
+/// 2. a repository whose runners online all have a job: it is busy, and more of its jobs likely
+///    wait (the one with the fewest runners online first).
+///
+/// The seat comes from the runner idle longest (at least `dwell`) of another repository. A
+/// repository with an idle runner online gets no seat: it can already take a job.
 pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
-    let order = ranked(look.waiters, look.holders, None);
-    let first = order.first()?;
-    let g = &look.waiters.iter().find(|s| &s.unit == first)?.group;
+    let online = |g: &str| look.holders.iter().filter(|h| h.group == g).count();
+    let busy_of = |g: &str| {
+        look.holders
+            .iter()
+            .filter(|h| h.group == g && look.busy.contains(&h.unit))
+            .count()
+    };
+    // (tier, key, since, unit) for each waiter that could take a seat
+    let mut targets: Vec<(u8, f64, f64, &Seat)> = look
+        .waiters
+        .iter()
+        .filter_map(|w| {
+            let on = online(&w.group);
+            if on == 0 {
+                (look.now - w.since >= DISCOVERY).then_some((0, w.since, w.since, w))
+            } else if busy_of(&w.group) == on && look.idle_of(&w.group) == 0 {
+                Some((1, on as f64, w.since, w))
+            } else {
+                None
+            }
+        })
+        .collect();
+    targets.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+            .then(a.3.unit.cmp(&b.3.unit))
+    });
+    let (_, _, _, target) = targets.first()?;
     let mut idle: Vec<(f64, &Seat)> = look
         .idle()
         .into_iter()
-        .filter(|(_, s)| &s.group != g)
+        .filter(|(_, s)| s.group != target.group)
         .filter(|(since, _)| look.now - since >= dwell)
         .collect();
     idle.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -214,7 +260,7 @@ pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
     Some(Decision::Idle {
         unit: s.unit.clone(),
         secs: (look.now - since) as u64,
-        to: first.clone(),
+        to: target.unit.clone(),
     })
 }
 
@@ -327,9 +373,10 @@ mod tests {
 
     #[test]
     fn nothing_queued_keeps_the_seats() {
-        let c = case();
+        let mut c = case();
         assert_eq!(pick(&c, Some(&need(&[])), 100.0), None);
-        // turns would move one
+        // without the demand, a busy repository looks like it has more jobs: turns move a seat
+        c.busy.insert(s("a-1"));
         assert!(pick(&c, None, 100.0).is_some());
     }
 
@@ -371,10 +418,43 @@ mod tests {
 
     #[test]
     fn turns_wait_for_the_dwell_time() {
-        let c = case();
+        let mut c = case();
+        c.busy.insert(s("a-1"));
         assert_eq!(pick(&c, None, 29.0), None);
         let d = decide(&c.look(31.0), 3, None, 30.0);
-        assert!(matches!(d, Some(Decision::Idle { secs: 31, .. })), "{d:?}");
+        assert!(
+            matches!(&d, Some(Decision::Idle { secs: 31, to, .. }) if *to == s("a-2")),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn turns_leave_quiet_repositories_alone_until_their_discovery_turn() {
+        // every runner online is idle: no repository looks busy, and every one has a runner
+        // online, so no seat moves however long they wait
+        let c = case();
+        assert_eq!(pick(&c, None, 10_000.0), None);
+        // c has no runner online: after DISCOVERY seconds of waiting it gets a turn
+        let mut c = case();
+        c.holders.retain(|h| h.unit != s("c-1"));
+        c.holders.push(seat("a-3", 0.0));
+        c.started = c.holders.iter().map(|h| h.unit.clone()).collect();
+        assert_eq!(pick(&c, None, 3.0 + DISCOVERY - 1.0), None);
+        let d = decide(&c.look(3.0 + DISCOVERY), 3, None, 30.0);
+        assert!(
+            matches!(&d, Some(Decision::Idle { to, .. }) if *to == s("c-2")),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_names_the_runner_it_is_for() {
+        let mut c = case();
+        c.busy.insert(s("a-1"));
+        let d = decide(&c.look(100.0), 3, None, 30.0);
+        assert_eq!(d.as_ref().and_then(Decision::to), Some(s("a-2").as_str()));
+        let shed = decide(&c.look(100.0), 2, None, 30.0);
+        assert_eq!(shed.as_ref().and_then(Decision::to), None);
     }
 
     #[test]

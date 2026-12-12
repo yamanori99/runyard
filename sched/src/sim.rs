@@ -8,6 +8,10 @@
 //! nothing, to model a host without a token or with GitHub unreachable). It compares policies on
 //! the same workload and checks invariants at every step: never more runners online than the
 //! limit, never a job cut, every job eventually run.
+//!
+//! A seat that a decision frees goes to the runner the decision names (`Decision::to`), as the
+//! single allocator of 0.18 does; a seat freed otherwise goes to the first waiter in
+//! [`seats::ranked`] order.
 
 use crate::seats::{self, Decision, Look, Need, Seat};
 use std::collections::{BTreeMap, BTreeSet};
@@ -285,6 +289,16 @@ pub fn run(sc: &Scenario) -> Report {
                 if let Some(r) = runners.iter_mut().find(|r| r.unit == u) {
                     r.state = State::Waiting(now);
                 }
+                // the seat goes to the runner it was meant for
+                if let Some(to) = d.to()
+                    && let Some(r) = runners.iter_mut().find(|r| r.unit == to)
+                    && matches!(r.state, State::Waiting(_))
+                {
+                    r.state = State::Starting {
+                        since: now,
+                        online_at: t + sc.startup,
+                    };
+                }
                 rep.moves += 1;
             }
         }
@@ -405,6 +419,21 @@ mod tests {
                 "seed {seed}: {} moves with the demand, {} by turns",
                 demand.moves,
                 turns.moves
+            );
+        }
+    }
+
+    #[test]
+    fn turns_without_the_demand_stay_close_to_the_demand() {
+        // the fallback when GitHub cannot be asked: what the host sees stands in for the demand
+        for seed in 1..=5 {
+            let turns = run(&lab_like(seed, None));
+            let demand = run(&lab_like(seed, Some(15)));
+            assert!(
+                turns.wait_mean <= 2.0 * demand.wait_mean + 60.0,
+                "seed {seed}: mean wait {:.0} s by turns, {:.0} s with the demand",
+                turns.wait_mean,
+                demand.wait_mean
             );
         }
     }
