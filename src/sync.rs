@@ -1394,7 +1394,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             "{}",
             st.bold(&format!("{}: starting the sync", l.spec.name))
         );
-        match start_host(&fleet, l, &forget, o.wait_timeout, st) {
+        match start_host(&fleet, l, &forget, o.wait_timeout) {
             Ok(()) => started.push(l),
             Err(e) => {
                 st.fail(&format!("{}: {e}", l.spec.name));
@@ -1466,13 +1466,7 @@ fn delete_on_github(p: &Pending) -> Result<(), String> {
 }
 
 /// Upload one host's job (and a token file per step that needs one) and start it.
-fn start_host(
-    fleet: &Fleet,
-    l: &Live,
-    forget: &[String],
-    wait_timeout: u64,
-    st: Style,
-) -> Result<(), String> {
+fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> Result<(), String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
     let mut files: Vec<TokenFile> = vec![];
@@ -1536,9 +1530,9 @@ fn start_host(
             Step::Update { .. } => update = true,
         }
     }
-    if update && crate::dist::is_release_build() {
-        // A release: the host gets this machine's release the way `update --host` gives it (the
-        // archive checked here and delivered), before the job starts.
+    if update {
+        // The host gets this machine's build the way `update --host` gives it (the archive
+        // checked here and delivered; a host builds nothing), before the job starts.
         let code = remote::prepare(
             host,
             &remote::Prepare {
@@ -1548,7 +1542,7 @@ fn start_host(
                 force: false,
                 drain_timeout: None,
                 skip_if_current: true,
-                release: Some(crate::dist::own_tag()),
+                build: crate::dist::own_build()?,
             },
         )?;
         if code != 0 {
@@ -1556,11 +1550,6 @@ fn start_host(
                 "the update of {host} failed (see above); nothing else was changed there"
             ));
         }
-    } else if update {
-        // a development build: the host builds the head of the checkout's default branch (fetch
-        // checks the ssh-agent if the URL needs it)
-        remote::fetch(host, &remote::source_url(None, None)?, None, st)?;
-        steps.push(JobStep::Update);
     }
     let job = Job {
         steps,

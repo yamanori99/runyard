@@ -7,11 +7,13 @@
 # built from the same source. Nothing in use is replaced here: the program becomes the host's
 # runyard (and runyard) only when the bootstrap switches to its release, with the runners drained.
 # Prints the path of the program on its last line.
-# With --prebuilt DIR (a release, `runyard update --host` from your machine): nothing is built.
-# DIR holds the release's Linux archive, its SHA256SUMS and the file `tag`, checked on your
-# machine (SHA-256 and build provenance) and again here: the archive must match SHA256SUMS, the
-# checkout must be at the tag, and the program must report that release and the checkout's commit.
-# A checkout at a release (detached HEAD) is never built: its program comes with --prebuilt.
+# With --prebuilt DIR (`runyard update --host` from your machine): nothing is built. DIR holds
+# the Linux archive of a release or of the development build, its SHA256SUMS and the file `tag`
+# (vX.Y.Z, or dev@<commit>), checked on your machine (SHA-256 and build provenance) and again
+# here: the archive must match SHA256SUMS, the checkout must be at the tag (or the commit), and the
+# program must report that release (or a development build) and the checkout's commit.
+# A detached checkout (a release or a development build) is never built: its program comes with
+# --prebuilt.
 #   usage: sudo bash host/install-cli.sh [--prebuilt DIR] [--force]
 set -euo pipefail
 say() { echo "install-cli: $*" >&2; }
@@ -44,9 +46,18 @@ head="$(git_ rev-parse HEAD)" || die "${repo} is not a git checkout"
 digest="$(cd "${repo}" && find "${sources[@]}" -type f -not -path 'cli/target/*' -not -path 'target/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
 if [[ -n "${prebuilt}" ]]; then
   tag="$(cat "${prebuilt}/tag" 2>/dev/null || true)"
-  [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "${prebuilt}/tag does not name a release (vX.Y.Z); nothing was changed"
-  git_ tag --points-at HEAD | grep -qxF "${tag}" || die "the checkout ${repo} is at ${head:0:7}, not at ${tag}; nothing was changed"
-  name="runyard-${tag}-x86_64-unknown-linux-musl"
+  if [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    git_ tag --points-at HEAD | grep -qxF "${tag}" || die "the checkout ${repo} is at ${head:0:7}, not at ${tag}; nothing was changed"
+    name="runyard-${tag}-x86_64-unknown-linux-musl"
+    expect="runyard ${tag#v} (${head:0:7})"
+    what="release ${tag}"
+  elif [[ "${tag}" =~ ^dev@([0-9a-f]{40})$ ]]; then
+    [[ "${head}" == "${BASH_REMATCH[1]}" ]] || die "the checkout ${repo} is at ${head:0:7}, not at ${BASH_REMATCH[1]:0:7}; nothing was changed"
+    name="runyard-dev-${head}-x86_64-unknown-linux-musl"
+    what="development build ${head:0:7}"
+  else
+    die "${prebuilt}/tag names neither a release (vX.Y.Z) nor a development build (dev@<commit>); nothing was changed"
+  fi
   want="$(awk -v f="${name}.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "${prebuilt}/SHA256SUMS" 2>/dev/null || true)"
   [[ "${want}" =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS lists no ${name}.tar.gz; nothing was changed"
   echo "${want}  ${prebuilt}/${name}.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
@@ -57,15 +68,19 @@ if [[ -n "${prebuilt}" ]]; then
   [[ -f "${tmp}/${name}/runyard" ]] || die "${name}.tar.gz has no ${name}/runyard; nothing was changed"
   install -m 0755 "${tmp}/${name}/runyard" "${out}.new"
   got="$("${out}.new" --version 2>/dev/null || true)"
-  if [[ "${got}" != "runyard ${tag#v} (${head:0:7})" ]]; then
+  if [[ "${tag}" == dev@* ]]; then
+    # a pre-release version (0.21.0-DEV), the checkout's commit, and "dev build"
+    dev_re="^runyard [0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+ \(${head:0:7}, dev build\)$"
+    [[ "${got}" =~ ${dev_re} ]] || { rm -f "${out}.new"; die "the program of ${tag} says '${got}', expected a development build of ${head:0:7}; nothing was changed"; }
+  elif [[ "${got}" != "${expect}" ]]; then
     rm -f "${out}.new"
-    die "the program of ${tag} says '${got}', expected 'runyard ${tag#v} (${head:0:7})'; nothing was changed"
+    die "the program of ${tag} says '${got}', expected '${expect}'; nothing was changed"
   fi
   mv -f "${out}.new" "${out}"
   echo "${digest}" > "${out_dir}/source.sha256"
   echo "${tag}" > "${out_dir}/release-tag"
   rm -rf "${prebuilt}"
-  say "release ${tag}: ${got}, checked against SHA256SUMS (nothing built)"
+  say "${what}: ${got}, checked against SHA256SUMS (nothing built)"
   echo "${out}"
   exit 0
 fi
@@ -76,9 +91,10 @@ if [[ "${1:-}" != "--force" && -x "${out}" && "$(cat "${out_dir}/source.sha256" 
   exit 0
 fi
 
-# A checkout at a release is never built here: its program is the release's (--prebuilt).
+# A detached checkout (a release or a development build) is never built here: its program is
+# delivered (--prebuilt).
 if ! git_ symbolic-ref -q HEAD >/dev/null; then
-  die "the checkout ${repo} is at a release ($(git_ describe --tags --always 2>/dev/null)) whose program was not delivered; run runyard update --host <this host> from your machine (or with --dev for a development build); nothing was changed"
+  die "the checkout ${repo} is at a release or a development build ($(git_ describe --tags --always 2>/dev/null)) whose program was not delivered; run runyard update --host <this host> from your machine; nothing was changed"
 fi
 rm -f "${out_dir}/release-tag"
 

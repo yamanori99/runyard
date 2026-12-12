@@ -1,8 +1,12 @@
-//! Releases of runyard on GitHub: find one, download a platform's archive with SHA256SUMS, and
-//! check it before anything uses it. An archive is accepted only if (1) its SHA-256 matches
-//! SHA256SUMS of the same release, (2) its build provenance verifies with `gh attestation verify`
-//! (signed by the release workflow of runyard's repository), and (3) the program in it reports the
-//! release's version and is a release build. Nothing is installed here.
+//! Builds of runyard on GitHub: a release (tag vX.Y.Z), or the development build of the default
+//! branch (the pre-release `dev`, replaced by .github/workflows/dev.yml after each successful CI
+//! of `main`; GitHub's "latest release" never names it). Find one, download a platform's archive
+//! with SHA256SUMS, and check it before anything uses it. An archive is accepted only if (1) its
+//! SHA-256 matches SHA256SUMS of the same release, (2) its build provenance verifies with
+//! `gh attestation verify` (signed in runyard's repository; a development build by dev.yml, from
+//! the default branch at the commit its name gives), and (3) the program in it reports that
+//! release's version and is a release build, or, for the development build, a development build
+//! of that commit. Nothing is installed here.
 
 use crate::run::Captured;
 use sha2::{Digest, Sha256};
@@ -57,6 +61,89 @@ fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
         Ok(o.stdout)
     } else {
         Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+    }
+}
+
+/// The tag of the development build's pre-release.
+pub const DEV_TAG: &str = "dev";
+
+/// What a host or this machine gets: a release, or the development build of one commit of the
+/// default branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Build {
+    Release(String),
+    Dev(String),
+}
+
+impl Build {
+    /// How install-cli.sh is told which build was delivered: vX.Y.Z, or dev@<commit>.
+    pub fn token(&self) -> String {
+        match self {
+            Build::Release(t) => t.clone(),
+            Build::Dev(c) => format!("{DEV_TAG}@{c}"),
+        }
+    }
+    /// The archive (and its top directory, without .tar.gz) for `target`.
+    pub fn name(&self, target: &str) -> String {
+        match self {
+            Build::Release(t) => format!("runyard-{t}-{target}"),
+            Build::Dev(c) => format!("runyard-{DEV_TAG}-{c}-{target}"),
+        }
+    }
+}
+
+fn short(c: &str) -> &str {
+    c.get(..7).unwrap_or(c)
+}
+
+/// Is `c` a full commit id (40 lowercase hexadecimal digits)?
+pub fn valid_commit(c: &str) -> bool {
+    c.len() == 40 && c.chars().all(|x| matches!(x, '0'..='9' | 'a'..='f'))
+}
+
+/// The commit of the development build for `target` that SHA256SUMS of the pre-release lists:
+/// runyard-dev-<commit>-<target>.tar.gz.
+pub fn dev_commit_in(sums: &str, target: &str) -> Option<String> {
+    sums.lines().find_map(|l| {
+        let (_, name) = l.split_once(char::is_whitespace)?;
+        let c = name
+            .trim_start()
+            .trim_start_matches('*')
+            .strip_prefix(&format!("runyard-{DEV_TAG}-"))?
+            .strip_suffix(&format!("-{target}.tar.gz"))?;
+        valid_commit(c).then(|| c.to_string())
+    })
+}
+
+/// The commit of the development build published now for `target`.
+pub fn dev_commit(target: &str) -> Result<String, String> {
+    let (base, _) = base();
+    let url = format!("{base}/download/{DEV_TAG}/SHA256SUMS");
+    let sums = curl(&[&url]).map_err(|e| {
+        format!("could not download {url} (is a development build published?): {e}")
+    })?;
+    dev_commit_in(&String::from_utf8_lossy(&sums), target)
+        .ok_or_else(|| format!("{url} lists no development build for {target}"))
+}
+
+/// What this program gives a host: its own release, or, as a development build, the published
+/// development build of the commit it was built from (a host never builds runyard). Err says why
+/// not: a development build of another commit than the published one.
+pub fn own_build() -> Result<Build, String> {
+    if is_release_build() {
+        return Ok(Build::Release(own_tag()));
+    }
+    let me = env!("RUNYARD_VERSION_LONG");
+    let mine = crate::update::BUILT_FROM;
+    let published = dev_commit(HOST_TARGET)?;
+    if mine == published {
+        Ok(Build::Dev(published))
+    } else {
+        Err(format!(
+            "this runyard is a development build ({me}), and the development build published now is {}, so there is none of this one to give the host. \
+             Take the published one first (runyard update --dev), or the latest release (runyard update)",
+            short(&published)
+        ))
     }
 }
 
@@ -119,8 +206,8 @@ fn latest_from_api() -> Result<String, String> {
 /// A downloaded and checked archive, in a private directory deleted on drop.
 pub struct Fetched {
     pub dir: PathBuf,
-    pub tag: String,
-    /// The archive file name: runyard-<tag>-<target>.tar.gz
+    pub build: Build,
+    /// The archive file name: runyard-<tag>-<target>.tar.gz, runyard-dev-<commit>-<target>.tar.gz
     pub archive: String,
     /// The unpacked program.
     pub program: PathBuf,
@@ -156,6 +243,16 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
     if !valid_tag(tag) {
         return Err(format!("'{tag}' is not a release tag (vX.Y.Z)"));
     }
+    fetch_build(&Build::Release(tag.to_string()), target, say)
+}
+
+/// Download the archive of `target` of `build` and check it. `say` reports progress.
+pub fn fetch_build(build: &Build, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, String> {
+    let tag = match build {
+        Build::Release(t) => t.as_str(),
+        Build::Dev(c) if valid_commit(c) => DEV_TAG,
+        Build::Dev(c) => return Err(format!("'{c}' is not a commit")),
+    };
     let (base, provenance) = base();
     let dir = std::env::temp_dir().join(format!(
         "runyard-release-{}-{}",
@@ -165,10 +262,11 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
             .unwrap_or("0")
     ));
     fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let archive = format!("runyard-{tag}-{target}.tar.gz");
+    let name = build.name(target);
+    let archive = format!("{name}.tar.gz");
     let mut f = Fetched {
         dir: dir.clone(),
-        tag: tag.to_string(),
+        build: build.clone(),
         archive: archive.clone(),
         program: PathBuf::new(),
         version: String::new(),
@@ -177,10 +275,17 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
     let get = |name: &str| -> Result<Vec<u8>, String> {
         curl(&[&url(name)]).map_err(|e| format!("could not download {}: {e}", url(name)))
     };
-    let bytes = get(&archive)?;
+    // SHA256SUMS first: the development build is replaced in place, its new archive uploaded
+    // before SHA256SUMS names it, and the old one deleted after (dev.yml)
     let sums = String::from_utf8_lossy(&get("SHA256SUMS")?).to_string();
-    let want = listed_sum(&sums, &archive)
-        .ok_or_else(|| format!("SHA256SUMS of {tag} lists no {archive}"))?;
+    let want = listed_sum(&sums, &archive).ok_or_else(|| match build {
+        Build::Dev(c) => format!(
+            "the development build is no longer the one of {} (SHA256SUMS of {tag} lists no {archive}); take the current one first: runyard update --dev",
+            short(c)
+        ),
+        Build::Release(_) => format!("SHA256SUMS of {tag} lists no {archive}"),
+    })?;
+    let bytes = get(&archive)?;
     let got = sha256_hex(&bytes);
     if got != want {
         return Err(format!(
@@ -193,26 +298,43 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
         .map_err(|e| format!("cannot write SHA256SUMS: {e}"))?;
     say(&format!("{archive}: SHA-256 matches SHA256SUMS"));
     if provenance {
-        let o = Captured::gh(&[
-            "attestation",
-            "verify",
-            &path.to_string_lossy(),
-            "--repo",
-            &repo(),
-        ])
-        .output()
-        .map_err(|e| format!("cannot run gh to verify the build provenance: {e}"))?;
+        let p = path.to_string_lossy().to_string();
+        let r = repo();
+        let mut args: Vec<String> = ["attestation", "verify", &p, "--repo", &r]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        if let Build::Dev(c) = build {
+            // built by dev.yml from the default branch, at the commit its name gives
+            args.extend([
+                "--signer-workflow".to_string(),
+                format!("{r}/.github/workflows/dev.yml"),
+                "--source-ref".to_string(),
+                "refs/heads/main".to_string(),
+                "--source-digest".to_string(),
+                c.clone(),
+            ]);
+        }
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        let o = Captured::gh(&a)
+            .output()
+            .map_err(|e| format!("cannot run gh to verify the build provenance: {e}"))?;
         if !o.status.success() {
             return Err(format!(
-                "the build provenance of {archive} does not verify (gh attestation verify --repo {}): {}",
-                repo(),
+                "the build provenance of {archive} does not verify ({}): {}",
+                a.join(" "),
                 String::from_utf8_lossy(&o.stderr).trim()
             ));
         }
-        say(&format!(
-            "{archive}: built by the release workflow of {} (provenance verified)",
-            repo()
-        ));
+        say(&match build {
+            Build::Release(_) => {
+                format!("{archive}: built by the release workflow of {r} (provenance verified)")
+            }
+            Build::Dev(c) => format!(
+                "{archive}: built by the dev workflow of {r} from main at {} (provenance verified)",
+                short(c)
+            ),
+        });
     }
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).map_err(|e| format!("cannot create {}: {e}", unpacked.display()))?;
@@ -232,11 +354,9 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
             String::from_utf8_lossy(&o.stderr).trim()
         ));
     }
-    let program = unpacked
-        .join(format!("runyard-{tag}-{target}"))
-        .join("runyard");
+    let program = unpacked.join(&name).join("runyard");
     if !program.is_file() {
-        return Err(format!("{archive} has no runyard-{tag}-{target}/runyard"));
+        return Err(format!("{archive} has no {name}/runyard"));
     }
     f.program = program;
     Ok(f)
@@ -252,17 +372,40 @@ pub fn is_release_of(version: &str, tag: &str) -> bool {
         .is_some_and(|commit| commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Run the fetched program (this machine's platform only) and check that it is the release.
+/// Is `version` the development build of `commit`: a pre-release version, then the commit and
+/// "dev build" (runyard 0.21.0-DEV (abc1234, dev build))?
+pub fn is_dev_of(version: &str, commit: &str) -> bool {
+    let Some(rest) = version.trim().strip_prefix("runyard ") else {
+        return false;
+    };
+    let Some((v, tail)) = rest.split_once(' ') else {
+        return false;
+    };
+    semver::Version::parse(v).is_ok_and(|v| !v.pre.is_empty())
+        && commit.len() >= 7
+        && tail == format!("({}, dev build)", short(commit))
+}
+
+/// Run the fetched program (this machine's platform only) and check that it is the build.
 pub fn check_runs(f: &mut Fetched) -> Result<(), String> {
     let o = Captured::program(&f.program.to_string_lossy(), &["--version"])
         .output()
         .map_err(|e| format!("the downloaded runyard does not run here: {e}"))?;
     let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    if !o.status.success() || !is_release_of(&v, &f.tag) {
-        return Err(format!(
-            "the downloaded runyard says '{v}', not the release build of {}",
-            f.tag
-        ));
+    let ok = match &f.build {
+        Build::Release(t) => is_release_of(&v, t),
+        Build::Dev(c) => is_dev_of(&v, c),
+    };
+    if !o.status.success() || !ok {
+        return Err(match &f.build {
+            Build::Release(t) => {
+                format!("the downloaded runyard says '{v}', not the release build of {t}")
+            }
+            Build::Dev(c) => format!(
+                "the downloaded runyard says '{v}', not the development build of {}",
+                short(c)
+            ),
+        });
     }
     f.version = v;
     Ok(())
@@ -305,6 +448,53 @@ mod tests {
         ));
         assert!(!is_release_of("runyard 0.17.1 (abc1234)", "v0.17.0"));
         assert!(!is_release_of("runyard 0.17.0 (commit unknown)", "v0.17.0"));
+    }
+
+    #[test]
+    fn a_development_build_is_told_by_its_commit() {
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        assert!(is_dev_of("runyard 0.21.0-DEV (0123456, dev build)", c));
+        assert!(!is_dev_of("runyard 0.21.0-DEV (0123457, dev build)", c));
+        assert!(
+            !is_dev_of("runyard 0.21.0 (0123456, dev build)", c),
+            "no pre-release"
+        );
+        assert!(
+            !is_dev_of("runyard 0.21.0-DEV (0123456)", c),
+            "a release build"
+        );
+        assert!(!is_release_of(
+            "runyard 0.21.0-DEV (0123456, dev build)",
+            "v0.21.0"
+        ));
+        let b = Build::Dev(c.into());
+        assert_eq!(b.token(), format!("dev@{c}"));
+        assert_eq!(
+            b.name("x86_64-unknown-linux-musl"),
+            format!("runyard-dev-{c}-x86_64-unknown-linux-musl")
+        );
+        assert_eq!(
+            Build::Release("v0.21.0".into()).name("aarch64-apple-darwin"),
+            "runyard-v0.21.0-aarch64-apple-darwin"
+        );
+        let sums = format!(
+            "{}  runyard-dev-{c}-aarch64-apple-darwin.tar.gz\n{}  runyard-dev-{c}-x86_64-unknown-linux-musl.tar.gz\n",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        assert_eq!(
+            dev_commit_in(&sums, "x86_64-unknown-linux-musl"),
+            Some(c.to_string())
+        );
+        assert_eq!(dev_commit_in(&sums, "riscv64"), None);
+        assert_eq!(
+            dev_commit_in(
+                &format!("{}  runyard-dev-xyz-t.tar.gz\n", "a".repeat(64)),
+                "t"
+            ),
+            None
+        );
+        assert!(!valid_commit("0123456"));
     }
 
     #[test]

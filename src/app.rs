@@ -365,15 +365,10 @@ enum ConfigCmd {
 
 #[derive(Args)]
 struct HostRunArgs {
-    /// Git URL of runyard's source, cloned on the host (default: runyard's repository on GitHub;
-    /// with --dev, the origin of your local checkout). An SSH URL uses your forwarded ssh-agent.
+    /// Git URL of runyard's source, cloned on the host (default: runyard's repository on GitHub).
+    /// An SSH URL uses your forwarded ssh-agent.
     #[arg(long)]
     repo_url: Option<String>,
-    /// Use a development build instead of a release. Without --host: build runyard from your
-    /// checkout (cargo install). With --host: the host takes the head of the source's default
-    /// branch and builds it (a few minutes, with a temporary Rust toolchain).
-    #[arg(long)]
-    dev: bool,
     /// Show the full output of every bootstrap step instead of one line per step.
     #[arg(long, short)]
     verbose: bool,
@@ -401,9 +396,15 @@ struct UpdateArgs {
     #[arg(long, conflicts_with = "full")]
     all: bool,
     /// Without --host: install this release (vX.Y.Z) instead of the latest, also an older one.
-    /// The hosts always get the release this machine runs.
+    /// The hosts always get the build this machine runs.
     #[arg(long, value_name = "vX.Y.Z", conflicts_with = "dev")]
     release: Option<String>,
+    /// Without --host: install the development build of the default branch (built and checked
+    /// like a release after each successful CI of main) instead of the latest release; without
+    /// --dev, `runyard update` goes back to the latest release. The hosts always get the build
+    /// this machine runs.
+    #[arg(long)]
+    dev: bool,
     /// With --all: do not bring the hosts in line with the declaration file afterwards (by default
     /// `runyard sync --apply` follows: it shows its plan and asks before it changes anything).
     #[arg(long, requires = "all")]
@@ -417,9 +418,6 @@ struct UpdateArgs {
     /// With --host: stop the update that is running on the host; it starts the runners again first.
     #[arg(long, conflicts_with_all = ["all", "full"])]
     cancel: bool,
-    /// With --dev: your runyard checkout (default: $RUNYARD_DIR, else ~/runyard).
-    #[arg(long, value_name = "DIR", requires = "dev")]
-    repo_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -946,7 +944,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                 },
             )
         }
-        Cmd::Init(a) => remote::prepare(host, &prepare_opts("init", &a.run, false, None)?),
+        Cmd::Init(a) => remote::prepare(host, &prepare_opts("init", &a.run, false)?),
         Cmd::Update(u) => {
             if u.all {
                 return Err(
@@ -958,9 +956,9 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                     "--release is for this machine; a host gets the release this machine runs (update this machine first: runyard update --release vX.Y.Z)".into(),
                 );
             }
-            if u.repo_dir.is_some() {
+            if u.dev {
                 return Err(
-                    "--repo-dir is for the checkout on this machine; leave out --host".into(),
+                    "--dev is for this machine; a host gets the build this machine runs (take the development build here first: runyard update --dev)".into(),
                 );
             }
             if u.follow {
@@ -969,7 +967,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
             if u.cancel {
                 return remote::update_control(host, "--cancel");
             }
-            remote::prepare(host, &prepare_opts("update", &u.run, !u.full, None)?)
+            remote::prepare(host, &prepare_opts("update", &u.run, !u.full)?)
         }
         Cmd::Hook { .. } | Cmd::Host { .. } => {
             Err("this command runs on the runner host itself".into())
@@ -1077,45 +1075,22 @@ fn prepare_opts<'a>(
     title: &'a str,
     r: &'a HostRunArgs,
     skip_if_current: bool,
-    checkout: Option<&std::path::Path>,
 ) -> Result<remote::Prepare<'a>, String> {
-    // A release build gives the hosts its own release; a development build only with --dev.
-    let release = if r.dev {
-        None
-    } else if crate::dist::is_release_build() {
-        Some(crate::dist::own_tag())
-    } else {
-        return Err(format!(
-            "this runyard is a development build ({}), so it has no release to give the host. \
-             Install the latest release first (runyard update), or pass --dev to give the host a development build",
-            env!("RUNYARD_VERSION_LONG")
-        ));
-    };
+    // The hosts get the build this program is: its release, or the development build of its
+    // commit (checked and delivered; a host builds nothing).
+    let build = crate::dist::own_build()?;
     Ok(remote::Prepare {
         title,
-        repo_url: match (&r.repo_url, &release) {
-            (Some(u), _) => u.clone(),
-            (None, Some(_)) => format!("https://github.com/{}.git", crate::dist::repo()),
-            (None, None) => remote::source_url(None, checkout)?,
-        },
-        release,
+        repo_url: r
+            .repo_url
+            .clone()
+            .unwrap_or_else(|| format!("https://github.com/{}.git", crate::dist::repo())),
+        build,
         verbose: r.verbose,
         force: r.force,
         drain_timeout: (r.drain_timeout != 3600).then_some(r.drain_timeout),
         skip_if_current,
     })
-}
-
-/// The runyard that `cargo install` put in place: ~/.cargo/bin (or $CARGO_HOME/bin), else this
-/// executable's path (which then holds the new file).
-fn which_runyard() -> Option<std::path::PathBuf> {
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cargo")));
-    cargo_home
-        .map(|c| c.join("bin/runyard"))
-        .filter(|p| p.is_file())
-        .or_else(|| std::env::current_exe().ok())
 }
 
 /// `runyard update` without --host (also on macOS): this machine, then with --all every host.
@@ -1126,17 +1101,10 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
         );
     }
     let st = ui::Style::detect();
-    let (mut code, checkout, replaced) = if u.run.dev {
-        let (c, dir, rebuilt) = update::local(
-            &update::Local {
-                repo_dir: u.repo_dir.clone(),
-            },
-            st,
-        )?;
-        (c, Some(dir), rebuilt.then(which_runyard).flatten())
+    let (mut code, replaced) = if u.dev {
+        update::dev(st)?
     } else {
-        let (c, installed) = update::release(u.release.as_deref(), st)?;
-        (c, None, installed)
+        update::release(u.release.as_deref(), st)?
     };
     if !u.all {
         return Ok(code);
@@ -1163,14 +1131,13 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
         ));
     };
     let declared = true;
-    let dir = checkout;
     if hosts.is_empty() {
         println!("no hosts in {}", from.display());
         return Ok(code);
     }
     let mut failed = vec![];
     for h in &hosts {
-        let c = prepare_opts("update", &u.run, true, dir.as_deref())
+        let c = prepare_opts("update", &u.run, true)
             .and_then(|o| remote::prepare(h, &o))
             .unwrap_or_else(|e| {
                 st.fail(&e);

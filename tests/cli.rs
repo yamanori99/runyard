@@ -23,33 +23,63 @@ impl Fake {
         fs::create_dir_all(dir.join("root")).unwrap();
         Fake { dir }
     }
-    /// ~/runyard as a git checkout whose origin is where the hosts fetch runyard from.
-    fn checkout(&self) {
-        let dir = self.dir.join("home/runyard");
-        fs::create_dir_all(&dir).unwrap();
-        for args in [
-            &["init", "-q"][..],
-            &[
-                "remote",
-                "add",
-                "origin",
-                "git@github.com:example/runyard.git",
-            ][..],
-        ] {
-            assert!(
-                Command::new("git")
-                    .arg("-C")
-                    .arg(&dir)
-                    .args(args)
-                    .stdout(std::process::Stdio::null())
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-    }
     fn root(&self) -> PathBuf {
         self.dir.join("root")
+    }
+    /// The published development build of the commit this test binary was built from (as
+    /// GitHub's release `dev` lays it out), for `run_dev`: what `--host` gives a host from a
+    /// development build.
+    fn published_dev(&self) {
+        let head = Command::new("git")
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let commit = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        assert_eq!(commit.len(), 40, "the tests need runyard's git checkout");
+        let name = format!("runyard-dev-{commit}-x86_64-unknown-linux-musl");
+        let d = self.dir.join("rel/download/dev");
+        let stage = self.dir.join("stage").join(&name);
+        fs::create_dir_all(&stage).unwrap();
+        fs::create_dir_all(&d).unwrap();
+        fs::write(stage.join("runyard"), "#!/bin/sh\n").unwrap();
+        let ok = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "tar -C {} -czf {name}.tar.gz {name} && sha256sum {name}.tar.gz > SHA256SUMS",
+                self.dir.join("stage").display()
+            ))
+            .current_dir(&d)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    /// `run` against the releases laid out by `published_dev`.
+    fn run_dev(&self, args: &[&str]) -> (i32, String, String) {
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_runyard"))
+            .args(args)
+            .env("PATH", path)
+            .env("FAKE_DIR", &self.dir)
+            .env("HOME", self.dir.join("home"))
+            .env("RUNYARD_TESTING", "1")
+            .env(
+                "RUNYARD_DOWNLOAD_BASE",
+                format!("file://{}", self.dir.join("rel").display()),
+            )
+            .env_remove("RUNYARD_DIR")
+            .env_remove("RUNYARD_FLEET")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
     }
     fn write(&self, rel: &str, text: &str) {
         let p = self.root().join(rel);
@@ -604,12 +634,13 @@ fn init_prepares_a_host_in_order() {
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
   *"-- host-a true") exit 255 ;;
+  *"cat > "*) cat > /dev/null ;;
 esac
 exit 0"#,
     );
-    // the hosts get runyard from where your own checkout came from (its origin)
-    f.checkout();
-    let (code, out, err) = f.run(&["--host", "host-a", "init", "--dev"]);
+    // a development build gives the host the published development build of its commit
+    f.published_dev();
+    let (code, out, err) = f.run_dev(&["--host", "host-a", "init"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
@@ -620,9 +651,17 @@ exit 0"#,
         "{calls}"
     );
     assert!(
-        calls.contains("git clone -q git@github.com:example/runyard.git"),
+        calls.contains(&format!(
+            "git clone -q {}.git",
+            env!("CARGO_PKG_REPOSITORY")
+        )),
         "{calls}"
     );
+    assert!(
+        out.contains("-x86_64-unknown-linux-musl.tar.gz copied to host-a"),
+        "{out}"
+    );
+    assert!(calls.contains("--prebuilt"), "{calls}");
     assert!(calls.contains("api.github.com/meta"), "{calls}");
     let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
     assert!(
@@ -652,11 +691,12 @@ case "$*" in
     if [ -e "$FAKE_DIR/dir-made" ]; then echo "RUNYARD-FETCH cloned at abc1234 First"; echo "RUNYARD-STATE a none"; exit 0; fi
     echo "RUNYARD-NEEDS-DIR"; exit 3 ;;
   *"sudo install -d"*) touch "$FAKE_DIR/dir-made"; exit 0 ;;
+  *"cat > "*) cat > /dev/null ;;
 esac
 exit 0"#,
     );
-    f.checkout();
-    let (code, out, err) = f.run(&["--host", "host-a", "init", "--dev"]);
+    f.published_dev();
+    let (code, out, err) = f.run_dev(&["--host", "host-a", "init"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let fetches: Vec<&str> = calls.lines().filter(|l| l.contains("set -eu")).collect();
@@ -685,14 +725,9 @@ fn init_stops_without_a_key_in_the_agent() {
     let f = Fake::new("init-noagent");
     f.tool("ssh-add", "exit 1");
     f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
-    let (code, _, err) = f.run(&["--host", "host-a", "init", "--dev"]);
-    assert_eq!(code, 2);
-    assert!(
-        err.contains("has no git remote 'origin'. Pass --repo-url"),
-        "{err}"
-    );
+    f.published_dev();
     let url = "git@github.com:example/runyard.git";
-    let (code, _, err) = f.run(&["--host", "host-a", "init", "--dev", "--repo-url", url]);
+    let (code, _, err) = f.run_dev(&["--host", "host-a", "init", "--repo-url", url]);
     assert_eq!(code, 2);
     assert!(err.contains("ssh-agent holds no key"), "{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
@@ -883,7 +918,7 @@ esac"#,
 
 /// ssh that answers the fetch script with the given RUNYARD-STATE line and logs every call.
 fn fake_host_ssh(f: &Fake, head: &str, applied: &str) {
-    f.checkout();
+    f.published_dev();
     f.tool("ssh-add", "exit 0");
     f.tool(
         "ssh",
@@ -891,6 +926,7 @@ fn fake_host_ssh(f: &Fake, head: &str, applied: &str) {
             r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
   *"set -eu"*) echo "RUNYARD-FETCH already at abc1234 Some commit"; echo "RUNYARD-STATE {head} {applied}" ;;
+  *"cat > "*) cat > /dev/null ;;
 esac
 exit 0"#
         ),
@@ -901,7 +937,7 @@ exit 0"#
 fn update_host_skips_bootstrap_when_nothing_changed() {
     let f = Fake::new("update-same");
     fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let (code, out, err) = f.run(&["--host", "host-a", "update", "--dev"]);
+    let (code, out, err) = f.run_dev(&["--host", "host-a", "update"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("run-update.sh"), "{calls}");
@@ -914,11 +950,10 @@ fn update_host_skips_bootstrap_when_nothing_changed() {
 fn update_host_drains_through_bootstrap_when_changed() {
     let f = Fake::new("update-new");
     fake_host_ssh(&f, "bbbbbbbbbb", "aaaaaaaaaa");
-    let (code, out, err) = f.run(&[
+    let (code, out, err) = f.run_dev(&[
         "--host",
         "host-a",
         "update",
-        "--dev",
         "--force",
         "--drain-timeout",
         "600",
@@ -933,81 +968,20 @@ fn update_host_drains_through_bootstrap_when_changed() {
     // --full runs bootstrap even when the host is current
     let f = Fake::new("update-full");
     fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let (code, _, _) = f.run(&["--host", "host-a", "update", "--dev", "--full"]);
+    let (code, _, _) = f.run_dev(&["--host", "host-a", "update", "--full"]);
     assert_eq!(code, 0);
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(calls.contains("run-update.sh"), "{calls}");
 }
 
-fn sh(dir: &std::path::Path, cmd: &str) {
-    let o = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        o.status.success(),
-        "{cmd}: {}",
-        String::from_utf8_lossy(&o.stderr)
-    );
-}
-
 #[test]
-fn update_here_pulls_rebuilds_and_updates_installed_hosts() {
-    let f = Fake::new("update-local");
-    let g = "git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main";
-    sh(&f.dir, &format!("{g} init -q upstream"));
-    let up = f.dir.join("upstream");
-    fs::create_dir_all(up.join("host")).unwrap();
-    fs::write(up.join("host/runner.lock"), "RUNNER_VERSION=2.339.0\n").unwrap();
-    sh(&up, &format!("{g} add -A && {g} commit -q -m first"));
-    sh(&f.dir, "git clone -q upstream checkout");
-    sh(&up, &format!("{g} commit -q --allow-empty -m second"));
-    f.tool("cargo", r#"echo "cargo $*" >> "$FAKE_DIR/calls.log""#);
-    f.tool("gh", "echo v2.340.0");
-    fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let checkout = f.dir.join("checkout").display().to_string();
-    // the hosts are those of the declaration file
-    fs::create_dir_all(f.dir.join("home/.config/runyard")).unwrap();
-    fs::write(
-        f.dir.join("home/.config/runyard/fleet.toml"),
-        "[hosts.host-a]\nconfig = { max-concurrent-jobs = 3 }\n",
-    )
-    .unwrap();
-    let (code, out, err) = f.run(&[
-        "update",
-        "--dev",
-        "--all",
-        "--no-sync",
-        "--repo-dir",
-        &checkout,
-    ]);
-    assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("checkout updated"), "{out}");
-    assert!(out.contains("second"), "{out}");
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    assert!(
-        calls.contains(&format!(
-            "cargo install --locked --quiet --path {checkout}/cli"
-        )),
-        "{calls}"
-    );
-    assert!(
-        out.contains("actions/runner v2.340.0 is out; runner.lock pins 2.339.0"),
-        "{out}"
-    );
-    assert!(calls.contains("-- host-a"), "{calls}");
-    assert!(out.contains("all 1 host(s) up to date: host-a"), "{out}");
-}
-
-#[test]
-fn update_here_needs_a_checkout() {
+fn update_builds_nothing_here() {
+    // runyard 0.20 built a development build from a checkout here (--dev --repo-dir)
     let f = Fake::new("update-nocheckout");
     let missing = f.dir.join("nope").display().to_string();
     let (code, _, err) = f.run(&["update", "--dev", "--repo-dir", &missing]);
     assert_eq!(code, 2);
-    assert!(err.contains("no runyard checkout at"), "{err}");
+    assert!(err.contains("unexpected argument '--repo-dir'"), "{err}");
     let (code, _, err) = f.run(&["--host", "host-a", "update", "--all"]);
     assert_eq!(code, 2);
     assert!(err.contains("leave out --host"), "{err}");
