@@ -11,7 +11,7 @@ Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so 
 - **One declaration.** Hosts, repositories, runner counts and limits are declared in one file in your own (private) configuration repository; `runyard sync` makes the hosts match it ([docs/sync.md](docs/sync.md)). runyard itself contains no site's settings.
 - **Updates never cut a job.** Updates, OS maintenance, removals and limit changes wait for running jobs, run on the host to their end even if your terminal closes, and leave every enabled runner running however they end ([docs/failure-modes.md](docs/failure-modes.md)).
 
-**Status: 0.14.0, experimental.** No release binaries have been published yet; build it with Cargo (section 5). What has been checked, and what has not been checked on a real host, is in [docs/failure-modes.md](docs/failure-modes.md) and section 3 of [docs/design.md](docs/design.md).
+**Status: experimental.** Releases are published on GitHub Releases (section 5). What has been checked, and what has not been checked on a real host, is in [docs/failure-modes.md](docs/failure-modes.md) and section 3 of [docs/design.md](docs/design.md).
 
 ## 1. Overview
 
@@ -95,9 +95,9 @@ Install the release binary for your machine (Linux x86-64, statically linked, or
 curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
 ```
 
-Or build it with Rust (runyard is not published on crates.io): `cargo install --locked --git https://github.com/yamanori99/runyard runyard`.
+After that, `runyard update` installs the latest release over itself, and `runyard update --host <host>` gives a host the release you run: the host's checkout goes to the release's tag, and the Linux binary, checked on your machine against `SHA256SUMS` and its build provenance (`gh attestation verify`), is copied to the host, checked again and installed. The hosts build nothing.
 
-`runyard update` and the hosts use a clone of the repository (`git clone https://github.com/yamanori99/runyard ~/runyard`): `update` pulls it and reinstalls the command from it, and the hosts fetch runyard from its origin (or from `--repo-url`).
+Development builds are used only when asked for: `runyard update --dev` builds from your clone (`git clone https://github.com/yamanori99/runyard ~/runyard`, needs Rust), and `runyard update --host <host> --dev` has the host build the head of the default branch. `runyard --version` says which it is: `runyard 0.17.0 (abc1234)` for a release, `runyard 0.17.0 (abc1234, dev build)` otherwise; `status` and `doctor` show it for each host, and `doctor` warns about a development build. runyard is not published on crates.io.
 
 ## 6. Checking changes locally
 

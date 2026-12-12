@@ -1460,9 +1460,30 @@ fn start_host(
             Step::Update { .. } => update = true,
         }
     }
-    if update {
-        // the checkout the update builds from (fetch checks the ssh-agent if the URL needs it)
-        remote::fetch(host, &remote::source_url(None, None)?, st)?;
+    if update && crate::dist::is_release_build() {
+        // A release: the host gets this machine's release the way `update --host` gives it (the
+        // archive checked here and delivered), before the job starts.
+        let code = remote::prepare(
+            host,
+            &remote::Prepare {
+                title: "update",
+                repo_url: format!("https://github.com/{}.git", crate::dist::repo()),
+                verbose: false,
+                force: false,
+                drain_timeout: None,
+                skip_if_current: true,
+                release: Some(crate::dist::own_tag()),
+            },
+        )?;
+        if code != 0 {
+            return Err(format!(
+                "the update of {host} failed (see above); nothing else was changed there"
+            ));
+        }
+    } else if update {
+        // a development build: the host builds the head of the checkout's default branch (fetch
+        // checks the ssh-agent if the URL needs it)
+        remote::fetch(host, &remote::source_url(None, None)?, None, st)?;
         steps.push(JobStep::Update);
     }
     let job = Job {

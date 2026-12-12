@@ -160,7 +160,28 @@ pub const SRC: &str = "/opt/runyard/src";
 /// for a password in the middle of the output); its old commit is kept as the branch
 /// `before-<time>`. GitHub's SSH host keys come from https://api.github.com/meta
 /// over HTTPS, so the first clone does not have to trust an unknown key. Prints one summary line.
-pub fn fetch_script(repo_url: &str) -> String {
+pub fn fetch_script(repo_url: &str, tag: Option<&str>) -> String {
+    // A release: the checkout is put at its tag (detached), so the host's files and the program
+    // come from one commit. A development build: the head of the default branch.
+    let sync = match tag {
+        Some(t) => format!(
+            r#"git -C "$d" fetch -q --prune --tags origin
+  git -C "$d" checkout -q -f --detach "refs/tags/{t}""#
+        ),
+        None => r#"if ! git -C "$d" symbolic-ref -q HEAD >/dev/null; then
+    git -C "$d" fetch -q --prune origin
+    git -C "$d" remote set-head origin -a >/dev/null
+    br=$(git -C "$d" symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')
+    git -C "$d" checkout -q -f -B "$br" "origin/$br"
+    git -C "$d" branch -q -u "origin/$br"
+  fi
+  git -C "$d" pull -q --ff-only --prune"#
+            .to_string(),
+    };
+    let after_clone = match tag {
+        Some(t) => format!(r#"git -C "$d" checkout -q -f --detach "refs/tags/{t}""#),
+        None => ":".to_string(),
+    };
     format!(
         r#"set -eu
 d={src}
@@ -190,7 +211,7 @@ if [ -d "$d/.git" ]; then
     echo "turned off sparse checkout of $d (bootstrap needs the whole tree)"
   fi
   old=$(git -C "$d" rev-parse --short HEAD)
-  git -C "$d" pull -q --ff-only --prune
+  {sync}
   new=$(git -C "$d" rev-parse --short HEAD)
   if [ "$old" = "$new" ]; then what="already at"; else what="updated $old ->"; fi
 else
@@ -199,12 +220,15 @@ else
     exit 3
   fi
   git clone -q {url} "$d"
+  {after_clone}
   what="cloned at"
 fi
 echo "RUNYARD-FETCH $what $(git -C "$d" log -1 --format='%h %s')"
 echo "RUNYARD-STATE $(git -C "$d" rev-parse HEAD) $(cat /opt/runyard/bootstrapped-commit 2>/dev/null || echo none)""#,
         src = SRC,
-        url = sh_quote(repo_url)
+        url = sh_quote(repo_url),
+        sync = sync,
+        after_clone = after_clone,
     )
 }
 
@@ -216,6 +240,8 @@ pub struct Prepare<'a> {
     pub drain_timeout: Option<u64>,
     /// Skip bootstrap.sh when the host has already applied the checkout's commit (update without --full).
     pub skip_if_current: bool,
+    /// The release (vX.Y.Z) the host gets; None: a development build, built on the host.
+    pub release: Option<String>,
 }
 
 /// `init` and `update --host`: key login, repository, bootstrap (which drains runners first on a
@@ -241,7 +267,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
         ok("SSH key login set up");
     }
 
-    let current = fetch(host, &o.repo_url, st)?;
+    let current = fetch(host, &o.repo_url, o.release.as_deref(), st)?;
     if o.skip_if_current && current {
         ok("host has already applied this commit; bootstrap skipped (--full runs it anyway)");
         println!();
@@ -279,6 +305,10 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     }
     // One ssh session, so sudo asks for the password once. run-update.sh starts bootstrap.sh as a
     // unit on the host and shows its output: ending this session does not end the update.
+    if let Some(tag) = &o.release {
+        deliver(host, tag, st)?;
+        flags.insert_str(0, " --prebuilt \"$HOME/.runyard-incoming\"");
+    }
     let cmd = format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo runyard doctor");
     let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
@@ -299,7 +329,12 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
 
 /// Get or update the checkout on the host (/opt/runyard/src) with your ssh-agent forwarded for
 /// this one call. True if the host has already applied the checkout's commit.
-pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, String> {
+pub fn fetch(
+    host: &str,
+    repo_url: &str,
+    tag: Option<&str>,
+    st: crate::ui::Style,
+) -> Result<bool, String> {
     // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
     // needs nothing.
     let over_ssh = repo_url.starts_with("git@") || repo_url.starts_with("ssh://");
@@ -314,7 +349,7 @@ pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, S
     // wait for input. The one step that needs root, creating the checkout's directory on a new
     // host, runs afterwards in a session of its own where sudo's prompt can be seen.
     for attempt in 0..2 {
-        match fetch_once(host, repo_url, st)? {
+        match fetch_once(host, repo_url, tag, st)? {
             Fetched::Done(current) => return Ok(current),
             Fetched::NeedsDir if attempt == 0 => {
                 println!("    creating {SRC} on {host} (sudo may ask for your password on {host})");
@@ -333,27 +368,73 @@ pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, S
     Err(format!("could not create {SRC} on {host}"))
 }
 
+/// Download the hosts' archive of release `tag` here, check it (SHA-256 and build provenance,
+/// crate::dist), and put it with SHA256SUMS and the tag into ~/.runyard-incoming of the admin
+/// user on the host, where install-cli.sh checks it again and installs it.
+fn deliver(host: &str, tag: &str, st: crate::ui::Style) -> Result<(), String> {
+    let f = crate::dist::fetch(tag, crate::dist::HOST_TARGET, &|s| st.ok(s))
+        .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
+    let dir = "\"$HOME/.runyard-incoming\"";
+    let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        let o = Captured::ssh(
+            host,
+            &format!("umask 077 && cat > {dir}/{}", sh_quote(name)),
+        )?
+        .output_with_input(bytes)?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "could not copy {name} to {host}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ))
+        }
+    };
+    let o = Captured::ssh(host, &format!("rm -rf {dir} && mkdir -m 0700 {dir}"))?.output()?;
+    if !o.status.success() {
+        return Err(format!(
+            "could not prepare {dir} on {host}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    let read = |p: std::path::PathBuf| {
+        std::fs::read(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))
+    };
+    put(&f.archive, &read(f.dir.join(&f.archive))?)?;
+    put("SHA256SUMS", &read(f.dir.join("SHA256SUMS"))?)?;
+    put("tag", format!("{tag}\n").as_bytes())?;
+    st.ok(&format!("{} copied to {host}", f.archive));
+    Ok(())
+}
+
 enum Fetched {
     Done(bool),
     NeedsDir,
 }
 
-fn fetch_once(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<Fetched, String> {
+fn fetch_once(
+    host: &str,
+    repo_url: &str,
+    tag: Option<&str>,
+    st: crate::ui::Style,
+) -> Result<Fetched, String> {
     let ok = |s: &str| st.ok(s);
     let mut current = false;
     let mut needs_dir = false;
-    let status = Captured::ssh_with_agent(host, &fetch_script(repo_url))?.each_line(|line| {
-        if let Some(rest) = line.strip_prefix("RUNYARD-FETCH ") {
-            ok(&format!("runyard source {rest}"));
-        } else if let Some(rest) = line.strip_prefix("RUNYARD-STATE ") {
-            let mut w = rest.split_whitespace();
-            current = matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
-        } else if line == "RUNYARD-NEEDS-DIR" {
-            needs_dir = true;
-        } else if !line.trim().is_empty() {
-            println!("    {}", st.dim(line));
-        }
-    })?;
+    let status =
+        Captured::ssh_with_agent(host, &fetch_script(repo_url, tag))?.each_line(|line| {
+            if let Some(rest) = line.strip_prefix("RUNYARD-FETCH ") {
+                ok(&format!("runyard source {rest}"));
+            } else if let Some(rest) = line.strip_prefix("RUNYARD-STATE ") {
+                let mut w = rest.split_whitespace();
+                current =
+                    matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
+            } else if line == "RUNYARD-NEEDS-DIR" {
+                needs_dir = true;
+            } else if !line.trim().is_empty() {
+                println!("    {}", st.dim(line));
+            }
+        })?;
     if needs_dir {
         return Ok(Fetched::NeedsDir);
     }
@@ -606,8 +687,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_release_puts_the_checkout_at_its_tag_and_a_development_build_back_on_the_branch() {
+        let s = fetch_script("https://example.com/runyard", Some("v1.2.3"));
+        assert!(s.contains(r#"checkout -q -f --detach "refs/tags/v1.2.3""#));
+        assert!(s.contains("fetch -q --prune --tags origin"));
+        assert!(!s.contains("pull -q"));
+        let s = fetch_script("https://example.com/runyard", None);
+        assert!(s.contains("symbolic-ref -q HEAD"));
+        assert!(s.contains("pull -q --ff-only --prune"));
+        assert!(!s.contains("refs/tags/"));
+    }
+
+    #[test]
     fn fetch_script_undoes_sparse_checkout() {
-        let s = fetch_script("git@github.com:example/runyard.git");
+        let s = fetch_script("git@github.com:example/runyard.git", None);
         assert!(s.contains("sparse-checkout disable"));
         assert!(s.contains("pull -q --ff-only"));
         assert!(s.contains("RUNYARD-STATE"));
@@ -615,7 +708,7 @@ mod tests {
 
     #[test]
     fn fetch_script_switches_a_checkout_of_another_origin_without_sudo() {
-        let s = fetch_script("https://example.com/new/runyard");
+        let s = fetch_script("https://example.com/new/runyard", None);
         assert!(s.contains(r#"if [ "$was" != https://example.com/new/runyard ]; then"#));
         let switch: String = s
             .lines()
@@ -662,7 +755,7 @@ mod tests {
         }
         let (old, new, src) = (t.join("old"), t.join("new"), t.join("src"));
         assert!(git(&["clone", "-q", &old.to_string_lossy(), "src"]));
-        let script: String = fetch_script(&new.to_string_lossy())
+        let script: String = fetch_script(&new.to_string_lossy(), None)
             .lines()
             .skip_while(|l| !l.starts_with("if [ -d"))
             .map(|l| l.replace("sudo ", "") + "\n")

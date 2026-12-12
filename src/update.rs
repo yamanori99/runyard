@@ -1,6 +1,6 @@
-//! `runyard update` on your own machine: bring the runyard checkout and the runyard
-//! command up to date, report a newer actions/runner than host/runner.lock pins, and with --all
-//! update every host of the declaration file (or, without one, of inventory/hosts.md) as well.
+//! `runyard update` on your own machine: install the latest release of runyard (or the one named),
+//! or with --dev build it from your checkout; with --all update every host of the declaration
+//! file as well.
 
 use crate::ui::Style;
 use std::path::{Path, PathBuf};
@@ -155,6 +155,51 @@ pub fn local(o: &Local, st: Style) -> Result<(i32, PathBuf, bool), String> {
     Ok((code, dir, rebuilt))
 }
 
+/// Install a release of runyard (the latest, or `want`) over this program, after checking it
+/// (crate::dist). Returns the exit code and the program's path when it was replaced.
+pub fn release(want: Option<&str>, st: Style) -> Result<(i32, Option<PathBuf>), String> {
+    let host = Command::new("hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this machine".into());
+    st.header(&host, "update");
+    let tag = match want {
+        Some(t) => t.to_string(),
+        None => crate::dist::latest_tag()?,
+    };
+    let me = env!("RUNYARD_VERSION_LONG");
+    if crate::dist::is_release_build() && crate::dist::own_tag() == tag {
+        st.ok(&format!(
+            "runyard {me} is release {tag}{}",
+            if want.is_none() { ", the latest" } else { "" }
+        ));
+        return Ok((0, None));
+    }
+    let target = crate::dist::own_target().ok_or_else(|| {
+        format!(
+            "there is no release build for {} {}; build from your checkout with: runyard update --dev",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+    let mut f = crate::dist::fetch(&tag, target, &|s| st.ok(s))
+        .map_err(|e| format!("{e}; nothing was installed"))?;
+    crate::dist::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
+    let dest = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| format!("cannot tell where this runyard is: {e}"))?;
+    crate::dist::install_over(&f.program, &dest)?;
+    st.ok(&format!(
+        "installed {} at {} (was {me})",
+        f.version,
+        dest.display()
+    ));
+    Ok((0, Some(dest)))
+}
+
 /// Parse "2.339.0" or "v2.339.0".
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let mut it = s.trim().trim_start_matches('v').split('.');
@@ -211,30 +256,6 @@ fn runner_notice(dir: &Path, st: Style) {
     }
 }
 
-/// Installed hosts from inventory/hosts.md: table rows whose State does not start with "not installed".
-pub fn inventory_hosts(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let cells: Vec<&str> = l
-                .strip_prefix('|')?
-                .strip_suffix('|')?
-                .split('|')
-                .map(str::trim)
-                .collect();
-            let name = *cells.first()?;
-            let state = *cells.last()?;
-            let valid = name.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && name != "Host"
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
-            (valid && cells.len() > 1 && !state.to_ascii_lowercase().starts_with("not installed"))
-                .then(|| name.to_string())
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,12 +266,5 @@ mod tests {
         assert_eq!(parse_version("2.339.0"), Some((2, 339, 0)));
         assert_eq!(parse_version("2.339"), None);
         assert!(parse_version("v2.340.0") > parse_version("2.339.9"));
-    }
-
-    #[test]
-    fn inventory() {
-        let t = "| Host | Role | State |\n|---|---|---|\n| host-a | runner | Ubuntu installed |\n\
-                 | host-b | runner | not installed |\n| host-c | compute node | Not installed yet |\n";
-        assert_eq!(inventory_hosts(t), vec!["host-a".to_string()]);
     }
 }

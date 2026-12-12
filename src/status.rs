@@ -306,6 +306,15 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
 
     let st = crate::ui::Style::detect();
     println!("host: {}", hostname(host));
+    println!(
+        "runyard: {}{}",
+        env!("RUNYARD_VERSION_LONG"),
+        if crate::dist::is_release_build() {
+            ""
+        } else {
+            " (not a release)"
+        }
+    );
     if maint.leftover() {
         println!(
             "{}",

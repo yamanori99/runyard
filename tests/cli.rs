@@ -609,7 +609,7 @@ exit 0"#,
     );
     // the hosts get runyard from where your own checkout came from (its origin)
     f.checkout();
-    let (code, out, err) = f.run(&["--host", "host-a", "init"]);
+    let (code, out, err) = f.run(&["--host", "host-a", "init", "--dev"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
@@ -656,7 +656,7 @@ esac
 exit 0"#,
     );
     f.checkout();
-    let (code, out, err) = f.run(&["--host", "host-a", "init"]);
+    let (code, out, err) = f.run(&["--host", "host-a", "init", "--dev"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let fetches: Vec<&str> = calls.lines().filter(|l| l.contains("set -eu")).collect();
@@ -685,14 +685,14 @@ fn init_stops_without_a_key_in_the_agent() {
     let f = Fake::new("init-noagent");
     f.tool("ssh-add", "exit 1");
     f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
-    let (code, _, err) = f.run(&["--host", "host-a", "init"]);
+    let (code, _, err) = f.run(&["--host", "host-a", "init", "--dev"]);
     assert_eq!(code, 2);
     assert!(
         err.contains("has no git remote 'origin'. Pass --repo-url"),
         "{err}"
     );
     let url = "git@github.com:example/runyard.git";
-    let (code, _, err) = f.run(&["--host", "host-a", "init", "--repo-url", url]);
+    let (code, _, err) = f.run(&["--host", "host-a", "init", "--dev", "--repo-url", url]);
     assert_eq!(code, 2);
     assert!(err.contains("ssh-agent holds no key"), "{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
@@ -901,7 +901,7 @@ exit 0"#
 fn update_host_skips_bootstrap_when_nothing_changed() {
     let f = Fake::new("update-same");
     fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let (code, out, err) = f.run(&["--host", "host-a", "update"]);
+    let (code, out, err) = f.run(&["--host", "host-a", "update", "--dev"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("run-update.sh"), "{calls}");
@@ -918,6 +918,7 @@ fn update_host_drains_through_bootstrap_when_changed() {
         "--host",
         "host-a",
         "update",
+        "--dev",
         "--force",
         "--drain-timeout",
         "600",
@@ -932,7 +933,7 @@ fn update_host_drains_through_bootstrap_when_changed() {
     // --full runs bootstrap even when the host is current
     let f = Fake::new("update-full");
     fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let (code, _, _) = f.run(&["--host", "host-a", "update", "--full"]);
+    let (code, _, _) = f.run(&["--host", "host-a", "update", "--dev", "--full"]);
     assert_eq!(code, 0);
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(calls.contains("run-update.sh"), "{calls}");
@@ -959,13 +960,7 @@ fn update_here_pulls_rebuilds_and_updates_installed_hosts() {
     sh(&f.dir, &format!("{g} init -q upstream"));
     let up = f.dir.join("upstream");
     fs::create_dir_all(up.join("host")).unwrap();
-    fs::create_dir_all(up.join("inventory")).unwrap();
     fs::write(up.join("host/runner.lock"), "RUNNER_VERSION=2.339.0\n").unwrap();
-    fs::write(
-        up.join("inventory/hosts.md"),
-        "| Host | Role | State |\n|---|---|---|\n| host-a | runner | installed |\n| host-b | runner | not installed |\n",
-    )
-    .unwrap();
     sh(&up, &format!("{g} add -A && {g} commit -q -m first"));
     sh(&f.dir, "git clone -q upstream checkout");
     sh(&up, &format!("{g} commit -q --allow-empty -m second"));
@@ -973,7 +968,21 @@ fn update_here_pulls_rebuilds_and_updates_installed_hosts() {
     f.tool("gh", "echo v2.340.0");
     fake_host_ssh(&f, "abc1234def", "abc1234def");
     let checkout = f.dir.join("checkout").display().to_string();
-    let (code, out, err) = f.run(&["update", "--all", "--repo-dir", &checkout]);
+    // the hosts are those of the declaration file
+    fs::create_dir_all(f.dir.join("home/.config/runyard")).unwrap();
+    fs::write(
+        f.dir.join("home/.config/runyard/fleet.toml"),
+        "[hosts.host-a]\nconfig = { max-concurrent-jobs = 3 }\n",
+    )
+    .unwrap();
+    let (code, out, err) = f.run(&[
+        "update",
+        "--dev",
+        "--all",
+        "--no-sync",
+        "--repo-dir",
+        &checkout,
+    ]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("checkout updated"), "{out}");
     assert!(out.contains("second"), "{out}");
@@ -989,7 +998,6 @@ fn update_here_pulls_rebuilds_and_updates_installed_hosts() {
         "{out}"
     );
     assert!(calls.contains("-- host-a"), "{calls}");
-    assert!(!calls.contains("host-b"), "{calls}");
     assert!(out.contains("all 1 host(s) up to date: host-a"), "{out}");
 }
 
@@ -997,7 +1005,7 @@ fn update_here_pulls_rebuilds_and_updates_installed_hosts() {
 fn update_here_needs_a_checkout() {
     let f = Fake::new("update-nocheckout");
     let missing = f.dir.join("nope").display().to_string();
-    let (code, _, err) = f.run(&["update", "--repo-dir", &missing]);
+    let (code, _, err) = f.run(&["update", "--dev", "--repo-dir", &missing]);
     assert_eq!(code, 2);
     assert!(err.contains("no runyard checkout at"), "{err}");
     let (code, _, err) = f.run(&["--host", "host-a", "update", "--all"]);

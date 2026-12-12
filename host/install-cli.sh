@@ -7,12 +7,22 @@
 # built from the same source. Nothing in use is replaced here: the program becomes the host's
 # runyard (and runyard) only when the bootstrap switches to its release, with the runners drained.
 # Prints the path of the program on its last line.
-#   usage: sudo bash host/install-cli.sh [--force]
+# With --prebuilt DIR (a release, `runyard update --host` from your machine): nothing is built.
+# DIR holds the release's Linux archive, its SHA256SUMS and the file `tag`, checked on your
+# machine (SHA-256 and build provenance) and again here: the archive must match SHA256SUMS, the
+# checkout must be at the tag, and the program must report that release and the checkout's commit.
+# A checkout at a release (detached HEAD) is never built: its program comes with --prebuilt.
+#   usage: sudo bash host/install-cli.sh [--prebuilt DIR] [--force]
 set -euo pipefail
 say() { echo "install-cli: $*" >&2; }
 die() { say "$*"; exit 1; }
 
 [[ "${EUID}" -eq 0 ]] || die "must run as root"
+prebuilt=""
+if [[ "${1:-}" == "--prebuilt" ]]; then
+  prebuilt="${2:?--prebuilt needs a directory}"
+  shift 2
+fi
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The package is at the top of the checkout since 0.8.0 (cli/ before).
 if [[ -f "${repo}/Cargo.toml" && -d "${repo}/src" ]]; then
@@ -29,12 +39,48 @@ install -d -m 0755 /opt/runyard "${out_dir}"
 exec 8> "${out_dir}/.lock"
 flock 8
 
+git_() { git -c safe.directory='*' -C "${repo}" "$@"; }
+head="$(git_ rev-parse HEAD)" || die "${repo} is not a git checkout"
 digest="$(cd "${repo}" && find "${sources[@]}" -type f -not -path 'cli/target/*' -not -path 'target/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+if [[ -n "${prebuilt}" ]]; then
+  tag="$(cat "${prebuilt}/tag" 2>/dev/null || true)"
+  [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "${prebuilt}/tag does not name a release (vX.Y.Z); nothing was changed"
+  git_ tag --points-at HEAD | grep -qxF "${tag}" || die "the checkout ${repo} is at ${head:0:7}, not at ${tag}; nothing was changed"
+  name="runyard-${tag}-x86_64-unknown-linux-musl"
+  want="$(awk -v f="${name}.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "${prebuilt}/SHA256SUMS" 2>/dev/null || true)"
+  [[ "${want}" =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS lists no ${name}.tar.gz; nothing was changed"
+  echo "${want}  ${prebuilt}/${name}.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
+    || die "SHA-256 of ${name}.tar.gz does not match SHA256SUMS; nothing was changed"
+  tmp="$(mktemp -d /var/tmp/runyard-release.XXXXXXXX)"
+  trap 'rm -rf "${tmp}"' EXIT
+  tar -xzf "${prebuilt}/${name}.tar.gz" -C "${tmp}" --no-same-owner || die "cannot unpack ${name}.tar.gz; nothing was changed"
+  [[ -f "${tmp}/${name}/runyard" ]] || die "${name}.tar.gz has no ${name}/runyard; nothing was changed"
+  install -m 0755 "${tmp}/${name}/runyard" "${out}.new"
+  got="$("${out}.new" --version 2>/dev/null || true)"
+  if [[ "${got}" != "runyard ${tag#v} (${head:0:7})" ]]; then
+    rm -f "${out}.new"
+    die "the program of ${tag} says '${got}', expected 'runyard ${tag#v} (${head:0:7})'; nothing was changed"
+  fi
+  mv -f "${out}.new" "${out}"
+  echo "${digest}" > "${out_dir}/source.sha256"
+  echo "${tag}" > "${out_dir}/release-tag"
+  rm -rf "${prebuilt}"
+  say "release ${tag}: ${got}, checked against SHA256SUMS (nothing built)"
+  echo "${out}"
+  exit 0
+fi
+
 if [[ "${1:-}" != "--force" && -x "${out}" && "$(cat "${out_dir}/source.sha256" 2>/dev/null)" == "${digest}" ]] && "${out}" --version >/dev/null 2>&1; then
   say "already built from this source: $("${out}" --version)"
   echo "${out}"
   exit 0
 fi
+
+# A checkout at a release is never built here: its program is the release's (--prebuilt).
+if ! git_ symbolic-ref -q HEAD >/dev/null; then
+  die "the checkout ${repo} is at a release ($(git_ describe --tags --always 2>/dev/null)) whose program was not delivered; run runyard update --host <this host> from your machine (or with --dev for a development build); nothing was changed"
+fi
+rm -f "${out_dir}/release-tag"
 
 # A C linker: absent on a fresh Ubuntu Server (packages.txt brings build-essential later).
 if ! command -v cc >/dev/null 2>&1; then

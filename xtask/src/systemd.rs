@@ -218,7 +218,10 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     let mock = Arc::new(Mutex::new(Mock::default()));
     let port = serve(mock.clone())?;
     start_container(root)?;
-    let r = scenario(&bin, port, &mock);
+    let r = scenario(&bin, port, &mock).and_then(|mut c| {
+        prebuilt(&mut c, root)?;
+        Ok(c)
+    });
     if keep {
         println!("xtask: container {NAME} kept (docker rm -f {NAME})");
     } else {
@@ -770,5 +773,95 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
         return Err(format!("the hook ran a job of a public repository:\n{out}"));
     }
     c.ok("the job-started hook refuses a job of a public repository, with the reason");
+    Ok(())
+}
+
+/// install-cli.sh --prebuilt: a release's program, delivered by `runyard update --host`, is
+/// checked on the host and installed without building; anything that does not check out changes
+/// nothing; a checkout at a release is never built.
+fn prebuilt(c: &mut Check, root: &Path) -> R<()> {
+    let name = "runyard-v9.8.7-x86_64-unknown-linux-musl";
+    must("rm -rf /root/rsrc /root/inc /root/stage && mkdir -p /root/rsrc/src /root/inc")?;
+    let (ok, out) = docker(&[
+        "cp",
+        &root.join("host").to_string_lossy(),
+        &format!("{NAME}:/root/rsrc/host"),
+    ])?;
+    if !ok {
+        return Err(format!("docker cp host/: {out}"));
+    }
+    let g = "git -c user.name=t -c user.email=t@example.invalid";
+    must(&format!(
+        "cd /root/rsrc && echo one > src/lib.rs && touch build.rs Cargo.toml Cargo.lock \
+         && {g} init -q -b main . && {g} add -A && {g} commit -qm one && {g} tag v9.8.7 \
+         && {g} checkout -q --detach v9.8.7"
+    ))?;
+    let head = must("git -C /root/rsrc rev-parse --short=7 HEAD")?
+        .trim()
+        .to_string();
+    let pack = |says: &str, dir: &str| -> R<()> {
+        must(&format!(
+            "rm -rf /root/stage {dir} && mkdir -p /root/stage/{name} {dir} \
+             && printf '#!/bin/sh\\necho \"{says}\"\\n' > /root/stage/{name}/runyard && chmod 755 /root/stage/{name}/runyard \
+             && tar -C /root/stage -czf {dir}/{name}.tar.gz {name} \
+             && (cd {dir} && sha256sum {name}.tar.gz > SHA256SUMS) && echo v9.8.7 > {dir}/tag"
+        ))
+        .map(|_| ())
+    };
+    let before = || sh("sha256sum /opt/runyard/build/runyard 2>/dev/null").map(|r| r.1);
+    let install = |dir: &str| {
+        sh(&format!(
+            "bash /root/rsrc/host/install-cli.sh --prebuilt {dir} 2>&1"
+        ))
+    };
+
+    // a wrong SHA-256
+    pack(&format!("runyard 9.8.7 ({head})"), "/root/inc")?;
+    must(&format!(
+        "sed -i 's/^[0-9a-f]\\{{64\\}}/{}/' /root/inc/SHA256SUMS",
+        "0".repeat(64)
+    ))?;
+    let was = before()?;
+    let (ok, out) = install("/root/inc")?;
+    if ok || !out.contains("does not match SHA256SUMS") || before()? != was {
+        return Err(format!(
+            "an archive that does not match SHA256SUMS was installed:\n{out}"
+        ));
+    }
+    c.ok("a release archive that does not match SHA256SUMS is refused; nothing is changed");
+
+    // a program that is not the release of the checkout's commit
+    pack("runyard 9.8.7 (0000000)", "/root/inc")?;
+    let (ok, out) = install("/root/inc")?;
+    if ok || !out.contains("expected 'runyard 9.8.7") || before()? != was {
+        return Err(format!("a program of another commit was installed:\n{out}"));
+    }
+    c.ok("a release program that does not report the checkout's commit is refused");
+
+    // the release
+    pack(&format!("runyard 9.8.7 ({head})"), "/root/inc")?;
+    let (ok, out) = install("/root/inc")?;
+    let v = must("/opt/runyard/build/runyard --version")?;
+    let tag = must("cat /opt/runyard/build/release-tag")?;
+    let gone = !sh("test -e /root/inc")?.0;
+    if !ok
+        || !out.trim_end().ends_with("/opt/runyard/build/runyard")
+        || v.trim() != format!("runyard 9.8.7 ({head})")
+        || tag.trim() != "v9.8.7"
+        || !gone
+    {
+        return Err(format!(
+            "the release was not installed as delivered:\n{out}\n{v}"
+        ));
+    }
+    c.ok("a delivered release is checked and installed without building; the delivery is removed");
+
+    // a checkout at a release whose program was not delivered is not built
+    must("echo two > /root/rsrc/src/lib.rs")?;
+    let (ok, out) = sh("bash /root/rsrc/host/install-cli.sh 2>&1")?;
+    if ok || !out.contains("whose program was not delivered") {
+        return Err(format!("a checkout at a release was built:\n{out}"));
+    }
+    c.ok("a checkout at a release is never built on the host");
     Ok(())
 }
