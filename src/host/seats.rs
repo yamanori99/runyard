@@ -110,35 +110,24 @@ pub fn waiters(d: &Path, states: &BTreeMap<String, String>) -> Vec<(String, f64)
         .collect()
 }
 
-/// The waiters in the order they get seats. When the demand is known (demand.rs), a repository
-/// with jobs queued for its runners goes first (the longest wait first); then fewer
-/// runners of the same repository online; then first come, first served.
+/// Seats as the scheduler sees them (runyard_sched::seats).
+pub fn as_seats(v: &[(String, f64)]) -> Vec<runyard_sched::seats::Seat> {
+    v.iter()
+        .map(|(u, t)| runyard_sched::seats::Seat {
+            unit: u.clone(),
+            group: group(u),
+            since: *t,
+        })
+        .collect()
+}
+
+/// The waiters in the order they get seats (runyard_sched::seats::ranked).
 pub fn ranked(
     waiters: &[(String, f64)],
     holders: &[(String, f64)],
     demand: Option<&BTreeMap<String, super::demand::Need>>,
 ) -> Vec<String> {
-    let online = |g: &str| holders.iter().filter(|(h, _)| group(h) == g).count();
-    let mut w: Vec<(bool, u64, usize, f64, String)> = waiters
-        .iter()
-        .map(|(u, t)| {
-            let g = group(u);
-            let on = online(&g);
-            let (wants, oldest) = match demand.and_then(|d| d.get(&g)) {
-                Some(n) if n.queued > 0 => (true, n.oldest),
-                _ => (false, 0),
-            };
-            (!wants, u64::MAX - oldest, on, *t, u.clone())
-        })
-        .collect();
-    w.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(a.1.cmp(&b.1))
-            .then(a.2.cmp(&b.2))
-            .then(a.3.total_cmp(&b.3))
-            .then(a.4.cmp(&b.4))
-    });
-    w.into_iter().map(|x| x.4).collect()
+    runyard_sched::seats::ranked(&as_seats(waiters), &as_seats(holders), demand)
 }
 
 /// The fresh demand from the balancer's last look, if any.

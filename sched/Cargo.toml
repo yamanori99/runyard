@@ -1,0 +1,11 @@
+[package]
+name = "runyard-sched"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+description = "The decisions of runyard's host scheduler, as pure functions: who gets a job slot, which runner gives its seat up, what a job may use"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

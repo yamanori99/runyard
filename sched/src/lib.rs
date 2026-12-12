@@ -1,0 +1,28 @@
+// No panics: the decisions are total functions of what they are given.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+//! The decisions of runyard's host scheduler, as pure functions.
+//!
+//! Nothing here reads a file, runs a command, asks GitHub or looks at the clock: each function
+//! takes what the host looks like (as the caller saw it) and returns what to do, with the reason.
+//! runyard observes the host, calls these functions and carries the decisions out. Keeping the
+//! decisions apart lets them be tested on their own, case by case and against invariants.
+//!
+//! - [`seats`]: which waiting runner gets a free job slot, and which online runner gives its
+//!   seat up (the limit was lowered, or another repository needs it).
+//! - [`memory`]: what a job may use of the host's memory.
+
+pub mod memory;
+pub mod seats;
+
+pub use seats::Need;
