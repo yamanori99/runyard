@@ -544,6 +544,73 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
     );
 }
 
+/// While an update drains the runners, the jobs it waits for still run: runyard-master keeps
+/// sharing their memory (learns them, M2-M4) and only leaves seats alone. Before 0.19.3 it did
+/// nothing then, and a job slowed beside others stayed slowed after they ended.
+#[test]
+fn memory_is_still_shared_while_an_update_drains_the_runners() {
+    let s = S::new("drain-memory");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_MEMORY_PER_JOB=4G\n");
+    s.s.set(
+        "meminfo",
+        &format!("MemTotal: {} kB\nMemAvailable: {} kB\n", 20 << 20, 16 << 20),
+    );
+    let meminfo = s.s.s("meminfo");
+    let cg = s.s.s("cg");
+    let env = [
+        ("RUNYARD_MEMINFO", meminfo.as_str()),
+        ("RUNYARD_CGROUP_ROOT", cg.as_str()),
+    ];
+    for n in ["a-1", "b-1"] {
+        let r = s.s.run(BIN, &["host", "seat-check", &u(n)], &env);
+        assert!(r.ok(), "{n}: {}", r.out);
+        s.state(n, "active");
+        s.s.set(&format!("cgroup-{}", u(n)), &format!("/r/{n}"));
+        for sub in ["listener", "job"] {
+            s.s.set(&format!("cg/r/{n}/{sub}/cgroup.procs"), "");
+        }
+        s.s.set(
+            &format!("cg/r/{n}/memory.current"),
+            &(100u64 << 20).to_string(),
+        );
+        s.s.set(&format!("cg/r/{n}/memory.high"), "max");
+    }
+    let gib = 1u64 << 30;
+    let worker_bin = s.s.p("Runner.Worker");
+    std::os::unix::fs::symlink("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
+    let mut worker = std::process::Command::new(&worker_bin)
+        .arg("60")
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    s.s.set("cg/r/a-1/job/cgroup.procs", &format!("{}\n", worker.id()));
+    s.s.set(
+        &format!("journal-{}", u("a-1")),
+        "2026-12-12 12:16:55Z: Running job: heavy - 1.13\n",
+    );
+    s.s.set(
+        "var/weights.json",
+        &format!(
+            "{{\"{}\\theavy - 1.13\": {{\"peaks\": [{}], \"seen\": 1}}}}",
+            u("a-1"),
+            15 * gib
+        ),
+    );
+    s.s.set("var/maintenance/state", "draining since now\n");
+    let r = s.master(&env);
+    let _ = worker.kill();
+    let _ = worker.wait();
+    assert!(
+        r.out.contains("is known to use up to 15.0 GiB"),
+        "the running job is still watched: {}",
+        r.out
+    );
+    assert!(
+        !r.out.contains("gave its seat up") && !s.logged(&format!("stop {}", u("b-1"))),
+        "seats are the drain's while it runs: {}",
+        r.out
+    );
+}
+
 /// What a finished job left in its runner's `job` cgroup is ended by runyard-master, once it has
 /// seen that job end; what a runner holds in `job` without a job it saw is left alone.
 #[test]

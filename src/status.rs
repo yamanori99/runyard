@@ -75,14 +75,20 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
             };
             // Anything but a plain idle runner is shown as it is (busy with its job, waiting for a
             // slot, a cut-off job), so the running work is visible without --verbose.
-            let mut parts: Vec<String> = rs
-                .iter()
-                .filter(|r| !plain_idle(r) && r.state != PAUSED)
-                .map(|r| r.state.clone())
-                .collect();
-            if paused > 0 {
-                parts.push(format!("{paused} {PAUSED}"));
+            // (busy runners are counted here; "running jobs" below names their jobs; runners on
+            // standby are counted under SERVICE)
+            let busy = rs.iter().filter(|r| r.state.starts_with("busy: ")).count();
+            let mut parts: Vec<String> = vec![];
+            if busy > 0 {
+                parts.push(format!("{busy} busy"));
             }
+            parts.extend(
+                rs.iter()
+                    .filter(|r| {
+                        !plain_idle(r) && r.state != PAUSED && !r.state.starts_with("busy: ")
+                    })
+                    .map(|r| r.state.clone()),
+            );
             let idle = rs.iter().filter(|r| plain_idle(r)).count();
             if idle > 0 {
                 parts.push(format!("{idle} idle"));
@@ -132,7 +138,7 @@ pub fn running_jobs(rows: &[Row]) -> Vec<String> {
     out
 }
 
-pub const PAUSED: &str = "offline, waiting for a seat";
+pub const PAUSED: &str = "on standby";
 /// A runner whose processes are held by the cgroup freezer.
 pub const FROZEN: &str = "FROZEN";
 
@@ -674,7 +680,7 @@ pub fn hostname(host: &Host) -> String {
 }
 
 /// Color a table cell by what each of its parts means (crate::ui::Tone). A grouped cell such as
-/// "1 active, 2 offline, waiting for a seat" is colored part by part.
+/// "1 active, 2 on standby" is colored part by part.
 pub fn paint_cell(st: crate::ui::Style, col: usize, text: &str) -> String {
     let body = text.trim_end();
     let pad = text.get(body.len()..).unwrap_or("");
@@ -686,7 +692,7 @@ pub fn paint_cell(st: crate::ui::Style, col: usize, text: &str) -> String {
 }
 
 /// Split a cell into (separator before, part, tone). A piece that does not start a known part
-/// (a job name with a comma, the rest of "offline, waiting for a seat") stays with the one before.
+/// (a job name with a comma) stays with the one before.
 pub fn segments(col: usize, text: &str) -> Vec<(&str, &str, crate::ui::Tone)> {
     let mut out: Vec<(&str, &str, crate::ui::Tone)> = vec![];
     let mut start = 0;
@@ -732,7 +738,7 @@ fn starts_part(col: usize, rest: &str) -> bool {
     let second = words.get(1).copied().unwrap_or("");
     let counted = first.chars().all(|c| c.is_ascii_digit())
         && !first.is_empty()
-        && ["active", "idle", "offline,", "of"].contains(&second);
+        && ["active", "idle", "offline,", "of", "on", "busy"].contains(&second);
     match col {
         2 | 3 => {
             counted
@@ -777,7 +783,7 @@ pub fn tone_of(col: usize, part: &str) -> crate::ui::Tone {
         3 => {
             if t.starts_with(FROZEN) {
                 Fault
-            } else if t.starts_with("busy") {
+            } else if t.starts_with("busy") || t.ends_with(" busy") {
                 Working
             } else if t.starts_with("waiting for a slot")
                 || t.starts_with("not running")
@@ -810,7 +816,21 @@ pub fn print_table_styled<const N: usize>(
         let h = head.get(i).map_or(0, |h| h.len());
         rows.iter().map(col).fold(h, usize::max)
     });
+    // On a terminal the last column wraps within what the others leave of its width.
+    let start: usize = w.iter().take(N.saturating_sub(1)).map(|x| x + 2).sum();
+    let room = std::io::IsTerminal::is_terminal(&std::io::stdout())
+        .then(|| crate::ui::columns().saturating_sub(start))
+        .filter(|r| *r >= 24);
     let line = |cells: Vec<String>, header: bool| {
+        let mut cells = cells;
+        let mut more: Vec<String> = vec![];
+        if let (Some(room), false, Some(last)) = (room, header, cells.last_mut())
+            && last.chars().count() > room
+        {
+            let mut parts = crate::ui::wrap(last, room).into_iter();
+            *last = parts.next().unwrap_or_default();
+            more = parts.collect();
+        }
         let mut s = String::new();
         for (i, c) in cells.iter().enumerate() {
             let padded = if i + 1 == N {
@@ -829,6 +849,13 @@ pub fn print_table_styled<const N: usize>(
             s.push_str(&shown);
         }
         println!("{}", s.trim_end());
+        for m in more {
+            let shown = match paint {
+                Some(p) if !header => p(N - 1, &m),
+                _ => m,
+            };
+            println!("{}{shown}", " ".repeat(start));
+        }
     };
     line(head.iter().map(|s| s.to_string()).collect(), true);
     for r in rows {
@@ -947,11 +974,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            tones(2, "1 active, 2 offline, waiting for a seat"),
-            vec![
-                ("1 active".into(), Working),
-                ("2 offline, waiting for a seat".into(), Plain)
-            ]
+            tones(2, "1 active, 2 on standby"),
+            vec![("1 active".into(), Working), ("2 on standby".into(), Plain)]
         );
         assert_eq!(tones(2, PAUSED), vec![(PAUSED.into(), Plain)]);
         assert_eq!(
@@ -972,11 +996,8 @@ mod tests {
         assert_eq!(tones(2, "stopped for update")[0].1, Attention);
         assert_eq!(tones(2, LEFT_STOPPED)[0].1, Fault);
         assert_eq!(
-            tones(3, "2 offline, waiting for a seat, 1 idle"),
-            vec![
-                ("2 offline, waiting for a seat".into(), Plain),
-                ("1 idle".into(), Plain)
-            ]
+            tones(3, "2 on standby, 1 idle"),
+            vec![("2 on standby".into(), Plain), ("1 idle".into(), Plain)]
         );
         assert_eq!(
             tones(3, "busy: test, shard 2 since 10:00, 1 idle"),

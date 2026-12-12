@@ -216,6 +216,36 @@ pub fn waiting_line(unit: &str, job: Option<crate::instance::Job>) -> String {
     }
 }
 
+/// Runner units by repository: "a/b #1, #2; c/d #1" (other units by name).
+pub fn compact(units: &[String]) -> String {
+    let mut groups: Vec<(String, Vec<String>)> = vec![];
+    for u in units {
+        let shown = crate::instance::display_of_unit(u);
+        let (repo, n) = match shown.rsplit_once(" #") {
+            Some((r, n)) if n.chars().all(|c| c.is_ascii_digit()) => {
+                (r.to_string(), format!("#{n}"))
+            }
+            _ => (shown.clone(), String::new()),
+        };
+        match groups.iter_mut().find(|g| g.0 == repo && !n.is_empty()) {
+            Some(g) => g.1.push(n),
+            None => groups.push((repo, vec![n])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(r, ns)| {
+            let ns: Vec<String> = ns.into_iter().filter(|n| !n.is_empty()).collect();
+            if ns.is_empty() {
+                r
+            } else {
+                format!("{r} {}", ns.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// The units as `owner/repo #n`, comma-separated.
 fn shown(units: &[String]) -> String {
     units
@@ -546,7 +576,10 @@ pub fn drain_all(
         ));
         return Ok(());
     }
-    let poll = secs_or("RUNYARD_DRAIN_POLL", 15.0);
+    // A runner whose job ended is online and idle until this loop stops it, and may take the next
+    // queued job in that moment (seen on a host with a busy queue: the drain then waits for that
+    // job too). A short look keeps that moment short; stop_if_idle still keeps a job it took.
+    let poll = secs_or("RUNYARD_DRAIN_POLL", 2.0);
     let start = uptime();
     let deadline = start + timeout as f64;
     let mut last_said = start;
@@ -665,6 +698,7 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
         5.0,
     )));
     let mut bad = vec![];
+    let (mut online, mut starting, mut standby) = (vec![], vec![], vec![]);
     for u in &units {
         let st = sys::capture("systemctl", &["is-active", u]).stdout;
         let fz = freezer_state(u);
@@ -674,16 +708,26 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
             ));
             bad.push(u.clone());
         } else if st.trim() == "active" {
-            out.line(&format!("started {u}"));
+            online.push(u.clone());
         } else if st.trim() == "activating" {
-            out.line(&format!("started {u}; it is still starting"));
+            starting.push(u.clone());
         } else if st.trim() == "inactive" && super::seats::is_standby(u) {
-            out.line(&format!(
-                "started {u}; on standby, offline until runyard-master gives it a seat"
-            ));
+            standby.push(u.clone());
         } else {
             out.line(&format!("NOT running: {u} (see journalctl -u {u} -n 50)"));
             bad.push(u.clone());
+        }
+    }
+    for (list, what) in [
+        (&online, "online"),
+        (&starting, "starting"),
+        (
+            &standby,
+            "on standby, offline until runyard-master gives a seat",
+        ),
+    ] {
+        if !list.is_empty() {
+            out.line(&format!("{what}: {}", compact(list)));
         }
     }
     clear();
@@ -713,6 +757,20 @@ pub fn cancelled(p: &Paths) -> Vec<String> {
 #[cfg(test)]
 mod waiting_tests {
     use crate::instance::Job;
+
+    #[test]
+    fn units_are_listed_by_repository() {
+        let u = |k: &str| format!("runyard-runner@{k}.service");
+        assert_eq!(
+            super::compact(&[
+                u("example.A.jl.1"),
+                u("example.A.jl.2"),
+                u("example.b.3"),
+                "actions.runner.old".into()
+            ]),
+            "example/A.jl #1, #2; example/b #3; actions.runner.old"
+        );
+    }
 
     #[test]
     fn a_waiting_line_names_the_runner_as_owner_repo_n_and_when_its_job_started() {
