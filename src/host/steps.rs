@@ -26,8 +26,7 @@ impl Ui {
             let _ = super::mkdir_mode(d, 0o755);
         }
         let log = File::create(log_path).ok();
-        // SAFETY: isatty has no preconditions.
-        let tty = unsafe { libc::isatty(1) == 1 };
+        let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
         let no_color = std::env::var_os("NO_COLOR").is_some();
         let term = std::env::var("TERM").unwrap_or_default();
         // Set by `runyard update`, whose view of the output is a terminal.

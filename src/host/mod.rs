@@ -471,6 +471,14 @@ pub fn hostname() -> String {
     h.split('.').next().unwrap_or(&h).to_string()
 }
 
+/// Is unattended-upgrades installing something now? Its resident helper
+/// (`unattended-upgrade-shutdown --wait-for-signal`) runs all the time and has the same truncated
+/// process name (`unattended-upgr`), so the name alone says nothing: the command line of a run is
+/// `/usr/bin/python3 /usr/bin/unattended-upgrade`.
+pub fn unattended_upgrade_running() -> bool {
+    crate::sys::capture("pgrep", &["-f", "bin/unattended-upgrade( |$)"]).ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

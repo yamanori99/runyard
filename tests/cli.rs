@@ -240,7 +240,7 @@ fn doctor_reports_each_check() {
         out.contains("Ubuntu 26.04.1 LTS (same release as ubuntu-latest)"),
         "{out}"
     );
-    assert!(out.contains("CPU 52 C (coretemp)"), "{out}");
+    assert!(out.contains("CPU 52 C"), "{out}");
     assert!(out.contains("[SKIP   ] network"), "{out}");
     assert!(out.contains("clock synchronized; time zone UTC"), "{out}");
     assert!(
@@ -584,7 +584,10 @@ fn doctor_explains_unsynchronized_clock() {
         "printf 'Timezone=UTC\\nNTP=yes\\nNTPSynchronized=no\\n'",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
-    assert!(out.contains("may block NTP or NTS"), "{out}");
+    assert!(
+        out.contains("may block NTP (UDP 123) or NTS (TCP 4460)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1020,13 +1023,13 @@ fn doctor_and_status_show_job_slots() {
         "12.000\n",
     );
     let (_, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
-    assert!(out.contains("[OK     ] job slots"), "{out}{err}");
+    assert!(out.contains("[OK     ] seats held"), "{out}{err}");
     assert!(
-        out.contains("limit 2 concurrent job(s) (max-concurrent-jobs not set, default); 1 of 2 seats held, so at most 1 job(s) can run now"),
+        out.contains("1 of 2 (max-concurrent-jobs, not set: the default); a runner holding a seat is online and may take a job"),
         "{out}"
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
-    assert!(out.contains("job slots: limit 2"), "{out}");
+    assert!(out.contains("seats held: 1 of 2"), "{out}");
     // more seats than the limit: runyard-master went wrong
     for n in [2, 3] {
         f.write(
@@ -1039,7 +1042,7 @@ fn doctor_and_status_show_job_slots() {
         );
     }
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
-    assert!(out.contains("[FAIL   ] job slots"), "{out}");
+    assert!(out.contains("[FAIL   ] seats held"), "{out}");
     assert!(out.contains("more seats than the limit"), "{out}");
 
     f.write(
@@ -1047,7 +1050,7 @@ fn doctor_and_status_show_job_slots() {
         "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=two\n",
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
-    assert!(out.contains("[WARN   ] job slots"), "{out}");
+    assert!(out.contains("[WARN   ] seats held"), "{out}");
     assert!(out.contains("must be a number"), "{out}");
     let _ = code;
 }
@@ -1372,11 +1375,14 @@ fn config_set_changes_the_limit_atomically_and_status_shows_it() {
     assert_eq!(out.trim(), "3");
     let (_, out, _) = f.run(&["--root", &r, "status"]);
     assert!(
-        out.contains("limit 3 concurrent job(s) (max-concurrent-jobs)"),
+        out.contains("seats held: 0 of 3 (max-concurrent-jobs)"),
         "{out}"
     );
     let (_, out, _) = f.run(&["--root", &r, "doctor", "--plain", "--offline"]);
-    assert!(out.contains("limit 3 concurrent job(s)"), "{out}");
+    assert!(
+        out.contains("seats held             0 of 3 (max-concurrent-jobs)"),
+        "{out}"
+    );
     let (_, out, _) = f.run(&["--root", &r, "config", "list"]);
     assert!(out.contains("max-concurrent-jobs  3"), "{out}");
     assert!(

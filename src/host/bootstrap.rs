@@ -52,8 +52,8 @@ fn step_preflight(s: &mut Step) -> Result<(), String> {
     super::preflight::disk(&["/", "/var/tmp", "/opt", "/var/log"], s)?;
     super::preflight::network(&["github.com", "api.github.com"], s)?;
     super::preflight::dpkg(s)?;
-    if sys::capture("pgrep", &["-x", "unattended-upgr"]).ok {
-        s.note("unattended-upgrades is running; apt steps wait for it (up to 10 minutes each)");
+    if super::unattended_upgrade_running() {
+        s.note("unattended-upgrades is installing updates; apt steps wait for it (up to 10 minutes each)");
     }
     s.note("disk, DNS and network, dpkg state");
     Ok(())
@@ -586,7 +586,15 @@ pub fn main(o: Opts) -> i32 {
     if rc == 0 {
         say("");
         say(&format!("{} log: {}", ui.c("32", "done."), log.display()));
-        say("next: runyard add --host <host> <owner>/<repo>   (on the host: sudo runyard add ...)");
+        let has_runners = fs::read_dir(&p.records)
+            .map(|d| {
+                d.flatten()
+                    .any(|e| e.path().extension().is_some_and(|x| x == "json"))
+            })
+            .unwrap_or(false);
+        if !has_runners {
+            say("next: runyard sync --apply, or runyard add --host <host> <owner>/<repo>");
+        }
     }
     rc
 }

@@ -93,6 +93,23 @@ pub fn read_bytes(p: &Path) -> Option<u64> {
     }
 }
 
+/// What a cgroup uses and cannot give back at once: memory.current less the file cache the kernel
+/// would drop first (inactive_file in memory.stat), the "working set". memory.current alone counts
+/// every file a job read, and would make a job look far bigger than the memory it needs.
+pub fn working_set(d: &Path) -> Option<u64> {
+    let current = read_bytes(&d.join("memory.current"))?;
+    let inactive = fs::read_to_string(d.join("memory.stat"))
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                l.strip_prefix("inactive_file ")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+            })
+        })
+        .unwrap_or(0);
+    Some(current.saturating_sub(inactive))
+}
+
 /// The memory of the online runners (their jobs), where the kernel reports it; a unit without
 /// a readable memory.current (no memory controller) is left out.
 pub fn observe(units: &[String]) -> Vec<Job> {
@@ -103,7 +120,7 @@ pub fn observe(units: &[String]) -> Vec<Job> {
             let busy = busy(&d);
             Some(Job {
                 unit: u.clone(),
-                current: read_bytes(&d.join("memory.current"))?,
+                current: working_set(&d)?,
                 high: read_bytes(&d.join("memory.high"))?,
                 busy,
                 expected: if busy {
@@ -270,7 +287,7 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
         return;
     }
     // the last resort: only when the jobs' budget is nearly used up (runyard.slice)
-    let used = read_bytes(&cgroup_root().join("runyard.slice/memory.current")).unwrap_or(0);
+    let used = working_set(&cgroup_root().join("runyard.slice")).unwrap_or(0);
     let Some(v) = rule::victim(&jobs, share, now - since, rule::short(budget, used)) else {
         return;
     };
@@ -452,6 +469,27 @@ pub fn report(conf: &Conf) -> (bool, String) {
 #[cfg(test)]
 mod tests {
     use super::to_stop;
+
+    #[test]
+    fn a_jobs_size_leaves_out_the_file_cache_the_kernel_drops_first() {
+        let d = std::env::temp_dir().join(format!("runyard-ws-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let gib = 1u64 << 30;
+        let _ = std::fs::write(d.join("memory.current"), (12 * gib).to_string());
+        let _ = std::fs::write(
+            d.join("memory.stat"),
+            format!(
+                "anon {}\nfile {}\ninactive_file {}\n",
+                7 * gib,
+                5 * gib,
+                4 * gib
+            ),
+        );
+        assert_eq!(super::working_set(&d), Some(8 * gib));
+        let _ = std::fs::remove_file(d.join("memory.stat"));
+        assert_eq!(super::working_set(&d), Some(12 * gib));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn p(pid: i32, ppid: i32, comm: &str) -> (i32, i32, String) {
         (pid, ppid, comm.to_string())
