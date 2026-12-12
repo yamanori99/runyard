@@ -4,6 +4,10 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- Dependabot proposes updates of the Rust dependencies and of the GitHub Actions once a month, one grouped pull request each (`.github/dependabot.yml`).
+
 ## [0.14.1] - 2026-12-12
 
 ### Fixed
