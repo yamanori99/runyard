@@ -1236,34 +1236,27 @@ fn check_network() -> Vec<Check> {
         });
     }
     if sys::have("curl") {
-        let o = sys::capture(
-            "curl",
-            &[
-                "-sS",
-                "-o",
-                "/dev/null",
-                "-m",
-                "10",
-                "-w",
-                "%{http_code}",
-                "https://api.github.com/",
-            ],
-        );
-        let code = o.stdout.trim().to_string();
-        out.push(if o.ok && code == "200" {
+        let (ran, code, remaining, err) = crate::visibility::get("https://api.github.com/");
+        out.push(if ran && code == "200" {
             c(
                 Level::Ok,
                 "network https",
                 "https://api.github.com/ answered 200",
             )
+        } else if ran && crate::visibility::rate_limited(&code, &remaining) {
+            c(
+                Level::Ok,
+                "network https",
+                format!(
+                    "https://api.github.com/ answered (HTTP {code}: {})",
+                    crate::visibility::RATE_LIMITED
+                ),
+            )
         } else {
             c(
                 Level::Fail,
                 "network https",
-                format!(
-                    "https://api.github.com/ failed (status '{code}', {})",
-                    o.stderr.trim()
-                ),
+                format!("https://api.github.com/ failed (status '{code}', {err})"),
             )
         });
     } else {

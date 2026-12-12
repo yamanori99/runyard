@@ -363,8 +363,9 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
 fn network(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     let now = super::uptime();
     let before = super::network::state();
-    if before != super::network::State::Unknown && t.next_network == 0.0 {
-        // a check since boot (the state is under /run): the next one in its time
+    if before == super::network::State::Ok && t.next_network == 0.0 {
+        // a check since boot passed (the state is under /run): the next one in its time. One that
+        // failed, perhaps by an older release before an update restarted this, is tried again now
         t.next_network = now + super::secs_or("RUNYARD_NETWORK_POLL", 600.0);
         return;
     }

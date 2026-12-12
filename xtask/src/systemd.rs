@@ -457,6 +457,11 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     } else {
         return Err(format!("the network check did not pass:\n{out}\n{lists}"));
     }
+    // a failure left by an older release (as after an update): the allocator, once started, must
+    // not keep it for its 10 minutes
+    if c.enforced {
+        must("echo 'fail left by an older release' > /run/runyard-seats/network")?;
+    }
     // the balancer, from the test build so that it may talk to the stand-in GitHub
     must(&format!(
         "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-balance.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-balance.service",
@@ -468,6 +473,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             " RUNYARD_NETWORK_POLL=86400"
         }
     ))?;
+    if c.enforced {
+        wait_for("the allocator checks the network again", 20, &mut || {
+            Ok(must("cat /run/runyard-seats/network")?.starts_with("ok"))
+        })?;
+        c.ok("the allocator checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
+    }
     must(&format!("systemctl --no-block start {}", units.join(" ")))?;
     wait_for(
         "2 runners hold seats",
