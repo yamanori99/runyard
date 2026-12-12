@@ -377,6 +377,12 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         {
             println!("{}", st.red(&format!("organization runners: {o}")));
         }
+        if let Some((e, _)) = crate::host::demand::expiry_summary(
+            &host.p("/var/lib/runyard/token-expiry"),
+            crate::host::demand::now_epoch(),
+        ) {
+            println!("{}", st.yellow(&e));
+        }
     }
     if let Some(line) = os_update_line(host, &conf) {
         println!("OS maintenance: {line}");

@@ -60,6 +60,20 @@ impl S {
             .collect();
         lines.push(format!("{unit} {st}"));
         self.s.set("states", &(lines.join("\n") + "\n"));
+        // seen online just now, unless a test says otherwise (keepalive)
+        if !self.s.exists(&format!("var/seen/{unit}")) {
+            self.seen(n, 0);
+        }
+    }
+    /// Runner `n` was last online `days` ago (host/keepalive.rs).
+    fn seen(&self, n: &str, days: u64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.s.set(
+            &format!("var/seen/{}", u(n)),
+            &format!("{}\n", now - days * 86400),
+        );
     }
     /// Start runner `n`: its unit's ExecCondition (`host seat-check`) decides; the unit is then
     /// active, or inactive on standby.
@@ -197,6 +211,40 @@ fn no_runner_goes_online_before_the_network_check_passed() {
 }
 
 #[test]
+fn no_runner_goes_online_without_the_disk_space_a_job_needs() {
+    let s = S::new("disk");
+    s.conf(&format!(
+        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_ROOT={}\nRUNYARD_MIN_FREE_GIB=999999999\n",
+        s.s.p("").display()
+    ));
+    let r = s.gate("a-1");
+    assert!(!r.ok() && s.seated().is_empty(), "{}", r.out);
+    assert!(
+        r.out.contains("less than min-free-gib (999999999 GiB)"),
+        "{}",
+        r.out
+    );
+    // the allocator does not start a runner for the free slot either, and says why once
+    let r = s.balance(&[]);
+    assert!(
+        !s.logged(&format!("start {}", u("a-1"))),
+        "{}",
+        s.s.get("log")
+    );
+    assert!(
+        r.out
+            .contains("a job slot is free but no runner goes online: disk:"),
+        "{}",
+        r.out
+    );
+    s.conf(&format!(
+        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_ROOT={}\nRUNYARD_MIN_FREE_GIB=0\n",
+        s.s.p("").display()
+    ));
+    assert!(s.gate("a-1").ok());
+}
+
+#[test]
 fn no_seat_is_given_during_an_update() {
     let s = S::new("update");
     s.s.set("var/maintenance/state", "draining since now\n");
@@ -311,6 +359,41 @@ fn turns_give_an_idle_runners_seat_to_a_busy_repository() {
         !s.logged(&format!("stop {}", u("b-1"))),
         "the busy one kept its own"
     );
+}
+
+#[test]
+fn a_runner_on_standby_for_a_week_gets_a_seat_so_that_github_keeps_it() {
+    let s = S::new("keepalive");
+    s.gate("a-1");
+    s.gate("b-1");
+    s.gate("a-2");
+    s.seen("a-2", 6);
+    // a-2 has an idle runner of its own online: turns would not move a seat to it
+    s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    assert!(!s.s.get("log").lines().any(|l| l.starts_with("stop")));
+    s.seen("a-2", 8);
+    let r = s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    assert!(
+        r.out.contains(&format!(
+            "gave its seat to {}, which has not been online for 8 days (GitHub removes a runner after 14 days offline)",
+            u("a-2")
+        )),
+        "{}",
+        r.out
+    );
+    assert!(s.logged(&format!("start {}", u("a-2"))));
+    assert!(s.gate("a-2").ok());
+    // once online, it is seen again
+    s.balance(&[("RUNYARD_SEAT_DWELL", "999999999")]);
+    let t: u64 =
+        s.s.get(&format!("var/seen/{}", u("a-2")))
+            .trim()
+            .parse()
+            .unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    assert!(now - t < 60, "seen {t}, now {now}");
 }
 
 #[test]

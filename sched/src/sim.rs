@@ -273,6 +273,7 @@ pub fn run(sc: &Scenario) -> Report {
                 busy: &busy,
                 last_busy: &last_busy,
                 now,
+                offline: &BTreeMap::new(),
             };
             let d = seats::decide(&look, sc.policy.limit, demand.as_ref(), sc.policy.dwell);
             if let Some(d) = d {

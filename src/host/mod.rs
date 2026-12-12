@@ -10,6 +10,7 @@ pub mod drain;
 pub mod embedded;
 pub mod hooks;
 pub mod instances;
+pub mod keepalive;
 pub mod listener;
 pub mod maint;
 pub mod network;
