@@ -4,6 +4,7 @@ version = "0.14.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines"
+authors = ["Takanori Yamamoto"]
 license = "MIT"
 repository = "https://github.com/yamanori99/runyard"
 readme = "README.md"

@@ -18,6 +18,7 @@
 //! - getent: succeeds unless FAKE_DNS is set to something other than "ok" (name resolution).
 //! - bootstrap: the stand-in of the update (LAB_RUNNER_UPDATE_BOOTSTRAP); see `bootstrap`.
 //! - echo-args: prints "ran: ARGS".
+//! - bootstrap.sh SECONDS: the update of versions before 0.7, recognised by that name: waits.
 //! - curl: appends a line to $FAKE_COUNT for each call and succeeds from the
 //!   $FAKE_CURL_OK_AFTER-th call on (default 1), so that a test sees how often it was tried.
 
@@ -37,6 +38,12 @@ fn main() -> ExitCode {
     }
     if me == "bootstrap" {
         return ExitCode::from(bootstrap(&args()));
+    }
+    if me == "bootstrap.sh" {
+        // the update of versions before 0.7 (`bash bootstrap.sh`): waits ARG seconds
+        let secs: u64 = args().first().and_then(|a| a.parse().ok()).unwrap_or(30);
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        return ExitCode::SUCCESS;
     }
     if me == "echo-args" {
         println!("ran: {}", args().join(" "));

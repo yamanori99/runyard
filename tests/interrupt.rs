@@ -306,11 +306,12 @@ fn a_running_update_is_not_a_leftover() {
 #[test]
 fn an_update_of_the_shell_version_still_drains() {
     // `bash bootstrap.sh` of 0.6 and older is recognised by bootstrap.sh in its command line;
-    // its stand-in is sleep under that name
+    // its stand-in is testkit's under that name (not sleep: a multi-call coreutils, as on
+    // Ubuntu 26.04, picks its tool by that name and would exit at once)
     let s = host("shell");
     s.mkdir("old");
     let old = s.p("old/bootstrap.sh");
-    if let Err(e) = std::os::unix::fs::symlink("/bin/sleep", &old) {
+    if let Err(e) = std::os::unix::fs::symlink(testkit::fake_program(), &old) {
         panic!("{e}");
     }
     let mut o = match std::process::Command::new(&old).arg("30").spawn() {
@@ -318,6 +319,10 @@ fn an_update_of_the_shell_version_still_drains() {
         Err(e) => panic!("{e}"),
     };
     sleep(Duration::from_millis(200));
+    assert!(
+        matches!(o.try_wait(), Ok(None)),
+        "the stand-in of the old update is not running"
+    );
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", o.id())).unwrap_or_default();
     let started = stat
         .rsplit_once(") ")
