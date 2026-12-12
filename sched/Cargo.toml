@@ -1,6 +1,8 @@
 [package]
 name = "runyard-sched"
-version = "0.0.0"
+# An internal crate of runyard, not published: its version stays 0.1.0 and does not follow
+# runyard's (the program's version is the release).
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
