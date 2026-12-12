@@ -4,6 +4,10 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+
+- A runner that waits for a seat already has the memory limit of a job, not the limit of the unit file (85 % of the host) until it first takes a seat. The limit was always set before a job could start; the old value only read as if memory were not divided.
+
 ## [0.15.0] - 2026-12-12
 
 ### Added

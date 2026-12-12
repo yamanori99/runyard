@@ -394,7 +394,8 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         * 1024;
     let gib = 1024 * 1024 * 1024;
     let want = (total - (total / 8).clamp(gib, 4 * gib)) / 2;
-    for u in running()? {
+    // (also the runners that wait for a seat)
+    for u in &units {
         let got = must(&format!(
             "systemctl show -p MemoryMax -p MemoryHigh -p IOWeight -p TasksMax {u}"
         ))?;
