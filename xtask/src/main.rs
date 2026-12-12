@@ -23,7 +23,9 @@
 //!   found. Gitleaks is $GITLEAKS, else `gitleaks` on PATH.
 //! - `systemd-test [--keep]`: runyard against the real systemd 259 of Ubuntu 26.04 in a Docker
 //!   container (systemd.rs).
+//! - `sim [RUNS]`: the scheduler's policies side by side on simulated workloads (sim.rs).
 
+mod sim;
 mod systemd;
 
 use std::fs;
@@ -51,7 +53,9 @@ fn main() -> ExitCode {
         ["check-public", dir] => check_public(Source::Dir(PathBuf::from(dir))),
         ["systemd-test"] => systemd::run(&root(), false),
         ["systemd-test", "--keep"] => systemd::run(&root(), true),
-        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]".into()),
+        ["sim"] => sim::run(20),
+        ["sim", n] => n.parse().map_err(|_| format!("sim: not a number of runs: {n}")).and_then(sim::run),
+        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]\n       cargo xtask sim [RUNS]".into()),
     };
     match r {
         Ok(0) => ExitCode::SUCCESS,
