@@ -6,6 +6,7 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ### Changed
 
+- When a host's checkout points to another origin, `runyard update --host` now switches it in place as the admin user, keeping the old commit as a branch `before-<time>`. 0.14.0 moved the checkout aside with sudo, which asked for a password in the middle of the output and failed when that prompt timed out.
 - The build on a host (`host/install-cli.sh`) no longer floods the update's output with what rustup-init and cargo print; that goes to a log that is shown only when a step fails.
 
 ### Fixed

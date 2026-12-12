@@ -172,7 +172,9 @@ pub const SRC: &str = "/opt/lab-runner/src";
 
 /// Shell script run on the host (as the admin user, with your ssh-agent forwarded) to get or
 /// update the host's checkout of runyard. A checkout of another origin (runyard moved, or a fork)
-/// is moved aside to `<checkout>.before-<time>`, not deleted, and the new origin cloned. GitHub's SSH host keys come from https://api.github.com/meta
+/// is switched to the new origin in place, as the admin user who owns it (no sudo, which would ask
+/// for a password in the middle of the output); its old commit is kept as the branch
+/// `before-<time>`. GitHub's SSH host keys come from https://api.github.com/meta
 /// over HTTPS, so the first clone does not have to trust an unknown key. Prints one summary line.
 pub fn fetch_script(repo_url: &str) -> String {
     format!(
@@ -186,9 +188,16 @@ fi
 if [ -d "$d/.git" ]; then
   was=$(git -C "$d" remote get-url origin 2>/dev/null || true)
   if [ "$was" != {url} ]; then
-    aside="$d.before-$(date -u +%Y%m%dT%H%M%SZ)"
-    sudo mv "$d" "$aside"
-    echo "moved the checkout of $was aside to $aside; runyard now comes from {url}"
+    keep="before-$(date -u +%Y%m%dT%H%M%SZ)"
+    git -C "$d" branch -f "$keep" HEAD
+    git -C "$d" remote set-url origin {url}
+    git -C "$d" fetch -q origin
+    git -C "$d" remote set-head origin -a >/dev/null
+    br=$(git -C "$d" symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')
+    git -C "$d" checkout -q -f -B "$br" "origin/$br"
+    git -C "$d" branch -q -u "origin/$br"
+    git -C "$d" clean -fdq
+    echo "switched $d from $was to {url}; the old commit is kept as branch $keep"
   fi
 fi
 if [ -d "$d/.git" ]; then
@@ -626,16 +635,23 @@ mod tests {
     }
 
     #[test]
-    fn fetch_script_moves_a_checkout_of_another_origin_aside() {
+    fn fetch_script_switches_a_checkout_of_another_origin_without_sudo() {
         let s = fetch_script("https://example.com/new/runyard");
         assert!(s.contains(r#"if [ "$was" != https://example.com/new/runyard ]; then"#));
-        assert!(s.contains(r#"sudo mv "$d" "$aside""#));
+        let switch: String = s
+            .lines()
+            .skip_while(|l| !l.contains("[ \"$was\" !="))
+            .take_while(|l| !l.starts_with("fi"))
+            .collect();
+        assert!(switch.contains("set-url origin"), "{switch}");
+        assert!(!switch.contains("sudo"), "{switch}");
         assert!(!s.contains("rm -rf"));
     }
 
     /// The script against local repositories: the host part that needs GitHub, sudo and
-    /// /opt is replaced. Moving to another origin keeps the old checkout and clones the new one;
-    /// the next run only pulls.
+    /// /opt is replaced. Moving to another origin (with unrelated history, as runyard's move to
+    /// its public repository) switches the checkout in place and keeps the old commit; the next
+    /// run only pulls.
     #[test]
     fn fetch_script_switches_origin_on_disk() {
         use std::process::Command;
@@ -681,24 +697,36 @@ mod tests {
                 .unwrap_or_default()
         };
         let first = run();
-        assert!(first.contains("aside to"), "{first}");
-        assert!(first.contains("LABRUNNER-FETCH cloned at"), "{first}");
+        assert!(
+            first.contains("the old commit is kept as branch before-"),
+            "{first}"
+        );
+        assert!(first.contains("LABRUNNER-FETCH already at"), "{first}");
         let log = Command::new("git")
             .args(["-C", &src.to_string_lossy(), "log", "-1", "--format=%s"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
         assert_eq!(log, "new");
-        let kept = std::fs::read_dir(&t)
-            .map(|d| {
-                d.flatten()
-                    .any(|e| e.file_name().to_string_lossy().starts_with("src.before-"))
-            })
-            .unwrap_or(false);
-        assert!(kept, "the old checkout was not kept");
+        let branches = Command::new("git")
+            .args([
+                "-C",
+                &src.to_string_lossy(),
+                "branch",
+                "--format=%(refname:short) %(subject)",
+            ])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        assert!(
+            branches
+                .lines()
+                .any(|l| l.starts_with("before-") && l.ends_with(" old")),
+            "the old commit was not kept: {branches}"
+        );
         let second = run();
         assert!(
-            second.contains("LABRUNNER-FETCH already at") && !second.contains("aside"),
+            second.contains("LABRUNNER-FETCH already at") && !second.contains("switched"),
             "{second}"
         );
         let _ = std::fs::remove_dir_all(&t);
