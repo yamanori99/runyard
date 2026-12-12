@@ -472,15 +472,12 @@ impl HostState {
             _ => "runyard",
         }
     }
+    /// The release the host's runyard is or leads to: "runyard 0.21.0-DEV (abc1234, dev build)"
+    /// gives (0, 21, 0). A pre-release of a version already holds what the version's features
+    /// need, so the steps that wait for a version compare these numbers.
     pub fn version_triple(&self) -> Option<(u64, u64, u64)> {
         let v = self.version.as_deref()?;
-        v.split_whitespace().find_map(|w| {
-            let mut it = w.split('.').map(|x| x.parse::<u64>().ok());
-            match (it.next(), it.next(), it.next(), it.next()) {
-                (Some(Some(a)), Some(Some(b)), Some(Some(c)), None) => Some((a, b, c)),
-                _ => None,
-            }
-        })
+        v.split_whitespace().find_map(triple_of)
     }
     pub fn new_enough(&self) -> bool {
         self.version_triple().is_some_and(|v| v >= MIN_HOST_VERSION)
@@ -617,11 +614,15 @@ fn target_of(r: &str) -> Result<Target, String> {
 
 /// This program's version.
 pub fn own_version() -> (u64, u64, u64) {
-    let mut v = env!("CARGO_PKG_VERSION")
-        .split('.')
-        .map(|x| x.parse().unwrap_or(0));
-    let mut next = || v.next().unwrap_or(0);
-    (next(), next(), next())
+    triple_of(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
+}
+
+/// major.minor.patch of a SemVer version such as 0.20.0 or 0.21.0-DEV (pre-release and build
+/// metadata dropped); None for anything else.
+pub fn triple_of(w: &str) -> Option<(u64, u64, u64)> {
+    semver::Version::parse(w)
+        .ok()
+        .map(|v| (v.major, v.minor, v.patch))
 }
 
 /// What has to change on one host. A pure function of the declaration, the host's state and the
@@ -2057,6 +2058,18 @@ name = "other/old"
     }
 
     #[test]
+    fn versions_with_a_pre_release_are_read() {
+        assert_eq!(triple_of("0.20.0"), Some((0, 20, 0)));
+        assert_eq!(triple_of("0.21.0-DEV"), Some((0, 21, 0)));
+        assert_eq!(triple_of("1.2.3-rc.1+build.5"), Some((1, 2, 3)));
+        for bad in ["0.21", "v0.21.0", "0.21.0.1", "(abc1234,", "dev", ""] {
+            assert_eq!(triple_of(bad), None, "{bad}");
+        }
+        assert_eq!(Some(own_version()), triple_of(env!("CARGO_PKG_VERSION")));
+        assert_ne!(own_version(), (0, 0, 0));
+    }
+
+    #[test]
     fn state_parsing_and_versions() {
         let s = parse_state(
             "RUNYARD-VERSION runyard 0.7.2 (8b1a454)\nRUNYARD-RECORD a-1\n{  \"instance\": \"a-1\",  \"url\": \"https://github.com/o/r\"}\nRUNYARD-CONF\nRUNYARD_MAX_CONCURRENT_JOBS=3\n",
@@ -2065,6 +2078,10 @@ name = "other/old"
         assert_eq!(s.records[0].url, "https://github.com/o/r");
         assert_eq!(s.conf.values["RUNYARD_MAX_CONCURRENT_JOBS"], "3");
         assert_eq!(s.version_triple(), Some((0, 7, 2)));
+        let dev =
+            parse_state("RUNYARD-VERSION runyard 0.21.0-DEV (abc1234, dev build)\nRUNYARD-CONF\n");
+        assert_eq!(dev.version_triple(), Some((0, 21, 0)));
+        assert!(dev.new_enough());
         assert!(!s.new_enough());
         assert_eq!(s.program(), "runyard");
         let t = parse_state("RUNYARD-VERSION runyard 0.8.0 (abc)\nRUNYARD-CONF\n");

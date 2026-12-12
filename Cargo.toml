@@ -1,6 +1,6 @@
 [package]
 name = "runyard"
-version = "0.20.0"
+version = "0.21.0-DEV"
 edition = "2024"
 rust-version = "1.88"
 description = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines"
@@ -26,6 +26,7 @@ libc = "0.2"
 rpassword = "7"
 runyard-sched = { path = "sched" }
 sd-notify = "0.5.0"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
