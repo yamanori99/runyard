@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 440" width="1040" height="440" role="img" aria-labelledby="t d">
-  <title id="t">runyard: your computer, GitHub and your hosts</title>
-  <desc id="d">1: you install runyard from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: the runners connect out to GitHub and take those repositories' jobs.</desc>
+  <title id="t">runyard: your workstation, GitHub and your runner hosts</title>
+  <desc id="d">1: you install runyard on your workstation from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: the runners connect out to GitHub and take those repositories' jobs.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -35,8 +35,8 @@
 
   <!-- your computer -->
   <rect class="you" x="24" y="40" width="280" height="290" rx="12"/>
-  <text class="h" x="44" y="74">Your computer</text>
-  <text class="s" x="44" y="96">Linux or macOS</text>
+  <text class="h" x="44" y="74">Your workstation</text>
+  <text class="s" x="44" y="96">where you work (Linux, macOS)</text>
   <rect class="card" x="44" y="112" width="240" height="56" rx="8"/>
   <text class="m" x="58" y="136">runyard</text>
   <text class="s" x="58" y="156">the one command you use</text>
@@ -65,8 +65,8 @@
   <rect class="host" x="796" y="64" width="240" height="290" rx="12" opacity="0.45" transform="translate(-20,0)"/>
   <rect class="host" x="786" y="52" width="240" height="290" rx="12" opacity="0.7" transform="translate(-20,0)"/>
   <rect class="host" x="756" y="40" width="240" height="290" rx="12"/>
-  <text class="h" x="776" y="74">Host 1 … n</text>
-  <text class="s" x="776" y="96">Ubuntu; at most a read-only token</text>
+  <text class="h" x="776" y="74">Runner host 1 … n</text>
+  <text class="s" x="776" y="96">Ubuntu, like ubuntu-latest</text>
   <rect class="card" x="776" y="112" width="200" height="56" rx="8"/>
   <text class="m" x="790" y="136">runyard-master</text>
   <text class="s" x="790" y="156">seats, memory, safety</text>

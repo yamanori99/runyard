@@ -10,12 +10,12 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 > [!CAUTION]
 > runyard is experimental software developed by one person for a small set of their own machines. It runs as root on its hosts and changes systemd units, users and packages there. Some failure modes have been checked only against stand-ins and a containerised systemd, not on real hosts (see [docs/failure-modes.md](docs/failure-modes.md)), and its commands, settings and host layout may still change incompatibly between 0.x versions. Please bear this in mind before you put it on machines you care about.
 
-<p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your computer, GitHub and hosts 1 to n, with the five steps listed below"></a></p>
+<p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the five steps listed below"></a></p>
 
-1. **Install** runyard on your computer from its GitHub releases (checked before it is installed).
+1. **Install** runyard on your workstation (the machine you work at) from its GitHub releases (checked before it is installed).
 2. **`runyard init`** prepares each host over SSH.
 3. **Declare** hosts and repositories in `fleet.toml`, ideally in a private repository of your own.
-4. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your computer; a host holds at most a read-only token.
+4. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
 5. **The runners take the jobs.** They connect out to GitHub; a host needs no open port.
 
 ## Why
@@ -33,10 +33,10 @@ GitHub-hosted runners are convenient, but the minutes of private repositories ar
 You need:
 
 - one or more machines with a fresh Ubuntu Server, the same release as `ubuntu-latest`, that you can reach with `ssh <host>` as a user who may use `sudo`;
-- on your own machine (Linux or macOS), the GitHub CLI `gh`, signed in as someone who administers the repositories;
+- on your workstation (Linux or macOS), the GitHub CLI `gh`, signed in as someone who administers the repositories;
 - private repositories (public ones are never served).
 
-**1. Install runyard on your machine.** The script downloads the latest release and checks it against the release's `SHA256SUMS`; no Rust is needed.
+**1. Install runyard on your workstation.** The script downloads the latest release and checks it against the release's `SHA256SUMS`; no Rust is needed.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
@@ -133,7 +133,7 @@ systemd
 ## Day-to-day
 
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
-- `runyard update` installs the latest release on your machine; `runyard update --all` brings every declared host to it, waiting for running jobs.
+- `runyard update` installs the latest release on your workstation; `runyard update --all` brings every declared host to it, waiting for running jobs.
 - Each host installs OS updates once a night, between jobs, and reboots only when an update needs it.
 - While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
 

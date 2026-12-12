@@ -54,7 +54,7 @@
 
   <!-- host -->
   <rect class="host" x="596" y="40" width="420" height="380" rx="12"/>
-  <text class="h" x="616" y="74">Host</text>
+  <text class="h" x="616" y="74">Runner host</text>
   <rect class="card" x="616" y="92" width="380" height="76" rx="8"/>
   <text class="m" x="630" y="116">runyard-master</text>
   <text class="s" x="630" y="136">sees the queue (read-only token; without one,</text>
