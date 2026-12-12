@@ -132,6 +132,23 @@ pub struct Job {
     pub busy: bool,
     /// Its own tasks wait for memory (its memory pressure is high).
     pub waiting: bool,
+    /// What the job running here used at most the last times it ran (0: not known, or idle).
+    pub expected: u64,
+}
+
+/// What an online runner is counted to need when another runner may go online (M1) or must give
+/// its seat up: a job, what it uses or is known to grow to, its share at least; an idle runner,
+/// its share (a job may reach it at any moment).
+pub fn committed(j: &Job, share: u64) -> u64 {
+    if j.busy {
+        j.current.max(j.expected).max(share)
+    } else {
+        j.current.max(share)
+    }
+}
+
+fn gib(b: u64) -> f64 {
+    b as f64 / GIB as f64
 }
 
 /// What each job holds back from the others: its share, or what it uses if more. An idle runner
@@ -146,9 +163,34 @@ fn held(j: &Job, share: u64) -> u64 {
     }
 }
 
-/// M1: may another runner go online? The memory that is free, plus what running jobs use beyond
-/// their shares (M3 takes it back), must cover one share. Err: the reason.
-pub fn admit(available: u64, jobs: &[Job], share: u64) -> Result<(), String> {
+/// M1: may another runner go online? What the online runners need ([`committed`]: a running
+/// job as much as it is known to grow to) and a share for the new one must fit in the budget, so
+/// that a heavy job is not slowed or stopped for a job that came later: the new job waits on
+/// GitHub instead, where waiting costs no job time. And the memory that is free, plus what running
+/// jobs use beyond their shares, must cover one share. Err: the reason.
+pub fn admit(available: u64, budget: u64, jobs: &[Job], share: u64) -> Result<(), String> {
+    let need: u64 = jobs.iter().map(|j| committed(j, share)).sum();
+    if need.saturating_add(share) > budget {
+        let heavy: Vec<String> = jobs
+            .iter()
+            .filter(|j| j.busy && committed(j, share) > share)
+            .map(|j| format!("{} ({:.1} GiB)", j.unit, gib(committed(j, share))))
+            .collect();
+        return Err(format!(
+            "memory: the online runners need {:.1} GiB{} and another job {:.1} GiB, more than the {:.1} GiB of the jobs' budget",
+            gib(need),
+            if heavy.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", the jobs that grow beyond their shares counted at their size: {}",
+                    heavy.join(", ")
+                )
+            },
+            gib(share),
+            gib(budget)
+        ));
+    }
     let back: u64 = jobs.iter().map(|j| j.current.saturating_sub(share)).sum();
     if available.saturating_add(back) >= share {
         Ok(())
@@ -184,23 +226,44 @@ pub fn highs(jobs: &[Job], share: u64, budget: u64) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// The budget is nearly used up (M4 may act) when less than this is left of it: 1/32 of the
+/// budget, at least 256 MiB.
+pub fn short(budget: u64, used: u64) -> bool {
+    budget.saturating_sub(used) < (budget / 32).max(256 * MIB)
+}
+
 /// After this many seconds of high memory pressure M4 may stop a job.
 pub const STALL_SECS: f64 = 30.0;
 /// The share of time (percent, PSI "full avg10") all tasks of the jobs wait for memory that counts
 /// as high pressure.
 pub const PRESSURE: f64 = 10.0;
 
+/// An idle runner to give its seat up because the online runners need more than the budget
+/// ([`committed`]), as when a job is known to grow far beyond its share: the one that uses least.
+/// A runner with a job never gives its seat up here.
+pub fn shed(budget: u64, jobs: &[Job], share: u64) -> Option<&Job> {
+    let need: u64 = jobs.iter().map(|j| committed(j, share)).sum();
+    if need <= budget {
+        return None;
+    }
+    jobs.iter()
+        .filter(|j| !j.busy)
+        .min_by_key(|j| (j.current, j.unit.clone()))
+}
+
 /// Is this a job within its share that waits for memory: one that M4 stops another job for?
 pub fn starved(j: &Job, share: u64) -> bool {
     j.busy && j.waiting && j.current <= share
 }
 
-/// M4: the job to stop, if for [`STALL_SECS`] a job within its share has waited for memory
-/// ([`starved`]; the caller counts the time) while another runs beyond its share: the one
-/// furthest beyond it. Never a job within its share, never an idle runner, and nothing when no
-/// other job waits: a job slowed only by its own memory.high is not in anybody's way.
-pub fn victim(jobs: &[Job], share: u64, stalled_for: f64) -> Option<&Job> {
-    if stalled_for < STALL_SECS || !jobs.iter().any(|j| starved(j, share)) {
+/// M4, the last resort: the job to stop, if for [`STALL_SECS`] a job within its share has waited
+/// for memory ([`starved`]; the caller counts the time) while another runs beyond its share, and
+/// the jobs' budget is nearly used up (`short`: the kernel would otherwise kill for lack of
+/// memory, and take the whole job, its log too). The one furthest beyond its share. Never a job
+/// within its share, never an idle runner, and nothing when no other job waits or memory is
+/// left: then M3 only slows.
+pub fn victim(jobs: &[Job], share: u64, stalled_for: f64, short: bool) -> Option<&Job> {
+    if !short || stalled_for < STALL_SECS || !jobs.iter().any(|j| starved(j, share)) {
         return None;
     }
     jobs.iter()
@@ -309,6 +372,7 @@ mod tests {
             high,
             busy: true,
             waiting: false,
+            expected: 0,
         }
     }
 
@@ -343,7 +407,7 @@ mod tests {
             h.iter().all(|(u, v)| u != "studies" || *v >= 6_000_000_000),
             "{h:?}"
         );
-        assert_eq!(victim(&jobs, share, 600.0), None);
+        assert_eq!(victim(&jobs, share, 600.0, true), None);
     }
 
     #[test]
@@ -376,9 +440,43 @@ mod tests {
     #[test]
     fn admission_counts_what_can_be_taken_back() {
         let jobs = [job("a", 9 * GIB, 15 * GIB)];
-        assert!(admit(GIB, &jobs, 5 * GIB).is_ok()); // 1 free + 4 beyond the share
-        let e = admit(GIB, &[job("a", 5 * GIB, 15 * GIB)], 5 * GIB).err();
+        assert!(admit(GIB, 15 * GIB, &jobs, 5 * GIB).is_ok()); // 1 free + 4 beyond the share
+        let e = admit(GIB, 15 * GIB, &[job("a", 5 * GIB, 15 * GIB)], 5 * GIB).err();
         assert!(e.is_some_and(|e| e.contains("promised 5.0 GiB")));
+    }
+
+    #[test]
+    fn a_job_known_to_be_heavy_keeps_its_room() {
+        // studies grew to 6.6 GiB last time; 4 seats of 4.1 GiB on 16.4 GiB
+        let share = 4_400_000_000;
+        let budget = 17_600_000_000;
+        let studies = Job {
+            expected: 7_100_000_000,
+            ..job("studies", 1_000_000_000, budget)
+        };
+        let two_idle = [studies.clone(), idle("a", 1, budget), idle("b", 1, budget)];
+        // a fourth runner would leave studies less than it needs: it stays on standby
+        let e = admit(10 * GIB, budget, &two_idle, share).err();
+        assert!(e.is_some_and(|e| e.contains("studies (6.6 GiB)")));
+        // with nothing known, the same jobs let it go online
+        let unknown = [
+            job("studies", 1_000_000_000, budget),
+            idle("a", 1, budget),
+            idle("b", 1, budget),
+        ];
+        assert!(admit(10 * GIB, budget, &unknown, share).is_ok());
+        // already four online: one idle runner gives its seat up, never the job
+        let three_idle = [
+            studies,
+            idle("a", 1, budget),
+            idle("b", 1, budget),
+            idle("c", 0, budget),
+        ];
+        assert_eq!(
+            shed(budget, &three_idle, share).map(|j| j.unit.as_str()),
+            Some("c")
+        );
+        assert_eq!(shed(budget, &unknown, share), None);
     }
 
     #[test]
@@ -388,22 +486,27 @@ mod tests {
             waiting("b", 3 * GIB, 0),
             job("c", 7 * GIB, 0),
         ];
-        assert_eq!(victim(&jobs, 5 * GIB, 5.0), None);
+        assert_eq!(victim(&jobs, 5 * GIB, 5.0, true), None);
         assert_eq!(
-            victim(&jobs, 5 * GIB, 31.0).map(|j| j.unit.as_str()),
+            victim(&jobs, 5 * GIB, 31.0, true).map(|j| j.unit.as_str()),
             Some("a")
         );
         // nobody within the share suffers: nobody is stopped
         let over = [job("a", 9 * GIB, 0), job("c", 7 * GIB, 0)];
-        assert_eq!(victim(&over, 5 * GIB, 60.0), None);
+        assert_eq!(victim(&over, 5 * GIB, 60.0, true), None);
         // all within the share: nobody
-        assert_eq!(victim(&[waiting("b", 3 * GIB, 0)], 5 * GIB, 60.0), None);
+        assert_eq!(
+            victim(&[waiting("b", 3 * GIB, 0)], 5 * GIB, 60.0, true),
+            None
+        );
+        // memory is left in the budget: M3 slows, nobody is stopped
+        assert_eq!(victim(&jobs, 5 * GIB, 31.0, false), None);
         // the job within its share does not wait: nobody (a job slowed by its own limit)
         let calm = [job("a", 9 * GIB, 0), job("b", 3 * GIB, 0)];
-        assert_eq!(victim(&calm, 5 * GIB, 60.0), None);
+        assert_eq!(victim(&calm, 5 * GIB, 60.0, true), None);
         // an idle runner is neither stopped nor a reason to stop
         let idle_only = [job("a", 9 * GIB, 0), idle("b", GIB, 0)];
-        assert_eq!(victim(&idle_only, 5 * GIB, 60.0), None);
+        assert_eq!(victim(&idle_only, 5 * GIB, 60.0, true), None);
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # runyard
 
+[![CI](https://img.shields.io/github/actions/workflow/status/yamanori99/runyard/lint.yml?branch=main&style=flat&label=CI)](https://github.com/yamanori99/runyard/actions/workflows/lint.yml)
+[![Release](https://img.shields.io/github/v/release/yamanori99/runyard?style=flat)](https://github.com/yamanori99/runyard/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat)](LICENSE)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat)](Cargo.toml)
+
 Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so that the CI of your private repositories runs there with the same workflows as on GitHub-hosted runners.
 
 > [!CAUTION]
@@ -17,21 +22,22 @@ Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so 
 
 A host runs runners for one or more repositories. Each repository gets several runners per host (by default as many as the host may run jobs at once, `max-concurrent-jobs`), so a matrix runs side by side. Each runner has its own Unix user and directory under `/srv/runyard`, and every name is derived from the repository: `status` shows `owner/repo #n`, GitHub `<host>-<n>`, systemd `runyard-runner@owner.repo.n` in the slice `runyard-owner_repo.slice`. Only as many runners as jobs may run are online at a time; the others wait offline for a seat. With a read token on the host, seats go to the repositories whose jobs are queued; without one, runners take turns ([docs/cli.md](docs/cli.md), "Seats").
 
-What runs on a host, as `ps` or `top` shows it (a host with two runners of one repository, one of them online). Every process of runyard carries the name of its role: the program is one file, and `runyard-master`, `runyard-wreck` and `runyard-clerk` are links to it.
+What runs on a host (a host with three runners of one repository, one of them online). Every process of runyard carries the name of its role: the program is one file, and `runyard-master`, `runyard-wreck` and `runyard-clerk` are links to it. Lines drawn with `┊` are not processes: runners on standby have none, so a process viewer (`ps -ef --forest`, `top`, `systemd-cgls`) does not show them; `runyard status` does.
 
 ```
 systemd
 ├─ runyard-master                      resident (runyard-master.service): gives the seats,
-│                                      checks that jobs cannot reach the LAN, shares memory
+│  │                                   checks that jobs cannot reach the LAN, shares memory
+│  ┊ standby: owner.repo.2, .3         not processes: runners offline on GitHub, waiting for
+│  ┊                                   a seat; runyard-master starts one when a seat frees
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
-├─ Runner.Listener                     resident while its runner holds a seat
-│  │                                   (runyard-runner@owner.repo.1.service)
-│  └─ Runner.Worker                    one job, from its start to its end
-│     ├─ runyard-clerk job-started     for a moment: refuses what may not run, cleans
-│     ├─ bash, julia, cargo, ...       the steps of the job
-│     └─ runyard-clerk job-completed   for a moment: cleans
-└─ (runyard-runner@owner.repo.2)       on standby: offline on GitHub, no process at all
+└─ Runner.Listener                     resident while its runner holds a seat
+   │                                   (runyard-runner@owner.repo.1.service)
+   └─ Runner.Worker                    one job, from its start to its end
+      ├─ runyard-clerk job-started     for a moment: refuses what may not run, cleans
+      ├─ bash, julia, cargo, ...       the steps of the job
+      └─ runyard-clerk job-completed   for a moment: cleans
 ```
 
 When a runner's unit starts, `runyard host seat-check` decides in a moment whether it holds a seat. The other timers (`runyard-clock`, `runyard-cleanup`, `runyard-runner-follow`, `runyard-os-update`) run `runyard` for a moment each. Each runner's unit keeps its job apart from its listener (the cgroups `listener` and `job`), so that ending a job leaves the runner online.
@@ -85,16 +91,16 @@ Set up toolchains with `setup-*` actions: `julia-actions/setup-julia` with `Mani
 
 | Item | GitHub-hosted (`ubuntu-latest`) | runyard host |
 |---|---|---|
-| OS | Ubuntu 26.04 | Ubuntu 26.04 (matched) |
+| OS | the Ubuntu release behind `ubuntu-latest` | the same release, installed by you |
 | Machine | a fresh virtual machine per job | the same machine is reused; all job state is removed at the start and end of each job (section 2.2) |
-| `sudo` | available without a password | **not available**. A job that runs `sudo apt-get install` fails. Add the package to the host's package list (`host/packages.txt`) |
-| Preinstalled tools | many: toolchains, Docker, browsers, etc. | basic tools and `gh` only |
-| Tool cache | some versions of Python, Node.js, Go, Ruby, etc. preinstalled; no Julia | empty every time; `setup-*` downloads every time (same result, only slower; design section 2.8) |
-| Julia depot and language caches | empty every time (restored from workflow caches) | empty every time (same) |
-| Concurrency | practically unlimited | at most `max-concurrent-jobs` jobs per host over all repositories; only that many runners are online, so further jobs wait on GitHub (or go to another host), not on the host |
-| CPU and memory | 2 CPU and 8 GB for a private repository, 4 CPU and 16 GB for a public one (standard Linux runner) | memory: the host's, less a reserve, divided by `max-concurrent-jobs` and enforced (`memory-per-job`); a job over its share is slowed down, then its process is killed, and the job's log says so. CPU and disk I/O: all of it when alone, an even share when jobs compete |
-| Pull requests from forks | run | do not run (refused twice: by the workflow expression and by the runner hook) |
-| Public repositories | free | not registered (`add` and `sync` refuse them; use GitHub-hosted runners), and a job of a repository made public later is refused by the runner hook |
+| `sudo` | available without a password | not available: add the packages a job needs to the host's package list instead |
+| Preinstalled tools | many (toolchains, Docker, browsers, ...) | basic tools and `gh` only; toolchains come from `setup-*` actions |
+| Caches | the tool cache holds some toolchains; language caches are restored from workflow caches | empty at the start of every job; workflow caches work the same way |
+| Concurrency | practically unlimited | at most `max-concurrent-jobs` jobs per host; further jobs wait on GitHub (or go to another host), not on the host |
+| CPU and memory | a fixed size per job, set by GitHub's runner type | the host's own, shared by the jobs that run at once ([docs/cli.md](docs/cli.md), "Memory") |
+| Forks and public repositories | run | never run on your hosts |
+
+What each limit is on a given host follows from its resources and its settings (`runyard config list`); `runyard status` and `runyard doctor` show the values in use. For example, a host with 16 GiB of memory that runs 4 jobs at once keeps 2 GiB for the system and gives each job a share of 3.5 GiB, which a job may exceed while the others leave memory free.
 
 ## 4. Notes
 

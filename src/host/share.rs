@@ -85,7 +85,7 @@ pub fn unit_cgroup(unit: &str) -> Option<PathBuf> {
 }
 
 /// A cgroup's memory file as bytes ("max" is unlimited).
-fn read_bytes(p: &Path) -> Option<u64> {
+pub fn read_bytes(p: &Path) -> Option<u64> {
     let t = fs::read_to_string(p).ok()?;
     match t.trim() {
         "max" => Some(u64::MAX),
@@ -100,11 +100,17 @@ pub fn observe(units: &[String]) -> Vec<Job> {
         .iter()
         .filter_map(|u| {
             let d = unit_cgroup(u)?;
+            let busy = busy(&d);
             Some(Job {
                 unit: u.clone(),
                 current: read_bytes(&d.join("memory.current"))?,
                 high: read_bytes(&d.join("memory.high"))?,
-                busy: busy(&d),
+                busy,
+                expected: if busy {
+                    super::weights::read_expect(u)
+                } else {
+                    0
+                },
                 waiting: fs::read_to_string(d.join("memory.pressure"))
                     .ok()
                     .and_then(|t| rule::parse_pressure(&t))
@@ -143,10 +149,10 @@ pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
         runyard_sched::disk::admit(free, conf.min_free_gib())?;
     }
     let s = of_host(conf);
-    let (Some(share), Some(avail)) = (s.memory, memory_available()) else {
+    let (Some(share), Some(budget), Some(avail)) = (s.memory, s.budget, memory_available()) else {
         return Ok(());
     };
-    rule::admit(avail, &observe(others), share)
+    rule::admit(avail, budget, &observe(others), share)
 }
 
 /// Give `unit` its share (as root, when it takes its seat), with the memory.high M2 allows next
@@ -163,6 +169,7 @@ pub fn apply(unit: &str, conf: &Conf, others: &[String]) -> Result<Share, String
                 high: budget,
                 busy: false,
                 waiting: false,
+                expected: 0,
             });
             Some(
                 rule::highs(&jobs, share, budget)
@@ -262,7 +269,9 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
     if w.last_stop.is_some_and(|t| now - t < 60.0) {
         return;
     }
-    let Some(v) = rule::victim(&jobs, share, now - since) else {
+    // the last resort: only when the jobs' budget is nearly used up (runyard.slice)
+    let used = read_bytes(&cgroup_root().join("runyard.slice/memory.current")).unwrap_or(0);
+    let Some(v) = rule::victim(&jobs, share, now - since, rule::short(budget, used)) else {
         return;
     };
     let gib = |b: u64| b as f64 / GIB as f64;
@@ -271,7 +280,7 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
         .map(|j| format!("{} ({:.1} GiB)", j.unit, gib(j.current)))
         .collect();
     let reason = format!(
-        "runyard stopped the steps of this job because the host ran short of memory: the job used {:.1} GiB, {:.1} GiB beyond the {:.1} GiB this host keeps for each job, while {} other job(s) within their share waited for memory for {:.0} s. Use less memory (fewer parallel workers, smaller parts), or ask the host's admin to run fewer jobs at once",
+        "runyard stopped the steps of this job because the host ran out of memory for its jobs: the job used {:.1} GiB, {:.1} GiB beyond the {:.1} GiB this host keeps for each job, while {} other job(s) within their share waited for memory for {:.0} s. Re-run it: runyard now knows how much this job uses and keeps room for it",
         gib(v.current),
         gib(v.current - share),
         gib(share),

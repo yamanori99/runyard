@@ -11,6 +11,10 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 - The processes of runyard carry the name of their role, so that `ps`, `top` and the journal tell them apart: `runyard-master` (gives the seats, checks the job network, shares memory; was `runyard host balance`), `runyard-wreck` (starts what an interrupted update or a crash left stopped; was `runyard host recover`) and `runyard-clerk` (the job hooks). They are links to the program in each release. `host balance` and `host recover` are still accepted.
 - The units are renamed to match: `runyard-balance.service` is `runyard-master.service`, `runyard-recover.service` and `.timer` are `runyard-wreck.service` and `.timer`.
 - `sync` first fetches the configuration repository and stops, changing nothing, when the checkout is behind origin's default branch, has changes that are not committed, follows another branch, or when another branch of origin changes the declaration in a way the default branch does not have. It never pulls, merges, commits or pushes. `--no-fetch` skips the fetch.
+- Memory: a heavy job keeps its room instead of being slowed or stopped for a job that came later. runyard-master learns how much each job uses (the most of its last 5 runs, by repository and job name, in `/var/lib/runyard/weights.json`). A runner goes online only if the running jobs, counted at the size they are known to grow to, leave a share for it, and an idle runner gives its seat up when they do not; the job then waits on GitHub, where waiting costs no job time. Workflows need no change: a job that is heavier than its share does not have to be split.
+- Memory: M4 is the last resort. It stops a job only when the jobs' budget is nearly used up (the kernel would otherwise kill a whole job, its log too) and another job within its share waits for memory. Otherwise M3 only slows.
+- What a finished job leaves behind (its processes in the runner's `job` cgroup that the listener did not start, such as a server a step left running) is ended by runyard-master 10 s after the job, and the journal names it.
+- With a fixed `memory-per-job` whose shares together exceed the budget, fewer runners are online at once than `max-concurrent-jobs` (as many as the shares fit).
 - `doctor` warns while the default route goes over Wi-Fi, and recommends a wired link.
 - The job-started hook names runyard, its version and commit, and the host at the top of what it writes into the job's log.
 
@@ -19,6 +23,7 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 - `runyard update`, then `runyard update --host <host>`. The update removes the old units and starts the new ones, and removes the job-slot directories and the retired settings. `sudo runyard host rollback` to 0.18 puts the units of 0.18 back.
 - If your declaration file sets `slot-wait-seconds` or `pause-when-full`, remove them.
 - If `sync` stops because of the configuration repository, it says which git command fixes it.
+- A job's weight is learned from its first run on 0.19; until then it counts at its share.
 
 ### Verification
 

@@ -429,3 +429,156 @@ fn runners_paused_by_0_7_are_started_again() {
     s.master(&[]);
     assert!(s.logged(&format!("start {}", u("a-1"))) && !s.s.exists("var/paused"));
 }
+
+/// A job known to grow far beyond its share keeps its room (weights.rs, M1): with four seats
+/// of 4 GiB on 17.5 GiB and a job that used 9 GiB last time, an idle runner gives its seat up
+/// (the one using least), never the runner with the job, and no runner goes online in its place.
+#[test]
+fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
+    let s = S::new("heavy");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_MEMORY_PER_JOB=4G\n");
+    s.s.set(
+        "meminfo",
+        &format!("MemTotal: {} kB\nMemAvailable: {} kB\n", 20 << 20, 16 << 20),
+    );
+    let meminfo = s.s.s("meminfo");
+    let cg = s.s.s("cg");
+    let env = [
+        ("RUNYARD_MEMINFO", meminfo.as_str()),
+        ("RUNYARD_CGROUP_ROOT", cg.as_str()),
+    ];
+    for n in ["a-1", "b-1", "c-1", "d-1"] {
+        let r = s.s.run(BIN, &["host", "seat-check", &u(n)], &env);
+        assert!(r.ok(), "{n}: {}", r.out);
+        s.state(n, "active");
+    }
+    let gib = 1u64 << 30;
+    for (n, used) in [
+        ("a-1", gib),
+        ("b-1", 300 << 20),
+        ("c-1", 200 << 20),
+        ("d-1", 100 << 20),
+    ] {
+        s.s.set(&format!("cgroup-{}", u(n)), &format!("/r/{n}"));
+        for sub in ["listener", "job"] {
+            s.s.set(&format!("cg/r/{n}/{sub}/cgroup.procs"), "");
+        }
+        s.s.set(&format!("cg/r/{n}/memory.current"), &used.to_string());
+        s.s.set(&format!("cg/r/{n}/memory.high"), "max");
+    }
+    // a job runs on a-1: a Runner.Worker in its job cgroup, named in its journal
+    let worker_bin = s.s.p("Runner.Worker");
+    fs::copy("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
+    let mut worker = std::process::Command::new(&worker_bin)
+        .arg("60")
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    s.s.set("cg/r/a-1/job/cgroup.procs", &format!("{}\n", worker.id()));
+    s.s.set(
+        &format!("journal-{}", u("a-1")),
+        "2026-12-12 12:16:55Z: Running job: heavy - 1.13\n",
+    );
+    s.s.set(
+        "var/weights.json",
+        &format!(
+            "{{\"{}\\theavy - 1.13\": {{\"peaks\": [{}], \"seen\": 1}}}}",
+            u("a-1"),
+            9 * gib
+        ),
+    );
+    let r = s.master(&env);
+    let _ = worker.kill();
+    let _ = worker.wait();
+    assert!(
+        r.out.contains("is known to use up to 9.0 GiB")
+            && r.out
+                .contains(&format!("{} gave its seat up while idle", u("d-1"))),
+        "{}",
+        r.out
+    );
+    assert!(
+        s.logged(&format!("stop {}", u("d-1"))),
+        "{}",
+        s.s.get("log")
+    );
+    assert!(!s.logged(&format!("stop {}", u("a-1"))));
+    assert_eq!(s.seated(), "a-1 b-1 c-1");
+    assert_eq!(
+        s.s.get(&format!("seats/expect.{}", u("a-1"))).trim(),
+        (9 * gib).to_string()
+    );
+}
+
+/// What a finished job left in its runner's `job` cgroup is ended by runyard-master, once it has
+/// seen that job end; what a runner holds in `job` without a job it saw is left alone.
+#[test]
+fn what_a_finished_job_left_behind_is_ended() {
+    let s = S::new("leftover");
+    let cg = s.s.s("cg");
+    let env = [
+        ("RUNYARD_CGROUP_ROOT", cg.as_str()),
+        ("RUNYARD_LEFTOVER_GRACE", "0"),
+        ("RUNYARD_MASTER_POLL", "0.2"),
+    ];
+    assert!(s.gate("a-1").ok());
+    s.s.set(&format!("cgroup-{}", u("a-1")), "/r/a-1");
+    s.s.set("cg/r/a-1/listener/cgroup.procs", "");
+    let spawn = |bin: &std::path::Path| {
+        std::process::Command::new(bin)
+            .arg("60")
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let worker_bin = s.s.p("Runner.Worker");
+    fs::copy("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
+    let mut worker = spawn(&worker_bin);
+    let mut left = spawn(std::path::Path::new("sleep"));
+    // before any job: a process in `job` is not a job's leftover
+    s.s.set("cg/r/a-1/job/cgroup.procs", &format!("{}\n", left.id()));
+    let first = s.master(&env);
+    assert!(!first.out.contains("left behind"), "{}", first.out);
+    assert!(left.try_wait().unwrap_or_else(|e| panic!("{e}")).is_none());
+    // a job runs, then its Runner.Worker ends and `sleep` stays
+    s.s.set(
+        "cg/r/a-1/job/cgroup.procs",
+        &format!("{}\n{}\n", worker.id(), left.id()),
+    );
+    let master =
+        s.s.command(BIN, &["host", "balance"], &env)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let _ = worker.kill();
+    let _ = worker.wait();
+    s.s.set("cg/r/a-1/job/cgroup.procs", &format!("{}\n", left.id()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut ended = None;
+    while ended.is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        ended = left.try_wait().unwrap_or_else(|e| panic!("{e}"));
+    }
+    let _ = std::process::Command::new("kill")
+        .arg(master.id().to_string())
+        .status();
+    let o = master.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
+    if ended.is_none() {
+        let _ = left.kill();
+        let _ = left.wait();
+    }
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        out.contains(&format!(
+            "{}: ended 1 process(es) its last job left behind: sleep",
+            u("a-1")
+        )),
+        "{out}"
+    );
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(ended.and_then(|e| e.signal()), Some(9), "{out}");
+}

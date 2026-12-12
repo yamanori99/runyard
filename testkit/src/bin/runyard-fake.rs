@@ -553,6 +553,13 @@ fn systemctl_states(a: &[&str]) -> bool {
                     println!("gha-{n}");
                 }
                 "InvocationID" => println!("inv-{u}"),
+                // the unit's cgroup, relative to RUNYARD_CGROUP_ROOT: $FAKE/cgroup-UNIT
+                "ControlGroup" => println!(
+                    "{}",
+                    fs::read_to_string(fake(&format!("cgroup-{u}")))
+                        .unwrap_or_default()
+                        .trim()
+                ),
                 _ => println!(),
             }
             true

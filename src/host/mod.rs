@@ -25,6 +25,7 @@ pub mod share;
 pub mod slices;
 pub mod steps;
 pub mod sync_job;
+pub mod weights;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

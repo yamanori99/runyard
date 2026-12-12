@@ -1018,8 +1018,9 @@ fn direct(c: &mut Check) -> R<()> {
             "for p in $(cat {cg}/{sub}/cgroup.procs 2>/dev/null); do cat /proc/$p/comm; done | sort | tr '\\n' ' '"
         ))
     };
+    // (the resident runyard-master may have moved it into "job" already)
     wait_for("the stand-in listener started its worker", 30, &mut || {
-        Ok(procs("listener")?.contains("Runner.Worker"))
+        Ok(procs("listener")?.contains("Runner.Worker") || procs("job")?.contains("Runner.Worker"))
     })?;
     must("/root/runyard host master --once >/dev/null 2>&1 || true")?;
     let (l, j) = (procs("listener")?, procs("job")?);

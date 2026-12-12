@@ -140,6 +140,10 @@ pub struct Turns {
     next_network: f64,
     /// The cgroup directories of the runner units seen running (jobcg.rs).
     cgroups: BTreeMap<String, PathBuf>,
+    /// The jobs running now, to learn how heavy they are (weights.rs).
+    running: BTreeMap<String, super::weights::Running>,
+    /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
+    leftover_since: BTreeMap<String, f64>,
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
@@ -421,7 +425,127 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .into_iter()
         .map(|x| x.0)
         .collect();
+    learn(p, t, &online, out);
+    sweep(t, &online, out);
+    shed(p, &conf, &online, out);
     super::share::tick(&conf, &online, &mut t.memory, out);
+}
+
+/// How heavy each job is (weights.rs): a job that starts gets what it is known to need written
+/// down for M1; while it runs its unit's most is kept; when it ends that is recorded.
+fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
+    use super::weights;
+    let mut book: Option<weights::Book> = None;
+    let mut changed = false;
+    for u in online {
+        let Some(d) = super::share::unit_cgroup(u) else {
+            continue;
+        };
+        let busy = super::share::busy(&d);
+        let current = super::share::read_bytes(&d.join("memory.current")).unwrap_or(0);
+        if busy {
+            let r = t.running.entry(u.clone()).or_insert_with(|| {
+                let key = weights::running_job(u).map(|j| weights::key(u, &j));
+                let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
+                let need = key.as_deref().map_or(0, |k| weights::expected(b, k));
+                if need > 0 {
+                    let _ = fs::write(weights::expect_file(u), need.to_string());
+                    out.line(&format!(
+                        "{u}: {} is known to use up to {:.1} GiB; that room is kept for it",
+                        key.as_deref()
+                            .and_then(|k| k.split_once('\t'))
+                            .map_or("its job", |x| x.1),
+                        need as f64 / super::share::GIB as f64
+                    ));
+                }
+                weights::Running { key, peak: 0 }
+            });
+            r.peak = r.peak.max(current);
+        }
+    }
+    let ended: Vec<String> = t
+        .running
+        .keys()
+        .filter(|u| {
+            !online.contains(u)
+                || super::share::unit_cgroup(u).is_none_or(|d| !super::share::busy(&d))
+        })
+        .cloned()
+        .collect();
+    for u in ended {
+        let _ = fs::remove_file(weights::expect_file(&u));
+        t.leftover_since.insert(u.clone(), super::uptime());
+        if let Some(r) = t.running.remove(&u)
+            && let Some(k) = r.key
+            && r.peak > 0
+        {
+            let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
+            weights::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
+            changed = true;
+        }
+    }
+    if changed && let Some(b) = &book {
+        weights::save(&p.var_lib, b);
+    }
+}
+
+/// What a finished job left in its unit (processes in `job` that the listener did not start,
+/// 10 s after its Runner.Worker ended, while no other job runs there) is ended, and the journal
+/// says what it was. Only after a job runyard-master saw end.
+fn sweep(t: &mut Turns, online: &[String], out: &mut dyn Out) {
+    let now = super::uptime();
+    t.leftover_since.retain(|u, _| online.contains(u));
+    let watched: Vec<(String, f64)> = t
+        .leftover_since
+        .iter()
+        .map(|(u, s)| (u.clone(), *s))
+        .collect();
+    for (u, since) in watched {
+        let u = &u;
+        let left = super::jobcg::leftovers(u);
+        if left.is_empty() {
+            if now - since >= super::secs_or("RUNYARD_LEFTOVER_GRACE", 10.0) {
+                t.leftover_since.remove(u);
+            }
+            continue;
+        }
+        if now - since < super::secs_or("RUNYARD_LEFTOVER_GRACE", 10.0) {
+            continue;
+        }
+        let n = super::jobcg::end_leftovers(&left);
+        if n > 0 {
+            let names: Vec<&str> = left.iter().map(|x| x.1.as_str()).collect();
+            out.line(&format!(
+                "{u}: ended {n} process(es) its last job left behind: {}",
+                names.join(", ")
+            ));
+        }
+        t.leftover_since.remove(u);
+    }
+}
+
+/// M1 after the fact: when a job grows (or is known to grow) beyond what the online runners
+/// leave it, an idle runner gives its seat up, so that no job is slowed or stopped for a job
+/// that has not started. A runner with a job never does.
+fn shed(p: &Paths, conf: &sys::Conf, online: &[String], out: &mut dyn Out) {
+    let s = super::share::of_host(conf);
+    let (Some(share), Some(budget)) = (s.memory, s.budget) else {
+        return;
+    };
+    let jobs = super::share::observe(online);
+    let Some(j) = runyard_sched::memory::shed(budget, &jobs, share) else {
+        return;
+    };
+    let u = j.unit.clone();
+    let Some(_l) = lock(p, false) else { return };
+    let d = seats::dir();
+    if drain::stop_idle_single(p, &u, &mut Quiet) {
+        seats::release(&d, &u);
+        seats::standby(&d, &u);
+        out.line(&format!(
+            "{u} gave its seat up while idle: the jobs that run are known to need the memory of its seat; it goes online again when they end"
+        ));
+    }
 }
 
 struct Quiet;
