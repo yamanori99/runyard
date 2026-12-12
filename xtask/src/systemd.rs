@@ -411,21 +411,33 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         }
     }
     c.ok("each runner runs in its repository's slice under runyard.slice");
-    // memory is divided by the job slots when a runner takes its seat (src/host/share.rs)
+    // memory is shared with a share per job slot, set when a runner takes its seat (share.rs)
     let total: u64 = must("awk '/^MemTotal:/ {print $2}' /proc/meminfo")?
         .trim()
         .parse::<u64>()
         .map_err(|e| format!("MemTotal: {e}"))?
         * 1024;
     let gib = 1024 * 1024 * 1024;
-    let want = (total - (total / 8).clamp(gib, 4 * gib)) / 2;
+    let budget = total - (total / 8).clamp(gib, 4 * gib);
+    let want = budget / 2;
     for u in &running()? {
         let got = must(&format!(
-            "systemctl show -p MemoryMax -p MemoryHigh -p IOWeight -p TasksMax {u}"
+            "systemctl show -p MemoryLow -p MemoryMax -p MemoryHigh -p MemorySwapMax -p IOWeight -p TasksMax {u}"
         ))?;
+        let high: u64 = got
+            .lines()
+            .find_map(|l| l.strip_prefix("MemoryHigh="))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if high < want || high > budget {
+            return Err(format!(
+                "{u}: MemoryHigh {high} is not between the share {want} and the budget {budget}:\n{got}"
+            ));
+        }
         for line in [
-            format!("MemoryMax={want}"),
-            format!("MemoryHigh={}", want / 10 * 9),
+            format!("MemoryLow={want}"),
+            format!("MemoryMax={budget}"),
+            format!("MemorySwapMax={}", want / 4),
             "IOWeight=100".to_string(),
             "TasksMax=4096".to_string(),
         ] {
@@ -441,19 +453,19 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         if max
             .trim()
             .parse::<u64>()
-            .is_ok_and(|m| m > want || want - m > 65536)
+            .is_ok_and(|m| m > budget || budget - m > 65536)
         {
             return Err(format!(
-                "{u}: memory.max is {} instead of {want}",
+                "{u}: memory.max is {} instead of {budget}",
                 max.trim()
             ));
         }
     }
     let st = must("runyard status")?;
-    if !st.contains("per job: ") || !st.contains("GiB memory; CPU and disk I/O shared evenly") {
+    if !st.contains("per job: ") || !st.contains("GiB memory kept for each job, up to") {
         return Err(format!("status does not show the share of a job:\n{st}"));
     }
-    c.ok("a runner that takes a seat gets (memory - reserve) / job slots as MemoryMax, 90 % as MemoryHigh, with the same I/O weight and task limit as every runner; status shows it");
+    c.ok("a runner that takes a seat gets (memory - reserve) / job slots as its protected share (MemoryLow), may grow to memory - reserve (MemoryMax, MemoryHigh between the two), a quarter of the share in swap, the same I/O weight and task limit as every runner; status shows it");
     wait_for("the balancer asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
