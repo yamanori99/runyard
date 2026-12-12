@@ -2,6 +2,36 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.18.0] - 2026-12-12
+
+### Upgrading
+
+- `runyard update --host <host>` for each host, then `runyard sync --apply`: it registers each runner added before 0.18 again (`switch` in the plan, each only while idle) so that runyard keeps its version.
+- Runners go online only after the host has tried out what jobs may reach (below). On a kernel that does not apply systemd's IP access lists, no runner goes online and `doctor` says why.
+- The memory a job may use is now a protected share, not a fixed limit (below); `memory-per-job` keeps its meaning as the share.
+
+### Added
+
+- **Jobs reach the internet, not the LAN.** Each runner unit refuses the private, carrier-grade NAT, link-local, multicast and broadcast ranges and the host's own subnets, and allows localhost (systemd's IP access lists). Exceptions are declared with a reason (`allow-networks CIDR:reason`). The allocator tries the lists out in a unit of its own at boot and every 10 minutes; until that passes, no runner goes online (`doctor`: `job network`).
+- **runyard keeps the runners' version.** Runners are registered with `--disableupdate` and systemd runs `Runner.Listener` directly (no `runsvc.sh`, no node). `runyard-runner-follow.timer` installs a new actions/runner hourly, checked against GitHub's SHA-256, on a canary first, and goes back on failure (`doctor`: `runner version`).
+- **Memory is shared like CPU.** Each job keeps a share (`MemoryLow`) and may use what the others leave, up to the host's budget. The allocator starts a runner only when a share can be had, slows a job beyond its share when another needs its own, and stops only the job furthest beyond its share if the pressure lasts. Swap is limited to a quarter of the share.
+- **The job apart from its runner.** Inside a runner's unit the job runs in a subgroup of its own. Running out of memory kills the whole job and leaves the runner online; `runyard host stop-job <unit>` ends a job by hand.
+- **Thread defaults.** Jobs get `JULIA_NUM_THREADS`, `OMP_NUM_THREADS` and the like for the jobs expected beside them; a workflow's `env:` still wins.
+- **Keeping every runner registered.** A runner on standby for 7 days gets a seat for a while, so that GitHub does not remove it after 14 days offline (`doctor`: `last online`).
+- **What doctor looks for.** Processes, sudo rules, shared temporary files and the journal are sorted against what is expected; what the list does not name is reported, and what crosses a boundary fails (`doctor`: `unexpected`; declare services with `expected-services name:reason`). An hourly summary is kept for 7 days, and `doctor` reports what appeared and what keeps growing with no job. `pending updates` shows apt's updates and warns when OS maintenance or security updates stall.
+- `status` and `doctor` say when a read token expires within 14 days.
+- Hardened runner units: other users' processes, home directories, devices, kernel settings and the clock are out of a job's reach.
+
+### Changed
+
+- Runners without a seat are on standby with their unit stopped; one allocator starts them when a slot is for them (no process waits per runner). Turns go to repositories whose runners are all busy; on a simulated lab workload the mean wait of a job fell from about 76 to about 6 minutes.
+- A runner goes online only while the disk has `min-free-gib` free.
+- `runyard-recover.timer` starts the allocator again if it is not running.
+
+### Not checked on a real host yet
+
+The refusal of the LAN, the kernel's handling of a job that runs out of memory, the memory shares under load, and the registration with `--disableupdate` are tested against the real systemd 259 in a container that lacks the memory controller and cgroup BPF; see `docs/cli.md`, "Status of verification".
+
 ## [0.17.1] - 2026-12-12
 
 ### Fixed
@@ -27,5 +57,6 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.18.0]: https://github.com/yamanori99/runyard/releases/tag/v0.18.0
 [0.17.1]: https://github.com/yamanori99/runyard/releases/tag/v0.17.1
 [0.17.0]: https://github.com/yamanori99/runyard/releases/tag/v0.17.0
