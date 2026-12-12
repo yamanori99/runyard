@@ -33,8 +33,9 @@ esac
 base="${RUNYARD_DOWNLOAD_BASE:-https://github.com/${repo}/releases}"
 tag="${RUNYARD_VERSION:-latest}"
 if [ "${tag}" = latest ]; then
-  # the release page redirects to .../releases/tag/vX.Y.Z
-  tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${base}/latest" | sed 's|.*/tag/||')"
+  # from the API: the redirect of .../releases/latest is cached and can lag behind a new release
+  tag="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${repo}/releases/latest" \
+    | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
 fi
 case "${tag}" in
   v[0-9]*.[0-9]*.[0-9]*) ;;
