@@ -8,7 +8,7 @@
 //!      go offline first, a runner with a job keeps it until the job ends (host/master.rs),
 //!   2. runners the file does not declare are removed, but only while idle (`remove --idle-only`:
 //!      a runner in the middle of a job is kept and removed by a later sync),
-//!   3. repositories whose runners differ from the declared count (`add --count`, which also
+//!   3. repositories whose runners differ from the host's seats (`add`, which also
 //!      removes idle runners above the count).
 //!
 //! Then it reads the hosts again and shows what is left, and sets or deletes the repository
@@ -107,7 +107,6 @@ pub struct RepoSpec {
     pub target: Target,
     pub full: String,
     pub hosts: Vec<String>,
-    pub count: Option<u32>,
     pub base: String,
     pub labels: Option<String>,
     pub runs_on: bool,
@@ -238,10 +237,12 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             }
             None => f.hosts.keys().cloned().collect(),
         };
-        if let Some(n) = r.count
-            && !(1..=16).contains(&n)
-        {
-            return Err(format!("{full}: count must be between 1 and 16, not {n}"));
+        // since 0.21 a repository gets as many runners as the host has seats: a count of its own
+        // only kept it from using every seat (a second setting beside max-concurrent-jobs)
+        if let Some(n) = r.count {
+            warnings.push(format!(
+                "{full}: count = {n} is ignored: since 0.21 a repository gets as many runners as the host has seats (max-concurrent-jobs); delete the line"
+            ));
         }
         // since 0.10 runners are named after their repository; `instance` is read and ignored
         if let Some(i) = &r.instance {
@@ -264,7 +265,6 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             target,
             full,
             hosts: rhosts,
-            count: r.count,
             base,
             labels: r.labels.clone(),
             runs_on: r.runs_on.unwrap_or(true),
@@ -351,7 +351,6 @@ impl Fleet {
                         target,
                         full: o.clone(),
                         hosts: vec![],
-                        count: None,
                         labels: None,
                         runs_on: true,
                         hosts_given: false,
@@ -422,7 +421,6 @@ impl Fleet {
                 target,
                 full,
                 hosts,
-                count: None,
                 base,
                 labels: None,
                 runs_on: true,
@@ -697,7 +695,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
     }
     let mut in_sync = vec![];
     for r in &mine {
-        let count = r.count.unwrap_or_else(|| default_count(&desired));
+        let count = default_count(&desired);
         let mut nums = have.get(&r.full).cloned().unwrap_or_default();
         nums.sort_unstable();
         let want: Vec<u32> = (1..=count).collect();
@@ -1642,8 +1640,17 @@ runs-on = false
         let f = parse(FILE).unwrap();
         assert_eq!(f.hosts.len(), 2);
         assert_eq!(f.repos[0].base, "acme.BetaRun-dev");
-        assert_eq!(f.warnings.len(), 1, "{:?}", f.warnings);
-        assert!(f.warnings[0].contains("instance = \"paper\" is ignored"));
+        assert_eq!(f.warnings.len(), 2, "{:?}", f.warnings);
+        assert!(
+            f.warnings
+                .iter()
+                .any(|w| w.contains("instance = \"paper\" is ignored"))
+        );
+        assert!(
+            f.warnings.iter().any(|w| w.contains("count = 1 is ignored: since 0.21 a repository gets as many runners as the host has seats")),
+            "{:?}",
+            f.warnings
+        );
         assert_eq!(f.repos[0].hosts, vec!["host-a"]);
         assert_eq!(f.repos[1].hosts, vec!["host-a", "host-b"]);
         assert!(!f.repos[1].runs_on);
@@ -1657,10 +1664,6 @@ runs-on = false
             (
                 "[hosts.a]\n[[repo]]\nname = \"acme/x\"\nhosts = [\"b\"]\n",
                 "no [hosts.b]",
-            ),
-            (
-                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\ncount = 0\n",
-                "between 1 and 16",
             ),
             (
                 "[hosts.a]\n[[repo]]\nname = \"acme/x\"\n[[repo]]\nname = \"ACME/X\"\n",
@@ -1728,7 +1731,6 @@ name = "other/old"
         };
         // a [[repo]] keeps its settings and goes where it is served
         assert_eq!(hosts("acme/paper"), vec!["host-a", "host-b"]);
-        assert_eq!(f.repos[0].count, Some(2));
         assert_eq!(f.repos[0].found.as_deref(), Some("ci.yml"));
         // hosts named in [[repo]] stay
         assert_eq!(hosts("acme/pinned"), vec!["host-c"]);
@@ -1820,10 +1822,17 @@ name = "other/old"
             .into_iter()
             .filter(|s| !matches!(s, Step::Config { from, to, .. } if from == to))
             .chain([
-                // the default count follows the new limit (3), not the old one (2)
+                // the number of runners follows the new limit (3), not the old one (2), and
+                // the declared `count = 1` of paper-2026 is ignored (0.21)
                 Step::Add {
                     repo: "acme/BetaRun-dev".into(),
                     base: "acme.BetaRun-dev".into(),
+                    count: 3,
+                    have: vec![1]
+                },
+                Step::Add {
+                    repo: "acme/paper-2026".into(),
+                    base: "acme.paper-2026".into(),
                     count: 3,
                     have: vec![1]
                 },
@@ -1844,10 +1853,7 @@ name = "other/old"
             ])
             .collect::<Vec<_>>()
         );
-        assert_eq!(
-            p.in_sync,
-            vec![("acme/paper-2026".into(), 1, "acme.paper-2026".into())]
-        );
+        assert!(p.in_sync.is_empty(), "{:?}", p.in_sync);
     }
 
     #[test]
@@ -1891,7 +1897,7 @@ name = "other/old"
         let f = parse(FILE).unwrap();
         let s = state(
             &[("acme.paper-2026.1", "acme/paper-2026"), ("shared", "acme")],
-            "",
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
         );
         let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
         assert!(p.steps.is_empty(), "{:?}", p.steps);
@@ -1969,7 +1975,8 @@ name = "other/old"
                 ("acme.paper-2026.1", "acme/paper-2026"),
                 ("acme.paper-2026.2", "acme/paper-2026"),
             ],
-            "",
+            // the seats were lowered to 1: the idle runner above goes
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
         );
         let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
         assert_eq!(
@@ -1986,7 +1993,10 @@ name = "other/old"
     #[test]
     fn runners_that_update_themselves_are_registered_again() {
         let f = parse(FILE).unwrap();
-        let mut s = state(&[("acme.paper-2026.1", "acme/paper-2026")], "");
+        let mut s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
         s.version = Some("runyard 0.18.0 (abc)".into());
         let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
         assert_eq!(

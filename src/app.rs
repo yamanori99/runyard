@@ -474,10 +474,10 @@ struct AddArgs {
     /// Used by sync, which sets CI_RUNS_ON itself.
     #[arg(long, hide = true)]
     from_sync: bool,
-    /// How many runners this repository gets here (#1 ... #N). Run again
-    /// with another number to scale up or down (idle runners are removed). Default: the host's
-    /// limit on concurrent jobs (runyard config get max-concurrent-jobs).
-    #[arg(long, value_name = "N")]
+    /// Used by sync: how many runners (#1 ... #N), the host's seats (max-concurrent-jobs), so
+    /// that sync's plan and the host agree. Before 0.21 a setting of its own; it is refused
+    /// without --from-sync (a repository always gets as many runners as the host has seats).
+    #[arg(long, value_name = "N", hide = true)]
     count: Option<u32>,
     /// Ignored (before 0.7.0: the directory of the host scripts).
     #[arg(long, hide = true)]
@@ -598,6 +598,15 @@ fn run(cli: Cli) -> Result<i32, String> {
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,
         });
+    }
+    if let Cmd::Add(a) = &cli.cmd
+        && let Some(n) = a.count
+        && !a.from_sync
+    {
+        return Err(format!(
+            "--count {n}: since 0.21 a repository gets as many runners as the host has seats; \
+             change the seats instead (max-concurrent-jobs in your declaration, then runyard sync)"
+        ));
     }
     if let Some(h) = &cli.host {
         if h.starts_with('-') || h.is_empty() {

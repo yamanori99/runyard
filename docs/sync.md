@@ -29,7 +29,6 @@ config = { max-concurrent-jobs = 3 }    # wins over [defaults]
 [[repo]]
 name = "example/weather-model-dev"      # <owner>/<repo>; must be private
 hosts = ["node-alpha"]                  # default: every host
-count = 3                               # runners per host; default: the host's max-concurrent-jobs
 labels = "gpu"                          # extra labels for these runners
 runs-on = true                          # set CI_RUNS_ON on the repository (default true)
 ```
@@ -65,7 +64,7 @@ These are settings of the organization, so the plan lists them first (`org     c
 
 On the host, the seat of the organization's runners follows the jobs queued in all repositories of its group. The host's read token for the organization needs, besides Actions: read on its repositories, the organization permission "Self-hosted runners: Read" to see the group. If the host finds the group open to other or public repositories, `status` shows it in red and `doctor` fails; the job hooks refuse jobs of public repositories in any case.
 
-A `[[repo]]` table still works as before and sets the details (`count`, `labels`, `runs-on`) of a repository that `serve` names or finds; without `hosts`, it goes to the hosts that serve it, or to every host when none does.
+A `[[repo]]` table still works as before and sets the details (`labels`, `runs-on`) of a repository that `serve` names or finds; without `hosts`, it goes to the hosts that serve it, or to every host when none does.
 
 The hosts notice what a sync has not yet seen. With a read token for the owner (`runyard token set <owner>`, given access to all of the owner's repositories), each host looks every 5 minutes for private repositories of the owner with no runner on it whose queued jobs its runners could take. `runyard status` then shows `repositories without runners: example/new-model 2 queued (oldest 300 s)` and `doctor` warns; run `runyard sync` here to add their runners. The host never registers a runner by itself: that needs administration rights on the repository, which stay with `gh` on your machine.
 
@@ -89,7 +88,7 @@ For each host the file names, in one SSH session (sudo asks for the password onc
 
 1. **Settings** that differ from the file are changed (`config set`). Lowering `max-concurrent-jobs` cuts no job: idle runners go offline first, a runner with a job keeps it until the job ends.
 2. **Runners the file does not declare** are removed, but only while idle. A runner in the middle of a job is kept until the job ends, at most `--job-wait` (default `6h`); then it is left for the next sync. If the removal token would expire meanwhile (GitHub's tokens last an hour), the runner is unregistered locally and its GitHub record is deleted by the next sync, which also shows it as pending.
-3. **Repositories whose runners differ from the declared count** get runners added (`add --count`, which also removes idle runners above the count).
+3. **Repositories whose runners differ from the host's seats** get runners added, or idle runners above that number removed. A repository always gets as many runners as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit), so that one busy repository can use every seat; a runner on standby costs nothing (its unit is stopped). Before 0.21 a `[[repo]]` could set `count`, a second setting beside the seats that only kept the repository from using all of them; it is now ignored with a warning.
 4. **runyard itself** is updated last, if the host runs an older version than yours.
 
 The work runs on the host as the transient unit `runyard-sync`, so closing your terminal or losing the connection does not stop it; `--follow` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your machine and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).
