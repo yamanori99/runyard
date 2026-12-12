@@ -4,6 +4,14 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Changed
+
+- The build on a host (`host/install-cli.sh`) no longer floods the update's output with what rustup-init and cargo print; that goes to a log that is shown only when a step fails.
+
+### Fixed
+
+- The tests pass when run by a user other than root, as in CI.
+
 ## [0.14.0] - 2026-12-12
 
 First version in this repository. Earlier versions were developed privately; this repository starts without their history.
