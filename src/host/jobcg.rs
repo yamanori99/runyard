@@ -10,7 +10,8 @@
 //!   GitHub and reports the job as failed (OOMPolicy=continue: systemd does not stop the unit);
 //! - the listener's memory is protected from reclaim while a job uses the rest of the share
 //!   (memory.low of `listener`);
-//! - M4 stops a job by killing `job` (cgroup.kill), every process of it at once.
+//! - M4 stops a job's steps by killing `job` (cgroup.kill) with Runner.Worker moved out first,
+//!   so that the worker reports the failure and the reason reaches the job's log.
 //!
 //! The job cannot change any of this: the unit's cgroup files are read-only inside it
 //! (ProtectControlGroups=yes), and `job` belongs to root. A process the job starts before the
@@ -115,8 +116,27 @@ pub fn place_at(unit: &str, d: &Path) -> usize {
     moved
 }
 
-/// End the job of a split unit, all of its processes at once (cgroup.kill); None for a unit not
-/// split.
+/// The pid of the unit's Runner.Worker, if a job runs there.
+pub fn worker_of(unit: &str) -> Option<i32> {
+    let d = unit_cgroup(unit)?;
+    [d.clone(), d.join(LISTENER), d.join(JOB)]
+        .iter()
+        .flat_map(|g| procs_in(g))
+        .find(|(_, _, c)| c == "Runner.Worker")
+        .map(|(p, _, _)| p)
+}
+
+/// Processes of a job that ending its steps keeps: Runner.Worker, which then reports the failure
+/// to GitHub, runs the steps that run always and the job-completed hook; and runyard's own helper
+/// of the job (the job slot's holder).
+fn kept(comm: &str) -> bool {
+    comm == "Runner.Worker" || comm == "runyard"
+}
+
+/// End the steps of the job of a split unit, all of their processes at once, and keep
+/// Runner.Worker: `job` is frozen (nothing new can start in it), the worker is moved out to
+/// `listener` (where it thaws; runyard-master's next look moves it back), and the rest is killed
+/// (cgroup.kill). The step fails with exit code 137 in the job's log. None for a unit not split.
 pub fn kill_job(unit: &str) -> Option<usize> {
     let d = unit_cgroup(unit)?;
     if !d.join(LISTENER).is_dir() {
@@ -124,9 +144,32 @@ pub fn kill_job(unit: &str) -> Option<usize> {
     }
     place(unit);
     let job = d.join(JOB);
-    let n = procs_in(&job).len();
-    fs::write(job.join("cgroup.kill"), "1").ok()?;
-    Some(n)
+    let froze = fs::write(job.join("cgroup.freeze"), "1").is_ok();
+    if froze {
+        for _ in 0..50 {
+            let frozen = fs::read_to_string(job.join("cgroup.events"))
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l.trim() == "frozen 1");
+            if frozen {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let mut n = 0;
+    for (pid, _, comm) in procs_in(&job) {
+        if kept(&comm) {
+            let _ = fs::write(d.join(LISTENER).join("cgroup.procs"), pid.to_string());
+        } else {
+            n += 1;
+        }
+    }
+    let killed = fs::write(job.join("cgroup.kill"), "1").is_ok();
+    if froze {
+        let _ = fs::write(job.join("cgroup.freeze"), "0");
+    }
+    killed.then_some(n)
 }
 
 /// For a process inside a runner unit: its unit's cgroup (the parent of `listener`, `job` or

@@ -938,7 +938,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\nrm -rf probe.txt users.txt tar.txt t x t.tgz\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n./bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nsleep 1000 &\\nsleep 1000\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\nrm -rf probe.txt users.txt tar.txt t x t.tgz\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n./bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -1005,8 +1005,13 @@ fn direct(c: &mut Check) -> R<()> {
     }
     let restarts = must(&format!("systemctl show -p NRestarts --value {unit}"))?;
     must(&format!("/root/runyard host stop-job {unit}"))?;
+    // the steps are killed, Runner.Worker is kept: it sees its step end with 137 (SIGKILL) and
+    // goes on to report the job (here: it writes the status down and ends)
+    wait_for("the stand-in worker saw its step killed", 10, &mut || {
+        Ok(sh(&format!("grep -qx rc=137 {rd}/worker.txt"))?.0)
+    })?;
     wait_for("the job's processes end", 10, &mut || {
-        Ok(procs("job")?.trim().is_empty())
+        Ok(procs("job")?.trim().is_empty() && !procs("listener")?.contains("Runner.Worker"))
     })?;
     let after = must(&format!("systemctl show -p NRestarts --value {unit}"))?;
     if !running()?.contains(&unit)
@@ -1023,7 +1028,7 @@ fn direct(c: &mut Check) -> R<()> {
             procs("listener")?
         ));
     }
-    c.ok("the runner unit keeps its job apart from its listener: the allocator moves Runner.Worker and its children into the subgroup job; ending the job (host stop-job, as M4 does) kills all of it and the listener stays online without a restart");
+    c.ok("the runner unit keeps its job apart from its listener: the allocator moves Runner.Worker and its children into the subgroup job; ending the job (host stop-job, as M4 does) kills its steps at once, keeps Runner.Worker to report the failure, and the listener stays online without a restart");
     c.not_here("the kernel kills the whole job, not the listener, when the unit runs out of memory (memory.oom.group, OOMPolicy=continue), and protects the listener's memory (memory.low): this container has no memory controller; verify on a real host");
     // what a job sees and reaches
     let probe = |c: &str| -> R<String> {
@@ -1089,7 +1094,7 @@ fn direct(c: &mut Check) -> R<()> {
         // the restart above started the stand-in's job again: end it, so that the runner is idle
         must(&format!("/root/runyard host stop-job {unit}"))?;
         wait_for("the job's processes end", 10, &mut || {
-            Ok(procs("job")?.trim().is_empty())
+            Ok(procs("job")?.trim().is_empty() && !procs("listener")?.contains("Runner.Worker"))
         })?;
     }
     // what doctor sees on the host: a runner user's process outside the runners' units fails;

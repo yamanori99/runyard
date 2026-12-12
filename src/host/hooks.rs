@@ -777,12 +777,32 @@ fn report_oom(user: &str) {
     }
 }
 
+/// If runyard-master stopped this job's steps for lack of memory, say so in the job's log, as an
+/// error annotation of the job.
+fn report_stopped() {
+    let Some(unit) = super::share::own_unit() else {
+        return;
+    };
+    let Ok(t) = fs::read_to_string(super::share::stopped_file(&unit)) else {
+        return;
+    };
+    let mut lines = t.lines();
+    let pid: Option<u32> = lines.next().and_then(|l| l.trim().parse().ok());
+    if pid.is_none() || pid != worker_pid() {
+        return;
+    }
+    let reason: String = lines.collect::<Vec<_>>().join(" ");
+    log(&format!("STOPPED: {reason}"));
+    println!("::error title=runyard stopped this job::{reason}");
+}
+
 pub fn job_completed() -> i32 {
     // SAFETY: single-threaded at this point.
     unsafe { NAME = "job-completed" };
     let p = Paths::get();
     let conf = load_conf(&p);
     let me = identity(&conf);
+    report_stopped();
     report_oom(&me.user);
     let work = me.home.join("work");
     let wr = match fs::canonicalize(&work) {

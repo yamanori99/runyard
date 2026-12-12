@@ -104,9 +104,35 @@ pub fn observe(units: &[String]) -> Vec<Job> {
                 unit: u.clone(),
                 current: read_bytes(&d.join("memory.current"))?,
                 high: read_bytes(&d.join("memory.high"))?,
+                busy: busy(&d),
+                waiting: fs::read_to_string(d.join("memory.pressure"))
+                    .ok()
+                    .and_then(|t| rule::parse_pressure(&t))
+                    .is_some_and(|p| p >= rule::PRESSURE),
             })
         })
         .collect()
+}
+
+/// Does a job run in this runner unit (its cgroup directory): is Runner.Worker there?
+pub fn busy(d: &std::path::Path) -> bool {
+    [
+        d.to_path_buf(),
+        d.join(super::jobcg::LISTENER),
+        d.join(super::jobcg::JOB),
+    ]
+    .iter()
+    .any(|g| {
+        super::jobcg::procs_in(g)
+            .iter()
+            .any(|(_, _, c)| c == "Runner.Worker")
+    })
+}
+
+/// Where runyard-master records why it stopped a runner's job, for the job-completed hook:
+/// <seat dir>/stopped.<unit>, "<pid of Runner.Worker>\n<reason>".
+pub fn stopped_file(unit: &str) -> std::path::PathBuf {
+    super::seats::dir().join(format!("stopped.{unit}"))
 }
 
 /// M1: may a runner go online now, given the online ones (`others`)? Ok when memory is not
@@ -135,6 +161,8 @@ pub fn apply(unit: &str, conf: &Conf, others: &[String]) -> Result<Share, String
                 unit: unit.to_string(),
                 current: 0,
                 high: budget,
+                busy: false,
+                waiting: false,
             });
             Some(
                 rule::highs(&jobs, share, budget)
@@ -172,6 +200,16 @@ fn own_cgroup() -> Option<std::path::PathBuf> {
     Some(super::jobcg::unit_of(&own).to_path_buf())
 }
 
+/// The name of this process's runner unit (for the job hooks).
+pub fn own_unit() -> Option<String> {
+    if let Some(u) = super::test_env("RUNYARD_TEST_UNIT") {
+        return Some(u);
+    }
+    own_cgroup()?
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+}
+
 /// The memory limit in force for this process's unit, in bytes (None: no limit, or unknown).
 pub fn own_memory_limit() -> Option<u64> {
     read_bytes(&own_cgroup()?.join("memory.max")).filter(|b| *b != u64::MAX)
@@ -184,18 +222,20 @@ pub fn own_memory_share() -> Option<u64> {
 
 // ---- the allocator's part: M2, M3, M4 ---------------------------------------------------------
 
-/// What the allocator remembers between looks.
+/// What runyard-master remembers between looks.
 #[derive(Default)]
 pub struct Watch {
-    /// Since when (uptime) the jobs' memory pressure has been high.
+    /// Since when (uptime) a job within its share has waited for memory.
     stalled_since: Option<f64>,
     /// When it last stopped a job (one at a time, then a minute for the memory to come back).
     last_stop: Option<f64>,
 }
 
-/// One look: memory.high of each online runner (M2, M3), and under lasting pressure the job
-/// furthest beyond its share is stopped (M4).
+/// One look: memory.high of each online runner (M2, M3), and when a job within its share has
+/// waited for memory for a while, the job furthest beyond its share is stopped (M4). A job that
+/// runs alone, or beside idle runners only, is neither slowed nor stopped.
 pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::Out) {
+    forget_stopped(online);
     let s = of_host(conf);
     let (Some(share), Some(budget)) = (s.memory, s.budget) else {
         w.stalled_since = None;
@@ -212,15 +252,12 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
             &["set-property", "--runtime", &u, &format!("MemoryHigh={v}")],
         );
     }
-    let now = super::uptime();
-    let pressure = fs::read_to_string(cgroup_root().join("runyard.slice/memory.pressure"))
-        .ok()
-        .and_then(|t| rule::parse_pressure(&t))
-        .unwrap_or(0.0);
-    if pressure < rule::PRESSURE {
+    let starved: Vec<&Job> = jobs.iter().filter(|j| rule::starved(j, share)).collect();
+    if starved.is_empty() {
         w.stalled_since = None;
         return;
     }
+    let now = super::uptime();
     let since = *w.stalled_since.get_or_insert(now);
     if w.last_stop.is_some_and(|t| now - t < 60.0) {
         return;
@@ -229,17 +266,57 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
         return;
     };
     let gib = |b: u64| b as f64 / GIB as f64;
+    let waiting: Vec<String> = starved
+        .iter()
+        .map(|j| format!("{} ({:.1} GiB)", j.unit, gib(j.current)))
+        .collect();
+    let reason = format!(
+        "runyard stopped the steps of this job because the host ran short of memory: the job used {:.1} GiB, {:.1} GiB beyond the {:.1} GiB this host keeps for each job, while {} other job(s) within their share waited for memory for {:.0} s. Use less memory (fewer parallel workers, smaller parts), or ask the host's admin to run fewer jobs at once",
+        gib(v.current),
+        gib(v.current - share),
+        gib(share),
+        starved.len(),
+        now - since
+    );
+    let worker = super::jobcg::worker_of(&v.unit);
+    let _ = fs::write(
+        stopped_file(&v.unit),
+        format!("{}\n{reason}\n", worker.unwrap_or(0)),
+    );
     let n = stop_job(&v.unit);
     w.last_stop = Some(now);
     w.stalled_since = None;
     out.line(&format!(
-        "{}: stopped its job ({n} process(es)): it used {:.1} GiB of memory, {:.1} GiB beyond its share of {:.1} GiB, while the other jobs waited for memory for {:.0} s (memory pressure {pressure:.0} %). The runner stays online",
+        "{}: stopped the steps of its job ({n} process(es)), Runner.Worker kept to report it: it used {:.1} GiB of memory, {:.1} GiB beyond its share of {:.1} GiB, while {} waited for memory for {:.0} s. The runner stays online",
         v.unit,
         gib(v.current),
         gib(v.current - share),
         gib(share),
+        waiting.join(", "),
         now - since
     ));
+}
+
+/// A record of a stopped job outlives its job only until runyard-master's next look after it.
+fn forget_stopped(online: &[String]) {
+    let Ok(rd) = fs::read_dir(super::seats::dir()) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(unit) = name.strip_prefix("stopped.") else {
+            continue;
+        };
+        let pid: i32 = fs::read_to_string(e.path())
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .and_then(|l| l.trim().parse().ok())
+            .unwrap_or(0);
+        if !online.iter().any(|u| u == unit) || super::jobcg::worker_of(unit) != Some(pid) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// The processes of a unit to stop to end its job but keep the runner: all but the main process

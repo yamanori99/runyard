@@ -2,6 +2,21 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.18.3] - 2026-12-12
+
+### Fixed
+
+- The allocator stopped a job that ran alone. Each idle runner counted as holding its whole memory share, so when another runner went online (here after `max-concurrent-jobs` was raised from 3 to 4, which also lowered the share from 5.5 to 4.1 GiB), the running job's `memory.high` was brought down to the share. The job then waited for memory under its own limit, and that pressure was taken for other jobs waiting: after 30 s the allocator killed it, although no other job ran. Now an idle runner holds only the memory it uses, and a job is stopped only while another job, within its share, has itself waited for memory for 30 s (its own pressure, not the slice's).
+- A stopped job left no reason in its log: the allocator killed Runner.Worker with the steps, so the log broke off, the steps that run always did not run, and the job-completed hook could not report. Now only the steps are killed (the job's cgroup is frozen, Runner.Worker is moved out, the rest is killed): the step fails with exit code 137, the following `if: always()` steps run, and the job-completed hook writes the reason into the log as an error annotation. `host stop-job` does the same.
+
+### Upgrading
+
+- `runyard update`, then `runyard update --host <host>`.
+
+### Verification
+
+- New property tests: a job that runs beside idle runners only is never stopped and never held below what it uses within the budget; a job is stopped only when another job within its share waits. A unit test replays the values of the stopped job. The real-systemd test (Ubuntu 26.04, systemd 259) checks that `host stop-job` kills the steps at once while the stand-in Runner.Worker sees exit code 137 and the listener stays online. The memory pressure itself is not reproduced there (no memory controller in the test container).
+
 ## [0.18.2] - 2026-12-12
 
 ### Fixed
@@ -89,6 +104,7 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.18.3]: https://github.com/yamanori99/runyard/releases/tag/v0.18.3
 [0.18.2]: https://github.com/yamanori99/runyard/releases/tag/v0.18.2
 [0.18.1]: https://github.com/yamanori99/runyard/releases/tag/v0.18.1
 [0.18.0]: https://github.com/yamanori99/runyard/releases/tag/v0.18.0
