@@ -20,6 +20,7 @@ use crate::admin::RUNS_ON;
 use crate::config::{self, Key};
 use crate::names::{self, Target};
 use crate::remote::{self, TokenFile, sh_quote};
+use crate::run::{Captured, Interactive};
 use crate::sys::Conf;
 use crate::token::Kind;
 use crate::ui::Style;
@@ -791,20 +792,7 @@ pub fn declared_hosts() -> Result<Option<(PathBuf, Vec<String>)>, String> {
 }
 
 fn read_state(host: &str) -> Result<HostState, String> {
-    let o = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-T",
-            "--",
-            host,
-            STATE_SCRIPT,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let o = Captured::ssh(host, STATE_SCRIPT)?.output()?;
     let text = String::from_utf8_lossy(&o.stdout);
     if !o.status.success() || !text.contains("LABRUNNER-VERSION") {
         let err = String::from_utf8_lossy(&o.stderr);
@@ -817,11 +805,7 @@ fn read_state(host: &str) -> Result<HostState, String> {
 }
 
 fn gh_out(args: &[&str]) -> Result<String, String> {
-    let o = Command::new("gh")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run gh: {e}"))?;
+    let o = Captured::gh(args).output()?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
@@ -930,10 +914,7 @@ fn control(o: &Opts) -> Result<i32, String> {
         };
         println!();
         println!("{}", Style::detect().bold(&h.name));
-        let st = Command::new("ssh")
-            .args(["-t", "--", &h.name, &cmd])
-            .status()
-            .map_err(|e| format!("cannot run ssh: {e}"))?;
+        let st = Interactive::ssh(&h.name, &cmd).status()?;
         if !st.success() {
             code = 1;
         }
@@ -1316,10 +1297,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         println!();
         println!("{}", st.bold(&format!("{}: sync", l.spec.name)));
         let cmd = format!("{} host sync-follow", l.state.program());
-        let s = Command::new("ssh")
-            .args(["-t", "--", &l.spec.name, &cmd])
-            .status()
-            .map_err(|e| format!("cannot run ssh: {e}"))?;
+        let s = Interactive::ssh(&l.spec.name, &cmd).status()?;
         match s.code() {
             Some(0) => {}
             // the view was closed; the sync goes on
@@ -1441,18 +1419,7 @@ fn start_host(
         }
     }
     if update {
-        // the checkout the update builds from (your ssh-agent, forwarded for this call only)
-        let agent = Command::new("ssh-add")
-            .arg("-l")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if !agent.map(|s| s.success()).unwrap_or(false) {
-            return Err(
-                "your ssh-agent holds no key, so the host cannot fetch lab-runners for the update; add one (macOS: /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
-                    .into(),
-            );
-        }
+        // the checkout the update builds from (fetch checks the ssh-agent if the URL needs it)
         remote::fetch(host, &remote::source_url(None, None)?, st)?;
         steps.push(JobStep::Update);
     }
@@ -1469,10 +1436,7 @@ fn start_host(
         l.state.program(),
         sh_quote(&path)
     );
-    let status = Command::new("ssh")
-        .args(["-t", "--", host, &cmd])
-        .status()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let status = Interactive::ssh(host, &cmd).status()?;
     drop(files);
     if status.success() {
         Ok(())

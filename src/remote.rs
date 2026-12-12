@@ -4,10 +4,9 @@
 
 use crate::admin::RUNS_ON;
 use crate::names::Target;
+use crate::run::{Captured, Interactive};
 use crate::token::{self, Kind};
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 /// Quote for the remote POSIX shell.
 pub fn sh_quote(s: &str) -> String {
@@ -32,31 +31,16 @@ fn remote_cmd(args: &[String]) -> String {
 fn ssh_sudo(host: &str, args: &[String]) -> Result<i32, String> {
     let mut full = vec!["sudo".to_string(), "lab-runner".to_string()];
     full.extend_from_slice(args);
-    let st = Command::new("ssh")
-        .args(["-t", "--", host, &remote_cmd(&full)])
-        .status()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let st = Interactive::ssh(host, &remote_cmd(&full)).status()?;
     Ok(st.code().unwrap_or(1))
 }
 
 fn ssh_capture(host: &str, cmd: &str, stdin: Option<&str>) -> Result<String, String> {
-    let mut child = Command::new("ssh")
-        .args(["-T", "--", host, cmd])
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
-    if let Some(data) = stdin {
-        let mut pipe = child.stdin.take().ok_or("no stdin")?;
-        pipe.write_all(data.as_bytes())
-            .map_err(|e| format!("ssh: {e}"))?;
-    }
-    let o = child.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
+    let c = Captured::ssh(host, cmd)?;
+    let o = match stdin {
+        Some(data) => c.output_with_input(data.as_bytes())?,
+        None => c.output()?,
+    };
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
@@ -241,30 +225,14 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     let ok = |s: &str| st.ok(s);
     st.header(host, o.title);
 
-    let batch = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "--",
-            host,
-            "true",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
-    if batch.success() {
+    let batch = Captured::ssh(host, "true")?.succeeds();
+    if batch {
         ok("SSH key login");
     } else {
         println!(
             "  key login to {host} does not work yet; running ssh-copy-id (asks for the password once)"
         );
-        let s2 = Command::new("ssh-copy-id")
-            .arg(host)
-            .status()
-            .map_err(|e| format!("cannot run ssh-copy-id: {e}"))?;
+        let s2 = Interactive::program("ssh-copy-id", &[host]).status()?;
         if !s2.success() {
             return Err(format!(
                 "ssh-copy-id {host} failed; check that `ssh {host}` reaches the machine"
@@ -313,10 +281,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     // unit on the host and shows its output: ending this session does not end the update.
     let cmd =
         format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo lab-runner doctor");
-    let status = Command::new("ssh")
-        .args(["-t", "--", host, &cmd])
-        .status()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
     println!();
     if code == 0 {
@@ -339,12 +304,7 @@ pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, S
     // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
     // needs nothing.
     let over_ssh = repo_url.starts_with("git@") || repo_url.starts_with("ssh://");
-    let agent = Command::new("ssh-add")
-        .arg("-l")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if over_ssh && !agent.map(|s| s.success()).unwrap_or(false) {
+    if over_ssh && !Captured::program("ssh-add", &["-l"]).succeeds() {
         return Err(
             "your ssh-agent holds no key, so GitHub cannot be reached through it; \
                     add one first (macOS: /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
@@ -359,15 +319,11 @@ pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, S
             Fetched::Done(current) => return Ok(current),
             Fetched::NeedsDir if attempt == 0 => {
                 println!("    creating {SRC} on {host} (sudo may ask for your password on {host})");
-                let made = Command::new("ssh")
-                    .args([
-                        "-t",
-                        "--",
-                        host,
-                        &format!("sudo install -d -o \"$(id -un)\" -g \"$(id -gn)\" -m 0755 {SRC}"),
-                    ])
-                    .status()
-                    .map_err(|e| format!("cannot run ssh: {e}"))?;
+                let made = Interactive::ssh(
+                    host,
+                    &format!("sudo install -d -o \"$(id -un)\" -g \"$(id -gn)\" -m 0755 {SRC}"),
+                )
+                .status()?;
                 if !made.success() {
                     return Err(format!("could not create {SRC} on {host}"));
                 }
@@ -384,34 +340,21 @@ enum Fetched {
 }
 
 fn fetch_once(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<Fetched, String> {
-    use std::io::BufRead;
     let ok = |s: &str| st.ok(s);
-    let mut child = Command::new("ssh")
-        .args(["-A", "-T", "--", host, &fetch_script(repo_url)])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
     let mut current = false;
     let mut needs_dir = false;
-    if let Some(out) = child.stdout.take() {
-        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-            let line = line.trim_end_matches('\r');
-            if let Some(rest) = line.strip_prefix("LABRUNNER-FETCH ") {
-                ok(&format!("runyard source {rest}"));
-            } else if let Some(rest) = line.strip_prefix("LABRUNNER-STATE ") {
-                let mut w = rest.split_whitespace();
-                current =
-                    matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
-            } else if line == "LABRUNNER-NEEDS-DIR" {
-                needs_dir = true;
-            } else if !line.trim().is_empty() {
-                println!("    {}", st.dim(line));
-            }
+    let status = Captured::ssh_with_agent(host, &fetch_script(repo_url))?.each_line(|line| {
+        if let Some(rest) = line.strip_prefix("LABRUNNER-FETCH ") {
+            ok(&format!("runyard source {rest}"));
+        } else if let Some(rest) = line.strip_prefix("LABRUNNER-STATE ") {
+            let mut w = rest.split_whitespace();
+            current = matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
+        } else if line == "LABRUNNER-NEEDS-DIR" {
+            needs_dir = true;
+        } else if !line.trim().is_empty() {
+            println!("    {}", st.dim(line));
         }
-    }
-    let status = child.wait().map_err(|e| format!("ssh: {e}"))?;
+    })?;
     if needs_dir {
         return Ok(Fetched::NeedsDir);
     }
@@ -428,10 +371,7 @@ pub fn update_control(host: &str, what: &str) -> Result<i32, String> {
     let cmd = format!(
         "sudo bash {SRC}/host/run-update.sh {what}; rc=$?; echo; sudo lab-runner status; exit $rc"
     );
-    let status = Command::new("ssh")
-        .args(["-t", "--", host, &cmd])
-        .status()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let status = Interactive::ssh(host, &cmd).status()?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -456,15 +396,13 @@ pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
     if let Target::Repo { owner, repo } = &o.target
         && !o.allow_public
     {
-        let out = Command::new("gh")
-            .args([
-                "api",
-                &format!("repos/{owner}/{repo}"),
-                "--jq",
-                ".visibility",
-            ])
-            .output()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
+        let out = Captured::gh(&[
+            "api",
+            &format!("repos/{owner}/{repo}"),
+            "--jq",
+            ".visibility",
+        ])
+        .output()?;
         let vis = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !out.status.success() {
             eprintln!(
@@ -533,18 +471,16 @@ pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
     if o.set_runs_on {
         match &o.target {
             Target::Repo { owner, repo } => {
-                let st = Command::new("gh")
-                    .args([
-                        "variable",
-                        "set",
-                        "CI_RUNS_ON",
-                        "--repo",
-                        &format!("{owner}/{repo}"),
-                        "--body",
-                        RUNS_ON,
-                    ])
-                    .status()
-                    .map_err(|e| format!("cannot run gh: {e}"))?;
+                let st = Interactive::gh(&[
+                    "variable",
+                    "set",
+                    "CI_RUNS_ON",
+                    "--repo",
+                    &format!("{owner}/{repo}"),
+                    "--body",
+                    RUNS_ON,
+                ])
+                .status()?;
                 if !st.success() {
                     return Err(
                         "the runner was added, but setting CI_RUNS_ON with gh failed".into(),
@@ -625,15 +561,13 @@ pub fn remove(host: &str, o: &RemoteRemove) -> Result<i32, String> {
 /// GitHub-hosted runners; otherwise keep it and say why.
 pub fn release_runs_on(owner: &str, repo: &str) {
     let full = format!("{owner}/{repo}");
-    let left = Command::new("gh")
-        .args([
-            "api",
-            &format!("repos/{full}/actions/runners"),
-            "--jq",
-            ".total_count",
-        ])
-        .stdin(Stdio::null())
-        .output();
+    let left = Captured::gh(&[
+        "api",
+        &format!("repos/{full}/actions/runners"),
+        "--jq",
+        ".total_count",
+    ])
+    .output();
     let manual = format!("gh variable delete CI_RUNS_ON --repo {full}");
     let n = match left {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
@@ -644,10 +578,7 @@ pub fn release_runs_on(owner: &str, repo: &str) {
     };
     match n {
         Some(0) => {
-            let del = Command::new("gh")
-                .args(["variable", "delete", "CI_RUNS_ON", "--repo", &full])
-                .stdin(Stdio::null())
-                .output();
+            let del = Captured::gh(&["variable", "delete", "CI_RUNS_ON", "--repo", &full]).output();
             match del {
                 Ok(o) if o.status.success() => println!(
                     "runyard: no self-hosted runner is left on {full}; deleted its variable CI_RUNS_ON, so its jobs go to GitHub-hosted runners again"

@@ -6,7 +6,6 @@ use crate::sys;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -86,17 +85,16 @@ pub fn from_gh(target: &Target, kind: Kind, as_user: Option<&str>) -> Result<Str
         return Err("gh is not installed".into());
     }
     let path = format!("{}/{}", target.api_base(), kind.endpoint());
-    let mut cmd = match as_user {
+    let api = ["api", "-X", "POST", path.as_str(), "--jq", ".token"];
+    let cmd = match as_user {
         Some(u) => {
-            let mut c = Command::new("runuser");
-            c.args(["-u", u, "--", "gh"]);
-            c
+            let mut args = vec!["-u", u, "--", "gh"];
+            args.extend_from_slice(&api);
+            crate::run::Captured::program("runuser", &args)
         }
-        None => Command::new("gh"),
+        None => crate::run::Captured::gh(&api),
     };
-    cmd.args(["api", "-X", "POST", &path, "--jq", ".token"])
-        .stdin(Stdio::null());
-    let o = cmd.output().map_err(|e| format!("cannot run gh: {e}"))?;
+    let o = cmd.output()?;
     let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
     if o.status.success() && looks_like_token(&t) {
         Ok(t)

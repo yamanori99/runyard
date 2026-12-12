@@ -191,19 +191,16 @@ fn runner_notice(dir: &Path, st: Style) {
         st.warn("could not read RUNNER_VERSION from host/runner.lock");
         return;
     };
-    let latest = Command::new("gh")
-        .args([
-            "api",
-            "repos/actions/runner/releases/latest",
-            "--jq",
-            ".tag_name",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let latest = crate::run::Captured::gh(&[
+        "api",
+        "repos/actions/runner/releases/latest",
+        "--jq",
+        ".tag_name",
+    ])
+    .output()
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let Some(latest) = latest else {
         st.warn(&format!(
             "could not ask GitHub for the latest actions/runner (gh api failed); runner.lock pins {pinned}"
