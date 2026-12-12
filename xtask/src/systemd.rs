@@ -1,0 +1,720 @@
+//! `cargo xtask systemd-test`: runyard against the real systemd of the runner hosts (Ubuntu
+//! 26.04, systemd 259) in a Docker container with systemd as PID 1. Stand-in runner units
+//! (`sleep infinity` as their own users) take the place of GitHub's runner, and a stand-in GitHub
+//! API served from here answers the balancer. What this covers and what it does not is listed in
+//! docs/testing.md.
+//!
+//! Needs Docker with privileged containers. The image is built from tests/systemd/Dockerfile.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const IMAGE: &str = "runyard-systemd-test";
+const NAME: &str = "runyard-systemd-test";
+
+type R<T> = Result<T, String>;
+
+/// The stand-in GitHub: queued jobs per owner/repo, and an answer to force (401, 403, ...).
+#[derive(Default)]
+struct Mock {
+    queued: BTreeMap<String, u32>,
+    force_status: Option<u16>,
+    /// runyard's runner group of the organization lets every repository use the runners
+    group_open: bool,
+    requests: u32,
+    with_token: u32,
+}
+
+fn answer(m: &mut Mock, path: &str, auth: bool) -> (u16, String) {
+    m.requests += 1;
+    if auth {
+        m.with_token += 1;
+    }
+    if let Some(s) = m.force_status {
+        return (s, r#"{"message":"Bad credentials"}"#.into());
+    }
+    if !auth {
+        return (401, r#"{"message":"Requires authentication"}"#.into());
+    }
+    let parts: Vec<&str> = path.split('?').collect();
+    let route = parts.first().copied().unwrap_or("");
+    let query = parts.get(1).copied().unwrap_or("");
+    let seg: Vec<&str> = route.trim_start_matches('/').split('/').collect();
+    match seg.as_slice() {
+        ["user", "repos"] => {
+            let names: Vec<&str> = GROUPS
+                .iter()
+                .map(|(_, r, _)| *r)
+                .chain([UNSERVED, "acme/archived"])
+                .collect();
+            let list: Vec<String> = if query.contains("page=1") {
+                names
+                    .iter()
+                    .map(|full| {
+                        let (o, n) = full.split_once('/').unwrap_or(("", full));
+                        format!(
+                            r#"{{"name": "{n}", "full_name": "{full}", "owner": {{"login": "{o}"}}, "private": true, "archived": {}}}"#,
+                            n == "archived"
+                        )
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            (200, format!("[{}]", list.join(",")))
+        }
+        ["orgs", o, "actions", "runner-groups"] if *o == ORG => (
+            200,
+            format!(
+                r#"{{"runner_groups": [{{"id": 1, "name": "Default", "visibility": "all"}}, {{"id": 7, "name": "runyard", "visibility": "{}", "allows_public_repositories": {}}}]}}"#,
+                if m.group_open { "all" } else { "selected" },
+                m.group_open
+            ),
+        ),
+        ["orgs", o, "actions", "runner-groups", "7", "repositories"] if *o == ORG => (
+            200,
+            format!(r#"{{"repositories": [{{"name": "{ORG_REPO}", "private": true}}]}}"#),
+        ),
+        ["repos", o, r, "actions", "runs"] => {
+            let repo = format!("{o}/{r}");
+            let n = m.queued.get(&repo).copied().unwrap_or(0);
+            let runs = if query.contains("status=queued") && n > 0 {
+                r#"[{"id": 1}]"#
+            } else {
+                "[]"
+            };
+            (
+                200,
+                format!(r#"{{"total_count": 0, "workflow_runs": {runs}}}"#),
+            )
+        }
+        ["repos", o, r, "actions", "runs", _, "jobs"] => {
+            let repo = format!("{o}/{r}");
+            let n = m.queued.get(&repo).copied().unwrap_or(0);
+            let jobs: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"id": {i}, "status": "queued", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-01-01T00:00:00Z"}}"#))
+                .collect();
+            (200, format!(r#"{{"jobs": [{}]}}"#, jobs.join(",")))
+        }
+        _ => (404, r#"{"message":"Not Found"}"#.into()),
+    }
+}
+
+fn serve(mock: Arc<Mutex<Mock>>) -> R<u16> {
+    let l = TcpListener::bind("0.0.0.0:0").map_err(|e| format!("mock: {e}"))?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(&s);
+            let mut first = String::new();
+            if r.read_line(&mut first).is_err() {
+                continue;
+            }
+            let mut auth = false;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if h.to_ascii_lowercase()
+                    .starts_with("authorization: bearer github_pat_")
+                {
+                    auth = true;
+                }
+            }
+            let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (code, body) = match mock.lock() {
+                Ok(mut m) => answer(&mut m, &path, auth),
+                Err(_) => (500, "{}".into()),
+            };
+            let mut w = &s;
+            let _ = write!(
+                w,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Ok(port)
+}
+
+fn docker(args: &[&str]) -> R<(bool, String)> {
+    let o = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run docker: {e}"))?;
+    let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok((o.status.success(), s))
+}
+
+/// Run a command in the container (as root).
+fn sh(cmd: &str) -> R<(bool, String)> {
+    docker(&["exec", NAME, "bash", "-c", cmd])
+}
+
+fn must(cmd: &str) -> R<String> {
+    let (ok, out) = sh(cmd)?;
+    if ok {
+        Ok(out)
+    } else {
+        Err(format!("in the container: {cmd}\n{out}"))
+    }
+}
+
+fn wait_for(what: &str, secs: u64, f: &mut dyn FnMut() -> R<bool>) -> R<()> {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if f()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(format!("timed out after {secs} s waiting until {what}"))
+}
+
+/// Units that hold a seat and run (`active`), by name.
+fn running() -> R<Vec<String>> {
+    let out = must(
+        "systemctl list-units 'actions.runner.*' 'runyard-runner@*' --plain --no-legend --all",
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.get(2) == Some(&"active") && w.get(3) == Some(&"running"))
+                .then(|| w.first().map(|s| s.to_string()))
+                .flatten()
+        })
+        .collect())
+}
+
+fn group_of(unit: &str) -> &str {
+    unit.trim_start_matches("actions.runner.lab-")
+        .split('-')
+        .next()
+        .unwrap_or("")
+}
+
+struct Check {
+    passed: Vec<String>,
+}
+
+impl Check {
+    fn ok(&mut self, what: &str) {
+        println!("  ok  {what}");
+        self.passed.push(what.to_string());
+    }
+}
+
+pub fn run(root: &Path, keep: bool) -> R<i32> {
+    let bin = build(root)?;
+    let mock = Arc::new(Mutex::new(Mock::default()));
+    let port = serve(mock.clone())?;
+    start_container(root)?;
+    let r = scenario(&bin, port, &mock);
+    if keep {
+        println!("xtask: container {NAME} kept (docker rm -f {NAME})");
+    } else {
+        let _ = docker(&["rm", "-f", NAME]);
+    }
+    let c = r?;
+    println!("systemd-test: {} checks passed", c.passed.len());
+    Ok(0)
+}
+
+fn build(root: &Path) -> R<PathBuf> {
+    let st = Command::new("cargo")
+        .args(["build", "--quiet", "--bin", "runyard"])
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("cargo: {e}"))?;
+    if !st.success() {
+        return Err("cargo build failed".into());
+    }
+    Ok(root.join("target/debug/runyard"))
+}
+
+fn start_container(root: &Path) -> R<()> {
+    let (ok, out) = docker(&[
+        "build",
+        "-q",
+        "-t",
+        IMAGE,
+        &root.join("tests/systemd").to_string_lossy(),
+    ])?;
+    if !ok {
+        return Err(format!("docker build: {out}"));
+    }
+    let _ = docker(&["rm", "-f", NAME]);
+    // systemd needs a cgroup2 tree of its own. On a host with the hybrid (v1) layout, give it a
+    // directory of the unified hierarchy; on a cgroup2 host a private namespace does.
+    let unified = Path::new("/sys/fs/cgroup/unified");
+    let mut args: Vec<String> = ["run", "-d", "--name", NAME, "--privileged"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if unified.is_dir() {
+        let d = unified.join(NAME);
+        std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        args.extend([
+            "--cgroupns=host".into(),
+            "-v".into(),
+            format!("{}:/sys/fs/cgroup:rw", d.display()),
+        ]);
+    } else {
+        args.push("--cgroupns=private".into());
+    }
+    args.extend(
+        ["--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (ok, out) = docker(&a)?;
+    if !ok {
+        return Err(format!("docker run: {out}"));
+    }
+    wait_for("systemd is up", 60, &mut || {
+        let (_, out) = sh("systemctl is-system-running")?;
+        Ok(["running", "degraded"].contains(&out.trim()))
+    })?;
+    // A network that inspects TLS (a company proxy) signs with its own authority; the container
+    // trusts the same certificates as this machine (SSL_CERT_FILE), so that runyard's check of
+    // the clock against GitHub works in it as on a host.
+    if let Some(ca) = std::env::var_os("SSL_CERT_FILE").filter(|f| Path::new(f).is_file()) {
+        let (ok, out) = docker(&[
+            "cp",
+            &ca.to_string_lossy(),
+            &format!("{NAME}:/usr/local/share/ca-certificates/runyard-test.crt"),
+        ])?;
+        if !ok {
+            return Err(format!("docker cp of SSL_CERT_FILE: {out}"));
+        }
+        must("update-ca-certificates >/dev/null 2>&1")?;
+    }
+    Ok(())
+}
+
+fn gateway() -> R<String> {
+    let (ok, out) = docker(&[
+        "inspect",
+        "-f",
+        "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}",
+        NAME,
+    ])?;
+    let g = out.trim().to_string();
+    if ok && !g.is_empty() {
+        Ok(g)
+    } else {
+        Err(format!("no gateway for the container: {out}"))
+    }
+}
+
+/// An organization served as a whole, and the repository its runner group selects.
+const ORG: &str = "lab-org";
+const ORG_REPO: &str = "model";
+
+/// A private repository of the token's owner with no runner on the host.
+const UNSERVED: &str = "acme/delta";
+
+const GROUPS: &[(&str, &str, u32)] = &[
+    ("alpha", "acme/alpha", 2),
+    ("beta", "acme/beta", 2),
+    ("gamma", "acme/gamma", 1),
+];
+
+fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
+    let mut c = Check { passed: vec![] };
+    let (ok, out) = docker(&[
+        "cp",
+        &bin.to_string_lossy(),
+        &format!("{NAME}:/root/runyard"),
+    ])?;
+    if !ok {
+        return Err(format!("docker cp: {out}"));
+    }
+    let gw = gateway()?;
+    // a release, as the update installs it
+    let id = must("cd /root && ./runyard host release stage 0000000 | tail -1")?;
+    let id = id.trim().rsplit(' ').next().unwrap_or("").to_string();
+    must(
+        "mkdir -p /etc/lab-runner/instances && printf 'LAB_RUNNER_MAX_CONCURRENT_JOBS=2\\nLAB_RUNNER_ROOT=/srv/lab-runner\\nLAB_RUNNER_MIN_FREE_GIB=1\\n' > /etc/lab-runner/lab-runner.conf",
+    )?;
+    let mut units = vec![];
+    for (g, repo, n) in GROUPS {
+        for i in 1..=*n {
+            let inst = format!("{g}-{i}");
+            let unit = format!("actions.runner.lab-{inst}.service");
+            must(&format!(
+                "useradd -M -s /usr/sbin/nologin gha-{inst} && mkdir -p /etc/systemd/system/{unit}.d && printf '[Unit]\\nDescription=stand-in runner {inst}\\n[Service]\\nUser=gha-{inst}\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/{unit} && echo {unit} > /etc/lab-runner/instances/{inst}.unit && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/lab-runner/instances/{inst}.json"
+            ))?;
+            units.push(unit);
+        }
+    }
+    must(&format!("/root/runyard host release switch {id}"))?;
+    let dropin =
+        must("cat /etc/systemd/system/actions.runner.lab-alpha-1.service.d/lab-runner.conf")?;
+    if !dropin.contains("host seat-wait") {
+        return Err(format!(
+            "the release did not install the seat drop-in: {dropin}"
+        ));
+    }
+    c.ok("the release installs the seat drop-in on every runner unit");
+    // the balancer, from the test build so that it may talk to the stand-in GitHub
+    must(&format!(
+        "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=LAB_RUNNER_TESTING=1 LAB_RUNNER_GITHUB_API=http://{gw}:{port} LAB_RUNNER_DEMAND_POLL=3 LAB_RUNNER_SEAT_DWELL=5 LAB_RUNNER_UNSERVED_POLL=5 LAB_RUNNER_GROUP_POLL=3\\n' > /etc/systemd/system/lab-runner-balance.service && mkdir -p /etc/lab-runner/tokens && chmod 700 /etc/lab-runner/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/lab-runner/tokens/acme) && systemctl daemon-reload && systemctl start lab-runner-balance.service"
+    ))?;
+    must(&format!("systemctl --no-block start {}", units.join(" ")))?;
+    wait_for(
+        "2 runners hold seats",
+        30,
+        &mut || Ok(running()?.len() == 2),
+    )?;
+    c.ok("2 of 5 runners online with a limit of 2; the others wait in start-pre");
+    for u in running()? {
+        let cg = must(&format!("systemctl show -p ControlGroup --value {u}"))?;
+        let want = format!("/runyard.slice/runyard-{}.slice/{u}", group_of(&u));
+        if !cg.trim().ends_with(&want) {
+            return Err(format!("{u} runs in {} instead of {want}", cg.trim()));
+        }
+    }
+    c.ok("each runner runs in its repository's slice under runyard.slice");
+    wait_for("the balancer asked the stand-in GitHub", 20, &mut || {
+        Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
+    })?;
+    c.ok("the balancer asks GitHub with the owner's read token from /etc/lab-runner/tokens");
+    wait_for("status shows seats by demand", 30, &mut || {
+        Ok(must("runyard status")?.contains("seats: to the repositories whose jobs are queued"))
+    })?;
+    c.ok("status: seats go to the repositories whose jobs are queued");
+    // nothing queued: seats stay (by turns they would move after 5 s)
+    let before = running()?;
+    std::thread::sleep(Duration::from_secs(15));
+    let after = running()?;
+    if before != after {
+        return Err(format!(
+            "seats moved with nothing queued: {before:?} -> {after:?}"
+        ));
+    }
+    c.ok("with nothing queued, seats stay where they are (15 s; turns would move them after 5 s)");
+    // a job queued for a repository without a runner online: a seat moves to it
+    let missing = GROUPS
+        .iter()
+        .find(|(g, _, _)| !after.iter().any(|u| group_of(u) == *g))
+        .ok_or("every repository has a runner online")?;
+    if let Ok(mut m) = mock.lock() {
+        m.queued.insert(missing.1.to_string(), 1);
+    }
+    wait_for(
+        &format!("a runner of {} is online", missing.1),
+        40,
+        &mut || {
+            let r = running()?;
+            Ok(r.iter().any(|u| group_of(u) == missing.0) && r.len() == 2)
+        },
+    )?;
+    c.ok("a job queued for a repository with no runner online gets it a seat (still 2 online)");
+    let log = must("journalctl -u lab-runner-balance.service -o cat --no-pager")?;
+    if !log.contains("job(s) queued for that repository") {
+        return Err(format!(
+            "the balancer did not say why the seat moved:\n{log}"
+        ));
+    }
+    c.ok("the balancer's journal says which runner gave its seat, to whom and why");
+    // the job is taken: nothing moves any more
+    if let Ok(mut m) = mock.lock() {
+        m.queued.clear();
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    let settled = running()?;
+    std::thread::sleep(Duration::from_secs(12));
+    if running()? != settled {
+        return Err("seats kept moving after the queue emptied".into());
+    }
+    c.ok("once the queue is empty, seats stay again");
+    // a private repository of the owner with no runner here: the host tells, and moves nothing
+    let held = running()?;
+    if let Ok(mut m) = mock.lock() {
+        m.queued.insert(UNSERVED.to_string(), 2);
+    }
+    wait_for(
+        "status names the repository with no runner",
+        40,
+        &mut || {
+            Ok(must("runyard status")?.lines().any(|l| {
+                l.starts_with("repositories without runners:")
+                    && l.contains(&format!("{UNSERVED} 2 queued"))
+            }))
+        },
+    )?;
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    if !doctor.lines().any(|l| {
+        l.starts_with("[WARN   ] seats") && l.contains(UNSERVED) && l.contains("runyard sync")
+    }) {
+        return Err(format!("doctor does not warn about {UNSERVED}:\n{doctor}"));
+    }
+    if running()? != held {
+        return Err("seats moved for a repository with no runner here".into());
+    }
+    let log = must("journalctl -u lab-runner-balance.service -o cat --no-pager")?;
+    if !log.contains(&format!("jobs of {UNSERVED} wait for runners like these")) {
+        return Err(format!("the balancer did not log {UNSERVED}:\n{log}"));
+    }
+    if must("runyard status")?.contains("acme/archived") {
+        return Err("an archived repository was looked at".into());
+    }
+    c.ok("queued jobs of a private repository with no runner here: status and doctor say to run sync; seats do not move");
+    if let Ok(mut m) = mock.lock() {
+        m.queued.remove(UNSERVED);
+    }
+    wait_for("the note goes away once nothing waits", 40, &mut || {
+        Ok(!must("runyard status")?.contains("repositories without runners:"))
+    })?;
+    c.ok("the note goes away once its jobs no longer wait");
+    // a runner with a job keeps its seat; the idle one gives its seat to the queued job
+    let online = running()?;
+    let busy = online.first().ok_or("no runner online")?.clone();
+    let inst = busy
+        .trim_start_matches("actions.runner.lab-")
+        .trim_end_matches(".service")
+        .to_string();
+    must(&format!(
+        "systemd-run --unit=fake-job --uid=gha-{inst} bash -c 'exec -a Runner.Worker sleep 300'"
+    ))?;
+    let other = GROUPS
+        .iter()
+        .find(|(g, _, _)| !online.iter().any(|u| group_of(u) == *g))
+        .ok_or("every repository has a runner online")?;
+    if let Ok(mut m) = mock.lock() {
+        m.queued.insert(other.1.to_string(), 1);
+    }
+    wait_for(
+        &format!("a runner of {} is online", other.1),
+        40,
+        &mut || {
+            let r = running()?;
+            Ok(r.iter().any(|u| group_of(u) == other.0) && r.len() == 2)
+        },
+    )?;
+    if !running()?.contains(&busy) {
+        return Err(format!("{busy} lost its seat while it had a job"));
+    }
+    c.ok("a runner with a job keeps its seat; the idle runner gives its seat to the queued job");
+    must("systemctl stop fake-job")?;
+    if let Ok(mut m) = mock.lock() {
+        m.queued.clear();
+    }
+    // GitHub refuses the token: back to turns, and doctor warns
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = Some(401);
+    }
+    wait_for("status shows the fallback", 90, &mut || {
+        Ok(must("runyard status")?.contains("GitHub rejected the read token for acme"))
+    })?;
+    c.ok("a token GitHub rejects: status says so and seats go by turns");
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    if !doctor
+        .lines()
+        .any(|l| l.starts_with("[WARN   ] seats") && l.contains("rejected the read token"))
+    {
+        return Err(format!(
+            "doctor does not warn about the rejected token:\n{doctor}"
+        ));
+    }
+    c.ok("doctor warns about the rejected token");
+    let t0 = running()?;
+    wait_for("seats move by turns", 40, &mut || Ok(running()? != t0))?;
+    c.ok("by turns, an idle runner gives its seat up after the dwell");
+    // no token at all: turns, and doctor does not count it as a problem
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = None;
+    }
+    must("rm -f /etc/lab-runner/tokens/acme")?;
+    wait_for("status shows no token", 90, &mut || {
+        Ok(must("runyard status")?.contains("no read token for acme"))
+    })?;
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    if !doctor.lines().any(|l| l.starts_with("[OK     ] seats")) {
+        return Err(format!(
+            "doctor counts a missing token as a problem:\n{doctor}"
+        ));
+    }
+    c.ok("without a token: turns, and doctor reports it as OK (the token is optional)");
+    // nothing left frozen, every runner either running or waiting
+    let frozen = must("systemctl show -p FreezerState 'actions.runner.*' | sort | uniq -c")?;
+    if frozen.contains("frozen") {
+        return Err(format!("a runner was left frozen: {frozen}"));
+    }
+    c.ok("no runner left frozen");
+    names(&mut c)?;
+    organization(&mut c, mock)?;
+    Ok(c)
+}
+
+/// A runner named the way of 0.10: user, unit of the template, slice and status from
+/// `owner/repo` and its number. The registration is a stand-in (no GitHub); `start` installs the
+/// service of a registered runner that has none.
+fn names(c: &mut Check) -> R<()> {
+    let out = must("runyard host names acme/Delta.jl 1")?;
+    let get = |k: &str| -> R<String> {
+        out.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k} ")))
+            .map(str::to_string)
+            .ok_or(format!("runyard host names gave no {k}: {out}"))
+    };
+    let (key, unit, slice, user) = (get("key")?, get("unit")?, get("slice")?, get("user")?);
+    let home = format!("/srv/lab-runner/{key}");
+    must(&format!(
+        "mkdir -p /srv/lab-runner && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/lab-runner/instances/{key}.json"
+    ))?;
+    // the stand-ins of the scenarios before step aside, so that the seat stays with this runner
+    must("systemctl stop 'actions.runner.lab-*'")?;
+    let (ok, started) = sh("runyard start 'acme/Delta.jl#1'")?;
+    if !ok {
+        return Err(format!("runyard start acme/Delta.jl#1 failed:\n{started}"));
+    }
+    let rec = must(&format!("cat /etc/lab-runner/instances/{key}.unit"))?;
+    if rec.trim() != unit {
+        return Err(format!("the record names {} instead of {unit}", rec.trim()));
+    }
+    let u = must(&format!("systemctl show -p User --value {unit}"))?;
+    if u.trim() != user {
+        return Err(format!("{unit} runs as {} instead of {user}", u.trim()));
+    }
+    c.ok("start installs a registered runner's unit from the template: runyard-runner@owner.repo.n, user ry-...");
+    wait_for(&format!("{unit} is running"), 60, &mut || {
+        Ok(running()?.contains(&unit))
+    })?;
+    let cg = must(&format!("systemctl show -p ControlGroup --value {unit}"))?;
+    if !cg
+        .trim()
+        .ends_with(&format!("/runyard.slice/{slice}/{unit}"))
+    {
+        return Err(format!("{unit} runs in {} instead of {slice}", cg.trim()));
+    }
+    let pid = must(&format!("systemctl show -p MainPID --value {unit}"))?;
+    let owner = must(&format!("ps -o user= -p {}", pid.trim()))?;
+    if owner.trim() != user {
+        return Err(format!(
+            "the runner process runs as {} instead of {user}",
+            owner.trim()
+        ));
+    }
+    c.ok("the template runner takes a seat, runs as its own user in its repository's slice");
+    let st = must("runyard status --verbose")?;
+    if !st.contains("acme/Delta.jl #1") {
+        return Err(format!(
+            "status --verbose does not show acme/Delta.jl #1:\n{st}"
+        ));
+    }
+    c.ok("status shows the runner as owner/repo #n");
+    let hook = |what: &str| {
+        sh(&format!(
+            "cd {home} && runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1"
+        ))
+    };
+    let (ok, out) = hook("job-started")?;
+    if !ok || !out.contains(&format!("instance={key}")) {
+        return Err(format!(
+            "the job-started hook does not know the ry- user:\n{out}"
+        ));
+    }
+    let (ok, out) = hook("job-completed")?;
+    if !ok {
+        return Err(format!("the job-completed hook failed:\n{out}"));
+    }
+    c.ok("the job hooks find the runner of an ry- user (its home names the runner)");
+    let (ok, out) = sh("runyard remove 'acme/Delta.jl#1' --purge --yes --unregister-later")?;
+    if !ok {
+        return Err(format!("remove failed:\n{out}"));
+    }
+    let (_, left) = sh(&format!(
+        "systemctl is-active {unit}; getent passwd {user}; ls -d {home} /etc/systemd/system/{unit}.d /etc/systemd/system/{slice} 2>&1; ls /etc/systemd/system/runyard-runner@.service"
+    ))?;
+    if left.contains(&format!("{user}:"))
+        || !left.contains("No such file")
+        || left.contains("\nactive")
+    {
+        return Err(format!("remove left something behind:\n{left}"));
+    }
+    if !left.contains("/etc/systemd/system/runyard-runner@.service") {
+        return Err(format!("remove deleted the template:\n{left}"));
+    }
+    c.ok("remove --purge stops the runner and deletes its user, files, drop-ins and slice; the template stays");
+    Ok(())
+}
+
+/// A runner of an organization: its seat follows the queued jobs of the repositories its runner
+/// group selects; a group open to other repositories is a fault; the hook refuses a job of a
+/// public repository.
+fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
+    let out = must(&format!("runyard host names {ORG} 1 --org"))?;
+    let get = |k: &str| -> R<String> {
+        out.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k} ")))
+            .map(str::to_string)
+            .ok_or(format!("runyard host names gave no {k}: {out}"))
+    };
+    let (key, unit, user) = (get("key")?, get("unit")?, get("user")?);
+    let home = format!("/srv/lab-runner/{key}");
+    must(&format!(
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/lab-runner/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/lab-runner/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/lab-runner/tokens/acme)"
+    ))?;
+    let (ok, started) = sh(&format!("runyard start '{ORG}#1'"))?;
+    if !ok {
+        return Err(format!("runyard start {ORG}#1 failed:\n{started}"));
+    }
+    wait_for(&format!("{unit} is running"), 60, &mut || {
+        Ok(running()?.contains(&unit))
+    })?;
+    if let Ok(mut m) = mock.lock() {
+        m.queued.insert(format!("{ORG}/{ORG_REPO}"), 1);
+    }
+    wait_for(
+        "status counts the organization's queued job",
+        // after the missing token, the balancer asks again after 60 s
+        90,
+        &mut || Ok(must("runyard status")?.contains(&format!("{ORG} (organization) 1 queued"))),
+    )
+    .map_err(|e| {
+        let seen =
+            must("runyard status; cat /run/lab-runner-seats/demand.json").unwrap_or_default();
+        format!("{e}\n{seen}")
+    })?;
+    c.ok("an organization runner: the jobs queued in the repositories of its runner group count for its seat");
+    if let Ok(mut m) = mock.lock() {
+        m.queued.clear();
+        m.group_open = true;
+    }
+    wait_for("status names the open runner group", 40, &mut || {
+        Ok(must("runyard status")?.lines().any(|l| {
+            l.starts_with("organization runners:") && l.contains("open to all repositories")
+        }))
+    })?;
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    if !doctor
+        .lines()
+        .any(|l| l.starts_with("[FAIL   ] seats") && l.contains("allows public repositories"))
+    {
+        return Err(format!("doctor does not fail on the open group:\n{doctor}"));
+    }
+    c.ok("a runner group open to other or public repositories: status and doctor report it as a fault");
+    if let Ok(mut m) = mock.lock() {
+        m.group_open = false;
+    }
+    let (ok, out) = sh(&format!(
+        "cd {home} && printf '{{\"repository\": {{\"full_name\": \"{ORG}/open\", \"private\": false}}}}' > /tmp/public.json && chmod 644 /tmp/public.json && runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY={ORG}/open GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH=/tmp/public.json GITHUB_JOB=t GITHUB_RUN_ID=2 /usr/local/bin/runyard hook job-started 2>&1"
+    ))?;
+    if ok || !out.contains("the repository is public") {
+        return Err(format!("the hook ran a job of a public repository:\n{out}"));
+    }
+    c.ok("the job-started hook refuses a job of a public repository, with the reason");
+    Ok(())
+}

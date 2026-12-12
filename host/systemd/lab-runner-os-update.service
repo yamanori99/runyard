@@ -1,0 +1,14 @@
+[Unit]
+Description=Lab runner OS maintenance (apt full-upgrade in the quiet window, drained reboot if required)
+After=network-online.target lab-runner-clock.service
+Wants=network-online.target
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+ExecStart=/opt/lab-runner/maintenance/lab-runner-os-update.sh
+# The drain may wait for a running job until the end of the window (lab-runner config).
+TimeoutStartSec=8h
+# systemctl stop signals only the program, which then stops its step and starts the runners again.
+KillMode=mixed
+TimeoutStopSec=10min

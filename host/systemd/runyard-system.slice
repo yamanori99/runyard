@@ -1,0 +1,4 @@
+# runyard's own services: the balancer and the services of its timers (src/host/slices.rs).
+[Unit]
+Description=runyard maintenance (balancer, timers)
+Before=slices.target

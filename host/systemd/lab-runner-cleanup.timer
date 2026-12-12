@@ -1,0 +1,11 @@
+[Unit]
+Description=Run lab runner cleanup daily
+
+[Timer]
+# 18:30 UTC = 03:30 JST
+OnCalendar=*-*-* 18:30:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

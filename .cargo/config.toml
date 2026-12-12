@@ -1,0 +1,3 @@
+[alias]
+# Development tasks (xtask/): cargo xtask export DIR, cargo xtask check-public [--worktree | DIR]
+xtask = "run --quiet --package xtask --"

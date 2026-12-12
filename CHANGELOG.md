@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/) (in 0.x, an incompatible change of the commands, settings or host layout raises the minor version).
+
+## [Unreleased]
+
+## [0.14.0] - 2026-12-12
+
+First version in this repository. Earlier versions were developed privately; this repository starts without their history.
+
+### Added
+
+- `runyard update --host` moves a host's checkout of another origin aside (`/opt/lab-runner/src.before-<time>`) and clones the new one, so a host can follow runyard to a new repository.
+- `cargo xtask check-public` also reads the denylist from `~/.config/runyard/denylist.txt`.
+
+### Removed
+
+- The compatibility package `cli/` (`lab-runner`, for `lab-runner update` from 0.7). The `lab-runner` command itself is still built and installed with `runyard`.
+
+### State at this version
+
+- Runners declared in one file (`runyard sync`), named after their repository (`runyard-runner@owner.repo.n`), each in its repository's slice under `runyard.slice`.
+- Seats: at most `max-concurrent-jobs` runners online per host; with a read token, seats go to repositories with queued jobs.
+- Discovery of the repositories of an owner that want these runners (`serve`), organization runners in a selected-only runner group, refusal of public repositories and fork pull requests.
+- Updates, OS maintenance and removals that never cut a running job, and leave every enabled runner running however they end.
+- Tests against stand-ins of the system programs (`cargo test`) and against the real systemd 259 in a container (`cargo xtask systemd-test`).
+
+[Unreleased]: https://github.com/yamanori99/runyard/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/yamanori99/runyard/releases/tag/v0.14.0

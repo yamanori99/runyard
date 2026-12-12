@@ -1,0 +1,673 @@
+//! Drain runners before changing the host, and bring them back afterwards, so that CI is not
+//! disturbed by an update: a running job is never interrupted (unless forced), and jobs that
+//! arrive meanwhile wait on GitHub until the runners are back.
+//!
+//! Guarantee: every runner service that is enabled is running again when the update ends,
+//! however it ends: normally or on a failed step (the last step, or `finish`); on SIGINT, SIGHUP,
+//! SIGTERM or SIGPIPE (the program stops its step and then restores); on SIGKILL, power loss or a
+//! crash the state below stays on disk, and lab-runner-recover.timer (at boot and every 2 minutes)
+//! and the next update bring the runners back.
+//!
+//! State in /var/lib/lab-runner/maintenance/: `state` says what is happening and which process
+//! does it (read by status and doctor), `drained` lists the units stopped, `frozen` the units
+//! frozen for a moment while they are checked, `cancelled` jobs that a stop cut off.
+//!
+//! No job is cut off by a stop: a runner is stopped only after it was frozen (systemctl freeze:
+//! the cgroup freezer, so its listener can take no new job) and then found idle twice, by its
+//! Runner.Worker process and by its journal of this run (a "Running job" line without its
+//! "completed" line). Before 0.7.0 the check and the stop were seconds apart, and a job that
+//! arrived in between was lost (host-a, 2026-12-11 11:49Z).
+
+use super::{Out, Paths, nap, secs_or, uptime};
+use crate::sys;
+use std::fs;
+use std::path::Path;
+
+fn lines(p: &Path) -> Vec<String> {
+    fs::read_to_string(p)
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn add_line(p: &Path, s: &str) {
+    if !lines(p).iter().any(|l| l == s) {
+        super::steps::append(p, s);
+    }
+}
+
+fn remove_line(p: &Path, s: &str) {
+    let rest: Vec<String> = lines(p).into_iter().filter(|l| l != s).collect();
+    if rest.is_empty() {
+        let _ = fs::remove_file(p);
+    } else {
+        let _ = fs::write(p, rest.join("\n") + "\n");
+    }
+}
+
+fn first_words(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(String::from)
+        .collect()
+}
+
+/// `systemctl list-units` of every runner unit (both naming schemes) with extra options.
+pub fn list_runner_units(opts: &[&str]) -> String {
+    let mut args = vec!["list-units"];
+    args.extend(crate::instance::UNIT_PATTERNS);
+    args.extend(opts);
+    args.extend(["--plain", "--no-legend"]);
+    sys::capture("systemctl", &args).stdout
+}
+
+pub fn units_active() -> Vec<String> {
+    first_words(&list_runner_units(&["--state=active"]))
+}
+
+/// Enabled runner units. systemctl list-unit-files shows a template, not its instances, so those
+/// come from the root-owned records and `is-enabled`.
+pub fn units_enabled() -> Vec<String> {
+    let o = sys::capture(
+        "systemctl",
+        &[
+            "list-unit-files",
+            "actions.runner.*",
+            "--state=enabled",
+            "--plain",
+            "--no-legend",
+        ],
+    );
+    let mut v: Vec<String> = first_words(&o.stdout);
+    let p = Paths::get();
+    let mut tmpl: Vec<String> = fs::read_dir(&p.records)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".unit"))
+                .filter_map(|e| {
+                    crate::instance::read_untrusted(&e.path(), 512)
+                        .ok()
+                        .and_then(|t| t.lines().next().map(|l| l.trim().to_string()))
+                })
+                .filter(|u| crate::instance::is_template_unit(u))
+                .collect()
+        })
+        .unwrap_or_default();
+    tmpl.sort();
+    tmpl.dedup();
+    for u in tmpl {
+        if sys::capture("systemctl", &["is-enabled", "-q", &u]).ok {
+            v.push(u);
+        }
+    }
+    v
+}
+
+fn show(unit: &str, prop: &str) -> String {
+    sys::capture("systemctl", &["show", "-p", prop, "--value", unit])
+        .stdout
+        .trim()
+        .to_string()
+}
+
+/// The unit's cgroup freezer state as systemd reports it ("running", "frozen", "freezing", ...).
+pub fn freezer_state(unit: &str) -> String {
+    show(unit, "FreezerState")
+}
+
+/// Runner units that are loaded and not "running" in the freezer sense: frozen, or on the way.
+/// A frozen runner holds its GitHub session but cannot take or run a job.
+pub fn frozen_runners() -> Vec<String> {
+    first_words(&list_runner_units(&["--all"]))
+        .into_iter()
+        .filter(|u| u.starts_with("actions.runner.") || crate::instance::is_template_unit(u))
+        .filter(|u| {
+            let f = freezer_state(u);
+            !f.is_empty() && f != "running"
+        })
+        .collect()
+}
+
+/// Thaw every frozen runner unit, whatever froze it. Only for callers that know no safe stop is
+/// between its freeze and its stop: they hold the balance lock and no drain is under way.
+pub fn thaw_stray(out: &mut dyn Out) {
+    for u in frozen_runners() {
+        let o = sys::capture("systemctl", &["thaw", &u]);
+        if o.ok {
+            out.line(&format!(
+                "thawed {u}: it was left frozen and could take no job"
+            ));
+        } else {
+            out.line(&format!(
+                "could not thaw {u}: {} (it can take no job; see journalctl -u {u} -n 50)",
+                o.stderr.trim()
+            ));
+        }
+    }
+}
+
+/// Drop systemd's record of runner units whose unit file is gone (a removed runner whose service
+/// failed before it was removed): they are listed as "not-found failed" until then, and stand for
+/// nothing that runs.
+pub fn forget_gone_units(out: &mut dyn Out) {
+    for l in list_runner_units(&["--all"]).lines() {
+        if let [u, "not-found", "failed" | "inactive", ..] =
+            l.split_whitespace().collect::<Vec<_>>().as_slice()
+            && (u.starts_with("actions.runner.") || crate::instance::is_template_unit(u))
+            && sys::capture("systemctl", &["reset-failed", u]).ok
+        {
+            out.line(&format!("forgot {u}: its unit file is gone"));
+        }
+    }
+}
+
+/// The runner of this unit has a Runner.Worker process: it runs a job.
+pub fn worker_busy(unit: &str) -> bool {
+    let user = show(unit, "User");
+    !user.is_empty() && sys::capture("pgrep", &["-u", &user, "-f", "Runner.Worker"]).ok
+}
+
+/// The journal of the unit's current run (its invocation), or of the unit if that is unknown.
+fn journal(unit: &str, invocation: &str) -> String {
+    let mut args = vec!["-u", unit, "-n", "300", "--no-pager", "-o", "cat"];
+    let filter = format!("_SYSTEMD_INVOCATION_ID={invocation}");
+    if !invocation.is_empty() {
+        args.push(&filter);
+    }
+    sys::capture("journalctl", &args).stdout
+}
+
+/// A job the runner announced in this run ("Running job: X") and has not reported as completed.
+pub fn open_job(unit: &str, invocation: &str) -> Option<String> {
+    let jobs = crate::instance::parse_jobs(&journal(unit, invocation));
+    jobs.last()
+        .filter(|j| j.result.is_none())
+        .map(|j| j.name.clone())
+}
+
+/// The job a runner unit is running, from its journal (empty if unknown).
+pub fn job_of(unit: &str) -> String {
+    journal(unit, "")
+        .lines()
+        .filter_map(|l| l.split_once("Running job: ").map(|(_, j)| j.to_string()))
+        .next_back()
+        .unwrap_or_default()
+}
+
+fn busy(unit: &str, invocation: &str) -> bool {
+    worker_busy(unit) || open_job(unit, invocation).is_some()
+}
+
+/// Is the runner of this unit running a job now?
+pub fn busy_now(unit: &str) -> bool {
+    busy(unit, &show(unit, "InvocationID"))
+}
+
+pub fn set_state(p: &Paths, text: &str) {
+    let _ = super::mkdir_mode(&p.drain_dir, 0o755);
+    let me = std::process::id();
+    let body = format!(
+        "{text} since {}\npid {me} {}\n",
+        super::now_utc("%Y-%m-%d %H:%M:%SZ"),
+        super::proc_start(me).unwrap_or_default()
+    );
+    let _ = super::write_atomic(&p.drain_dir.join("state"), body.as_bytes(), 0o644);
+}
+
+/// A recorded owner process (update or OS maintenance) is still running.
+pub fn owner_alive(p: &Paths) -> bool {
+    let state = lines(&p.drain_dir.join("state"));
+    let Some(rest) = state.iter().find_map(|l| l.strip_prefix("pid ")) else {
+        return false;
+    };
+    let mut w = rest.split_whitespace();
+    let pid = w.next().unwrap_or("");
+    super::owner_alive(pid, w.next())
+}
+
+pub fn state_present(p: &Paths) -> bool {
+    ["drained", "state", "frozen"]
+        .iter()
+        .any(|f| p.drain_dir.join(f).exists())
+        || p.legacy_dir.join("drained").exists()
+        || p.legacy_dir.join("maintenance").exists()
+}
+
+pub fn leftover(p: &Paths) -> bool {
+    state_present(p) && !owner_alive(p)
+}
+
+fn thaw_all(p: &Paths, out: &mut dyn Out) {
+    for u in lines(&p.drain_dir.join("frozen")) {
+        let _ = sys::capture("systemctl", &["thaw", &u]);
+        out.line(&format!("thawed {u}"));
+    }
+    let _ = fs::remove_file(p.drain_dir.join("frozen"));
+}
+
+/// At the start of an update: take over runners left stopped by an interrupted one (they are
+/// started again at the end of this update, with the new files) and stop processes it left.
+pub fn adopt_leftover(p: &Paths, out: &mut dyn Out) {
+    if !leftover(p) {
+        return;
+    }
+    // Claim the state first, so that lab-runner-recover.timer leaves it to this update.
+    set_state(p, "updating (taking over from an interrupted update)");
+    thaw_all(p, out);
+    let drained = p.drain_dir.join("drained");
+    let mut n = 0;
+    let mut all = lines(&drained);
+    for u in lines(&p.legacy_dir.join("drained")) {
+        if !all.contains(&u) {
+            all.push(u);
+        }
+    }
+    for u in &all {
+        n += 1;
+        add_line(&drained, u);
+    }
+    let _ = fs::File::options().create(true).append(true).open(&drained);
+    let _ = fs::remove_file(p.legacy_dir.join("drained"));
+    let _ = fs::remove_file(p.legacy_dir.join("maintenance"));
+    // An interrupted version before 0.5 could leave its drain loop (bash) running without its parent.
+    let me = std::process::id();
+    for pid in sys::capture("pgrep", &["-f", "bootstrap.sh"])
+        .stdout
+        .split_whitespace()
+        .filter_map(|s| s.parse::<u32>().ok())
+    {
+        let ppid = fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("PPid:").map(|v| v.trim().to_string()))
+            });
+        if pid != me && ppid.as_deref() == Some("1") {
+            // SAFETY: plain kill of a process id.
+            if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
+                out.line(&format!(
+                    "stopped process {pid} left behind by an interrupted update"
+                ));
+            }
+        }
+    }
+    out.line(&format!(
+        "found {n} runner(s) left stopped by an interrupted update; they are started again at the end of this one"
+    ));
+}
+
+/// Stop UNIT: recorded first, so that an interruption at any point still brings it back.
+/// False if it could not be stopped (it is then running, thawed, and not recorded as stopped).
+fn stop(p: &Paths, unit: &str, why: &str, out: &mut dyn Out) -> bool {
+    stop_as(p, unit, why, Some(&p.drain_dir.join("frozen")), out)
+}
+
+/// `frozen` is the drain's list (the unit is recorded in `drained` too), or None for a single stop
+/// outside a drain (its list is single_frozen).
+///
+/// The unit is thawed right before the stop: a frozen unit is not reliably stopped (on the first
+/// host, systemd 259, every frozen runner stayed active and frozen through `systemctl stop`, and
+/// the start that followed did nothing because the unit was still active). The stop is then
+/// checked: the unit must be inactive or failed afterwards.
+fn stop_as(p: &Paths, unit: &str, why: &str, frozen: Option<&Path>, out: &mut dyn Out) -> bool {
+    let list = frozen
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| single_frozen(p));
+    if frozen.is_some() {
+        add_line(&p.drain_dir.join("drained"), unit);
+    }
+    let thaw = sys::capture("systemctl", &["thaw", unit]);
+    let o = sys::capture("systemctl", &["stop", unit]);
+    let after = sys::capture("systemctl", &["is-active", unit]).stdout;
+    let after = after.trim();
+    remove_line(&list, unit);
+    if !o.ok
+        || matches!(
+            after,
+            "active" | "activating" | "deactivating" | "reloading"
+        )
+    {
+        if frozen.is_some() {
+            remove_line(&p.drain_dir.join("drained"), unit);
+        }
+        // whatever happened, a unit that is still up must not stay frozen
+        let _ = sys::capture("systemctl", &["thaw", unit]);
+        let mut why_not = o.stderr.trim().to_string();
+        if why_not.is_empty() && !thaw.ok {
+            why_not = format!("thaw before the stop failed: {}", thaw.stderr.trim());
+        }
+        if why_not.is_empty() {
+            why_not = "no error from systemctl".into();
+        }
+        out.line(&format!(
+            "could not stop {unit}: it is still {after} ({why_not}); it keeps running and taking jobs"
+        ));
+        return false;
+    }
+    if why.is_empty() {
+        out.line(&format!("stopped {unit}"));
+    } else {
+        out.line(&format!("stopped {unit} ({why})"));
+    }
+    true
+}
+
+/// Freeze the units, check them again, and stop them all if none is busy; otherwise thaw them
+/// all. Returns true if they were stopped. A job that still slipped in (announced in the moment
+/// before the freeze, seen only after the stop) is reported and recorded in `cancelled`.
+/// Err if a runner could not be stopped (each one is reported; it keeps running).
+fn stop_if_idle(p: &Paths, units: &[String], why: &str, out: &mut dyn Out) -> Result<bool, String> {
+    stop_if_idle_as(p, units, why, true, out)
+}
+
+/// The units frozen by a single stop (pausing a runner, removing one): kept apart from a drain's
+/// state, which would make the host look like it is being updated.
+pub fn single_frozen(p: &Paths) -> std::path::PathBuf {
+    p.var_lib.join("frozen-single")
+}
+
+/// Thaw units left frozen by a single stop that was killed between its freeze and its stop.
+/// The caller holds the balance lock.
+pub fn thaw_single(p: &Paths, out: &mut dyn Out) {
+    let f = single_frozen(p);
+    for u in lines(&f) {
+        let _ = sys::capture("systemctl", &["thaw", &u]);
+        out.line(&format!("thawed {u} (left frozen by an interrupted stop)"));
+    }
+    let _ = fs::remove_file(f);
+}
+
+/// For removing a runner for good: stop it the same safe way, if it is idle, without recording it
+/// for a restore. False if it is busy (nothing is changed then).
+/// Takes the balance lock, so that the balancer does not pause or resume the unit meanwhile.
+pub fn stop_for_removal(p: &Paths, unit: &str, out: &mut dyn Out) -> bool {
+    let _l = super::balance::lock(p, true);
+    let stopped = stop_idle_single(p, unit, out);
+    if stopped {
+        super::balance::forget(p, unit);
+    }
+    stopped
+}
+
+/// Stop one unit the safe way if it is idle, not recorded for a restore. The caller holds the
+/// balance lock.
+pub fn stop_idle_single(p: &Paths, unit: &str, out: &mut dyn Out) -> bool {
+    if !sys::capture("systemctl", &["is-active", "-q", unit]).ok {
+        return true;
+    }
+    stop_if_idle_as(p, &[unit.to_string()], "", false, out).unwrap_or(false)
+}
+
+fn stop_if_idle_as(
+    p: &Paths,
+    units: &[String],
+    why: &str,
+    record: bool,
+    out: &mut dyn Out,
+) -> Result<bool, String> {
+    let inv: Vec<String> = units.iter().map(|u| show(u, "InvocationID")).collect();
+    if units.iter().zip(&inv).any(|(u, i)| busy(u, i)) {
+        return Ok(false);
+    }
+    let frozen = if record {
+        p.drain_dir.join("frozen")
+    } else {
+        single_frozen(p)
+    };
+    let _ = super::mkdir_mode(frozen.parent().unwrap_or(Path::new("/")), 0o755);
+    // Only a running unit is frozen: systemd refuses to freeze one that is starting, failed or
+    // gone, and there is no listener in it to hold back anyway.
+    let mut not_frozen: Vec<String> = vec![];
+    for u in units {
+        let state = sys::capture("systemctl", &["is-active", u]).stdout;
+        if state.trim() != "active" {
+            continue;
+        }
+        add_line(&frozen, u);
+        let o = sys::capture("systemctl", &["freeze", u]);
+        if !o.ok {
+            not_frozen.push(format!("{u} ({})", o.stderr.trim()));
+        }
+    }
+    if units.iter().zip(&inv).any(|(u, i)| busy(u, i)) {
+        for u in units {
+            let _ = sys::capture("systemctl", &["thaw", u]);
+            remove_line(&frozen, u);
+        }
+        out.line("a job arrived just now; waiting for it");
+        return Ok(false);
+    }
+    if !not_frozen.is_empty() {
+        out.line(&format!(
+            "could not freeze {}; they are stopped after a second check instead",
+            not_frozen.join(", ")
+        ));
+    }
+    let mut failed = vec![];
+    for u in units {
+        if !stop_as(p, u, why, record.then_some(frozen.as_path()), out) {
+            failed.push(u.clone());
+        }
+    }
+    for (u, i) in units.iter().zip(&inv) {
+        if let Some(job) = open_job(u, i) {
+            let line = format!("{} {u}: {job}", super::now_utc("%Y-%m-%d %H:%M:%SZ"));
+            super::steps::append(&p.drain_dir.join("cancelled"), &line);
+            out.line(&format!(
+                "WARNING: {u} took the job \"{job}\" in the moment it was stopped; that job was cancelled (re-run it on GitHub)"
+            ));
+        }
+    }
+    if failed.is_empty() {
+        Ok(true)
+    } else {
+        Err(format!("could not stop {}", failed.join(" ")))
+    }
+}
+
+/// Stop every active runner unit without cutting a job off: idle runners at once, busy ones as
+/// soon as their job ends. No runner takes a new job once the drain has begun, so the drain lasts
+/// as long as the longest job that was already running, however busy CI is (0.8.1 let idle
+/// runners keep taking jobs until all were idle at the same moment, which a busy CI postponed
+/// again and again; seen on the first host, 2026-12-11). Jobs that arrive meanwhile wait on GitHub.
+/// Err on timeout (nothing is forced) or on a signal.
+pub fn drain_all(p: &Paths, timeout: u64, force: bool, out: &mut dyn Out) -> Result<(), String> {
+    set_state(p, "draining");
+    // A pause or resume by the balancer that is under way ends first; after it, the balancer sees
+    // the state above and leaves the runners alone until the restore.
+    drop(super::balance::lock(p, true));
+    let _ = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(p.drain_dir.join("drained"));
+    let units = units_active();
+    if units.is_empty() {
+        out.line("no runner services active");
+        set_state(p, "updating");
+        return Ok(());
+    }
+    if force {
+        let mut failed = vec![];
+        for u in &units {
+            let ok = if worker_busy(u) {
+                stop(p, u, "forced: its running job was cancelled", out)
+            } else {
+                stop(p, u, "", out)
+            };
+            if !ok {
+                failed.push(u.clone());
+            }
+        }
+        if !failed.is_empty() {
+            return Err(format!("could not stop {}", failed.join(" ")));
+        }
+        set_state(p, "updating");
+        out.note(&format!(
+            "stopped {} runner service(s) (forced); new jobs wait on GitHub",
+            units.len()
+        ));
+        return Ok(());
+    }
+    let poll = secs_or("LAB_RUNNER_DRAIN_POLL", 15.0);
+    let start = uptime();
+    let deadline = start + timeout as f64;
+    let mut last_said = start;
+    let mut said = String::new();
+    loop {
+        let now = uptime();
+        let drained = lines(&p.drain_dir.join("drained"));
+        let left: Vec<String> = units
+            .iter()
+            .filter(|u| !drained.contains(u))
+            .cloned()
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        let (busy_l, idle_l): (Vec<String>, Vec<String>) = left
+            .iter()
+            .cloned()
+            .partition(|u| busy(u, &show(u, "InvocationID")));
+        if !idle_l.is_empty() {
+            let why = if busy_l.is_empty() {
+                ""
+            } else {
+                "idle; it takes no new job during the update"
+            };
+            if stop_if_idle(p, &idle_l, why, out)? && busy_l.is_empty() {
+                continue;
+            }
+        }
+        if now >= deadline {
+            out.line(&format!(
+                "timeout: still running a job after {timeout} s: {}",
+                busy_l.join(" ")
+            ));
+            out.line(
+                "nothing was forced; re-run when the job has finished, or with --force to cancel it",
+            );
+            return Err(format!("drain timed out after {timeout} s"));
+        }
+        // One line when the set of busy runners changes, then one every 5 minutes.
+        let key = busy_l.join(" ");
+        if !busy_l.is_empty() && key != said {
+            said = key;
+            last_said = now;
+            for u in &busy_l {
+                let job = job_of(u);
+                if job.is_empty() {
+                    out.line(&format!("waiting for the running job of {u}"));
+                } else {
+                    out.line(&format!("waiting for the running job of {u}: {job}"));
+                }
+            }
+        } else if now - last_said >= 300.0 {
+            last_said = now;
+            out.line(&format!(
+                "still waiting after {} min for: {}",
+                ((now - start) / 60.0) as u64,
+                busy_l.join(" ")
+            ));
+        }
+        if !nap(poll) {
+            return Err("interrupted".into());
+        }
+    }
+    set_state(p, "updating");
+    out.note(&format!(
+        "stopped {} runner service(s) after {} s of waiting; new jobs wait on GitHub",
+        lines(&p.drain_dir.join("drained")).len(),
+        (uptime() - start) as u64
+    ));
+    Ok(())
+}
+
+/// Start every unit stopped by a drain and every other enabled runner unit, check that each
+/// stays up, and clear the state. Safe to call more than once. Err lists the units not running,
+/// one "NOT running: <unit> ..." line each (also printed).
+pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
+    thaw_all(p, out);
+    // No stop is under way now (the drain is over), so a frozen runner is left over.
+    thaw_stray(out);
+    forget_gone_units(out);
+    let mut units: Vec<String> = vec![];
+    for u in lines(&p.drain_dir.join("drained"))
+        .into_iter()
+        .chain(lines(&p.legacy_dir.join("drained")))
+        .chain(units_enabled())
+    {
+        if !units.contains(&u) {
+            units.push(u);
+        }
+    }
+    let clear = || {
+        for f in ["drained", "state", "frozen"] {
+            let _ = fs::remove_file(p.drain_dir.join(f));
+        }
+        let _ = fs::remove_file(p.legacy_dir.join("drained"));
+        let _ = fs::remove_file(p.legacy_dir.join("maintenance"));
+        // Paused runners are enabled, so they were started above; the balancer pauses them again
+        // if the host is still full.
+        let _ = fs::remove_file(super::balance::paused_file(p));
+    };
+    if units.is_empty() {
+        clear();
+        out.line("no runner services to start");
+        return Ok(());
+    }
+    for u in &units {
+        // --no-block: a runner waits for a seat before it starts (seats.rs)
+        let _ = sys::capture("systemctl", &["--no-block", "start", u]);
+    }
+    std::thread::sleep(std::time::Duration::from_secs_f64(secs_or(
+        "LAB_RUNNER_RESTORE_WAIT",
+        5.0,
+    )));
+    let mut bad = vec![];
+    for u in &units {
+        let st = sys::capture("systemctl", &["is-active", u]).stdout;
+        let fz = freezer_state(u);
+        if !fz.is_empty() && fz != "running" {
+            out.line(&format!(
+                "NOT running: {u} is {fz} and can take no job (systemctl thaw {u}; see journalctl -u {u} -n 50)"
+            ));
+            bad.push(u.clone());
+        } else if st.trim() == "active" {
+            out.line(&format!("started {u}"));
+        } else if st.trim() == "activating" {
+            out.line(&format!(
+                "started {u}; it waits offline for a free job slot"
+            ));
+        } else {
+            out.line(&format!("NOT running: {u} (see journalctl -u {u} -n 50)"));
+            bad.push(u.clone());
+        }
+    }
+    clear();
+    if bad.is_empty() { Ok(()) } else { Err(bad) }
+}
+
+/// For lab-runner-recover.timer: bring back runners left stopped by an update that died.
+pub fn recover(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
+    if !leftover(p) {
+        return Ok(());
+    }
+    let what = lines(&p.drain_dir.join("state"))
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "state unknown".into());
+    out.line(&format!(
+        "runners were left stopped by an interrupted update ({what}); starting them"
+    ));
+    restore(p, out)
+}
+
+/// Jobs a stop cut off (recorded by stop_if_idle), newest last.
+pub fn cancelled(p: &Paths) -> Vec<String> {
+    lines(&p.drain_dir.join("cancelled"))
+}

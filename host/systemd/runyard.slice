@@ -1,0 +1,5 @@
+# Everything runyard runs on this host: its maintenance services (runyard-system.slice) and one
+# slice per repository's runners (runyard-<base>.slice). See src/host/slices.rs.
+[Unit]
+Description=runyard: runners and maintenance
+Before=slices.target

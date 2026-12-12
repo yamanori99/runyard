@@ -1,0 +1,9 @@
+[Unit]
+Description=Start runners left stopped by an interrupted lab-runner update
+After=lab-runner-clock.service
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+ExecStart=/opt/lab-runner/maintenance/lab-runner-recover.sh
+TimeoutStartSec=5min

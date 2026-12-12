@@ -1,0 +1,14 @@
+[package]
+name = "testkit"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Test support of runyard: stand-ins for systemctl, curl and the like, and helpers for the integration tests"
+
+[[bin]]
+name = "runyard-fake"
+path = "src/bin/runyard-fake.rs"
+
+[dependencies]
+libc = "0.2"

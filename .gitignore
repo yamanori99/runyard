@@ -1,0 +1,7 @@
+# Never commit registration tokens or keys
+*.token
+*.pem
+.env
+result
+cli/target/
+/target/

@@ -1,0 +1,265 @@
+//! `runyard host os-update` with stand-in apt-get, dpkg, systemctl, journalctl and pgrep
+//! (testkit) and a fixed clock: it runs only in this host's part of the quiet window and once per
+//! window, upgrades with the runners drained, reboots only when a package asks for it (the runners
+//! stay stopped until the recover check after the boot has seen them come back), and skips the
+//! cycle instead of cutting a job off.
+
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+use testkit::{Run, Sandbox};
+
+const BIN: &str = env!("CARGO_BIN_EXE_runyard");
+/// 2026-12-11 18:30 UTC, inside the default window 18:00-21:00 UTC (03:00-06:00 JST).
+const T0: i64 = 1797013800;
+const LIBFOO: &str = "Inst libfoo [1] (2 Ubuntu:26.04/noble-updates [amd64])\n";
+const KERNEL: &str = "Inst linux-image [1] (2 Ubuntu:26.04/noble-updates [amd64])\n";
+
+fn host(name: &str) -> Sandbox {
+    let mut s = Sandbox::new(
+        &format!("os-{name}"),
+        &["systemctl", "journalctl", "pgrep", "apt-get", "dpkg"],
+    );
+    for (k, v) in [
+        ("LAB_RUNNER_CONF", "conf"),
+        ("LAB_RUNNER_VAR", "var"),
+        ("LAB_RUNNER_DRAIN_DIR", "var/maintenance"),
+        ("LAB_RUNNER_DRAIN_LEGACY_DIR", "legacy"),
+        ("LAB_RUNNER_LOCK", "bootstrap.pid"),
+        ("LAB_RUNNER_BALANCE_LOCK", "balance.lock"),
+        ("LAB_RUNNER_OS_DIR", "var/os-update"),
+        ("LAB_RUNNER_LOG_DIR", "logs"),
+        ("LAB_RUNNER_REBOOT_REQUIRED", "reboot-required"),
+    ] {
+        let p = s.s(v);
+        s.setenv(k, &p);
+    }
+    for (k, v) in [
+        ("LAB_RUNNER_TEST_HOSTNAME", "node-alpha"),
+        ("LAB_RUNNER_TEST_BOOT_ID", "boot-1"),
+        ("LAB_RUNNER_DRAIN_POLL", "0.2"),
+        ("LAB_RUNNER_RESTORE_WAIT", "0"),
+        ("LAB_RUNNER_RETRY_DELAY", "0"),
+    ] {
+        s.setenv(k, v);
+    }
+    s.set("conf", "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n");
+    s.set("active", "actions.runner.a\nactions.runner.b\n");
+    s.set("enabled", "actions.runner.a\nactions.runner.b\n");
+    for f in ["busy", "log", "apt", "frozen-units"] {
+        s.set(f, "");
+    }
+    s
+}
+
+fn os(s: &Sandbox, now: i64, args: &[&str], extra: &[(&str, &str)]) -> Run {
+    let n = now.to_string();
+    let mut a = vec!["host", "os-update"];
+    a.extend_from_slice(args);
+    let mut e = vec![("LAB_RUNNER_TEST_NOW", n.as_str())];
+    e.extend_from_slice(extra);
+    s.run(BIN, &a, &e)
+}
+
+fn recover(s: &Sandbox, now: i64, extra: &[(&str, &str)]) -> Run {
+    let n = now.to_string();
+    let mut e = vec![("LAB_RUNNER_TEST_NOW", n.as_str())];
+    e.extend_from_slice(extra);
+    s.run(BIN, &["host", "recover"], &e)
+}
+
+fn all_running(s: &Sandbox) -> bool {
+    let mut v: Vec<String> = s.get("active").lines().map(String::from).collect();
+    v.sort();
+    v == ["actions.runner.a", "actions.runner.b"]
+}
+
+fn last(s: &Sandbox) -> String {
+    s.get("var/os-update/last")
+}
+
+fn stops(s: &Sandbox) -> usize {
+    s.get("log")
+        .lines()
+        .filter(|l| l.starts_with("stop"))
+        .count()
+}
+
+#[test]
+fn it_runs_only_in_its_part_of_the_window() {
+    let s = host("window");
+    s.set("upgradable", LIBFOO);
+    let r = os(&s, T0 - 7200, &["--scheduled"], &[]);
+    assert!(
+        r.ok() && s.get("apt").is_empty() && last(&s).is_empty(),
+        "outside the window: {}",
+        r.out
+    );
+    os(
+        &s,
+        T0 - 1500,
+        &["--scheduled"],
+        &[("LAB_RUNNER_TEST_HOSTNAME", "node-beta")],
+    );
+    assert!(
+        s.get("apt").is_empty(),
+        "node-beta starts 20 minutes into the window"
+    );
+    s.set(
+        "conf",
+        "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\nLAB_RUNNER_OS_UPDATE=off\n",
+    );
+    os(&s, T0, &["--scheduled"], &[]);
+    assert!(s.get("apt").is_empty(), "os-update off");
+}
+
+#[test]
+fn nothing_to_upgrade_stops_nothing() {
+    let s = host("uptodate");
+    let r = os(&s, T0, &["--scheduled"], &[]);
+    assert!(r.ok() && last(&s).contains(" ok up to date"), "{}", r.out);
+    assert!(all_running(&s) && stops(&s) == 0);
+}
+
+#[test]
+fn upgrades_with_the_runners_drained_and_once_per_window() {
+    let s = host("upgrade");
+    s.set("upgradable", LIBFOO);
+    s.set("busy", "gha-a\n");
+    let busy = s.p("busy");
+    let t = std::thread::spawn(move || {
+        sleep(Duration::from_secs(1));
+        let _ = std::fs::write(busy, "");
+    });
+    let r = os(&s, T0, &["--scheduled"], &[]);
+    let _ = t.join();
+    assert!(
+        r.ok()
+            && r.out
+                .contains("waiting for the running job of actions.runner.a"),
+        "{}",
+        r.out
+    );
+    assert!(
+        s.get("apt").contains("--force-confold full-upgrade"),
+        "non-interactive, keeping changed config files"
+    );
+    assert_eq!(
+        stops(&s),
+        2,
+        "upgraded only after both runners were stopped"
+    );
+    assert!(all_running(&s) && !s.get("log").contains("reboot"));
+    assert!(
+        last(&s).contains(" ok 1 package(s) upgraded; no reboot needed"),
+        "{}",
+        last(&s)
+    );
+    s.set("apt", "");
+    os(&s, T0 + 900, &["--scheduled"], &[]);
+    assert!(
+        s.get("apt").is_empty(),
+        "the next check in the same window does nothing"
+    );
+}
+
+#[test]
+fn a_reboot_keeps_the_runners_stopped_until_they_come_back() {
+    let s = host("reboot");
+    s.set("upgradable", KERNEL);
+    let r = os(&s, T0, &["--scheduled"], &[("FAKE_NEEDS_REBOOT", "1")]);
+    assert!(
+        r.ok()
+            && s.get("log").lines().any(|l| l == "reboot")
+            && s.get("active").trim().is_empty()
+            && last(&s).contains(" rebooting ")
+            && last(&s).contains("linux-image"),
+        "{}\n{}",
+        r.out,
+        last(&s)
+    );
+    recover(&s, T0 + 60, &[]);
+    assert!(
+        s.get("active").trim().is_empty(),
+        "before the reboot the recover check starts nothing"
+    );
+    // the boot starts the enabled runners
+    s.set("active", "actions.runner.a\nactions.runner.b\n");
+    let _ = std::fs::remove_file(s.p("reboot-required"));
+    recover(&s, T0 + 300, &[("LAB_RUNNER_TEST_BOOT_ID", "boot-2")]);
+    assert!(
+        all_running(&s) && last(&s).contains(" ok rebooted for updates; all 2 runner(s) came back"),
+        "{}",
+        last(&s)
+    );
+    assert!(!s.exists("var/maintenance/state") && !s.exists("var/os-update/pending-reboot"));
+}
+
+#[test]
+fn a_reboot_that_does_not_happen_is_recorded_and_the_runners_restarted() {
+    let s = host("noreboot");
+    s.set("upgradable", KERNEL);
+    os(&s, T0, &["--scheduled"], &[("FAKE_NEEDS_REBOOT", "1")]);
+    recover(&s, T0 + 700, &[]);
+    assert!(
+        all_running(&s) && last(&s).contains(" failed the reboot asked for did not happen"),
+        "{}",
+        last(&s)
+    );
+}
+
+#[test]
+fn a_job_past_the_window_skips_the_cycle() {
+    let s = host("late");
+    s.set("upgradable", LIBFOO);
+    os(&s, T0 + 9000 - 60, &["--scheduled"], &[]);
+    assert!(
+        last(&s).contains(" skipped too little of the window left") && stops(&s) == 0,
+        "{}",
+        last(&s)
+    );
+    let s = host("busy");
+    s.set("upgradable", LIBFOO);
+    s.set("busy", "gha-a\n");
+    // the old name of --job-wait still works
+    os(&s, T0, &["--drain-timeout", "1"], &[]);
+    assert!(!s.get("apt").contains("--force-confold") && all_running(&s));
+    assert!(
+        last(&s).contains(" skipped a job did not finish within --job-wait"),
+        "{}",
+        last(&s)
+    );
+    assert!(!s.exists("var/maintenance/state"));
+    let s = host("busy-new");
+    s.set("upgradable", LIBFOO);
+    s.set("busy", "gha-a\n");
+    os(&s, T0, &["--job-wait", "1s"], &[]);
+    assert!(
+        last(&s).contains(" skipped a job did not finish within --job-wait") && all_running(&s)
+    );
+}
+
+#[test]
+fn sigterm_while_draining_upgrades_nothing() {
+    let s = host("term");
+    s.set("upgradable", LIBFOO);
+    s.set("busy", "gha-a\n");
+    let mut c = Command::new(BIN);
+    c.args(["host", "os-update", "--scheduled"])
+        .env("FAKE", s.t.path())
+        .env("PATH", &s.path)
+        .env("LAB_RUNNER_TEST_NOW", T0.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &s.env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().unwrap_or_else(|e| panic!("{e}"));
+    sleep(Duration::from_millis(1500));
+    // SAFETY: a signal to our own child.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let st = child.wait().unwrap_or_else(|e| panic!("{e}"));
+    assert!(!st.success(), "exits non-zero");
+    assert!(!s.get("apt").contains("--force-confold") && all_running(&s));
+    assert!(!s.exists("var/maintenance/state"));
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the lab runner clock at boot and every hour
+
+[Timer]
+OnBootSec=0
+OnUnitActiveSec=1h
+Persistent=false
+
+[Install]
+WantedBy=timers.target

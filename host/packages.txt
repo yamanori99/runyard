@@ -1,0 +1,30 @@
+# apt packages installed on every runner (one per line; text after # is a comment).
+# Policy: only the basic tools that the main actions on ubuntu-latest (checkout, setup-*, cache,
+# upload-artifact, ...) rely on. No language toolchains: each repository installs them with setup-* actions.
+ca-certificates
+curl
+wget
+gnupg
+git
+git-lfs
+jq
+zip
+unzip
+xz-utils
+zstd
+tar
+rsync
+file
+build-essential
+pkg-config
+python3
+python3-venv
+locales
+tzdata
+unattended-upgrades
+# Needed by Node.js 25+ that setup-node etc. put in the tool cache (per a note in actions/runner's installdependencies.sh)
+libatomic1
+# Admin only (not used by jobs): mDNS so the Mac can reach <hostname>.local
+avahi-daemon
+# Admin only (not used by jobs): resource monitor
+btop

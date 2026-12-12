@@ -1,0 +1,305 @@
+//! `host sync-start` / `sync-run` / `sync-follow` / `sync-cancel` (the host side of
+//! `sync --apply`) with stand-ins for systemd-run, systemctl and the steps' commands (testkit):
+//! the job runs detached, a busy runner is removed once its job has ended, an expired token leads
+//! to a removal here only, tokens never reach a command line, and a bad job changes nothing.
+//! Token files live where the host accepts them: /dev/shm/lab-runner-token.*.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::thread::sleep;
+use std::time::Duration;
+use testkit::{Run, Sandbox, fake_bin};
+
+const BIN: &str = env!("CARGO_BIN_EXE_runyard");
+
+struct H {
+    s: Sandbox,
+    tokens: Vec<String>,
+}
+
+impl H {
+    fn new(name: &str) -> H {
+        let mut s = Sandbox::new(&format!("sync-host-{name}"), &["systemd-run", "systemctl"]);
+        let tools = fake_bin(s.t.path(), &["sync-step", "bootstrap"]);
+        for d in ["records", "var", "log", "run"] {
+            s.mkdir(d);
+        }
+        s.set("unit-mode", "");
+        for (k, v) in [
+            ("LAB_RUNNER_RECORDS", "records"),
+            ("LAB_RUNNER_VAR", "var"),
+            ("LAB_RUNNER_LOG_DIR", "log"),
+            ("LAB_RUNNER_SYNC_RUN", "run/sync"),
+        ] {
+            let p = s.s(v);
+            s.setenv(k, &p);
+        }
+        s.setenv("LAB_RUNNER_SYNC_POLL", "0.2");
+        s.setenv(
+            "LAB_RUNNER_SYNC_PROGRAM",
+            &tools.join("sync-step").to_string_lossy(),
+        );
+        s.setenv(
+            "LAB_RUNNER_UPDATE_BOOTSTRAP",
+            &tools.join("bootstrap").to_string_lossy(),
+        );
+        H { s, tokens: vec![] }
+    }
+    /// A private token file with `content`; its path.
+    fn tok(&mut self, name: &str, content: &str) -> String {
+        let f = format!(
+            "/dev/shm/lab-runner-token.synctest{}{name}",
+            std::process::id()
+        );
+        let _ = fs::write(&f, format!("{content}\n"));
+        let _ = fs::set_permissions(&f, fs::Permissions::from_mode(0o600));
+        self.tokens.push(f.clone());
+        f
+    }
+    fn host(&self, args: &[&str], extra: &[(&str, &str)]) -> Run {
+        self.s.run(BIN, args, extra)
+    }
+    fn wait_unit(&self) {
+        for _ in 0..200 {
+            let alive = fs::read_to_string(self.s.p("unitpid"))
+                .ok()
+                .and_then(|p| p.trim().parse::<i32>().ok())
+                // SAFETY: signal 0 only checks that the process exists.
+                .is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0);
+            if !alive {
+                return;
+            }
+            sleep(Duration::from_millis(100));
+        }
+    }
+    fn result_rc(&self) -> String {
+        self.s
+            .get("var/sync/result")
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    }
+    fn steps(&self) -> String {
+        self.s.get("steps.log")
+    }
+}
+
+impl Drop for H {
+    fn drop(&mut self) {
+        if let Some(pid) = fs::read_to_string(self.s.p("unitpid"))
+            .ok()
+            .and_then(|p| p.trim().parse::<i32>().ok())
+        {
+            // SAFETY: a signal to a process we started.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        for t in &self.tokens {
+            let _ = fs::remove_file(t);
+        }
+    }
+}
+
+#[test]
+fn a_full_job_runs_detached_and_in_order() {
+    let mut h = H::new("full");
+    h.s.set(
+        "records/old-1.json",
+        r#"{"url":"https://github.com/o/old"}"#,
+    );
+    h.s.set("records/r-9.json", r#"{"url":"https://github.com/o/r"}"#);
+    h.s.set("busy-old-1", "2");
+    h.s.set("var/deregister/gone-1.json", r#"{"instance":"gone-1"}"#);
+    let a = h.tok("a", "REGTOKENAAAAAAAAAAAAAAAA");
+    let b = h.tok("b", "RMTOKENBBBBBBBBBBBBBBBBBB");
+    let c = h.tok("c", "RMTOKENCCCCCCCCCCCCCCCCCC");
+    let job = h.tok(
+        "job",
+        &format!(
+            r#"{{"steps":[{{"do":"forget","instance":"gone-1"}},{{"do":"config","key":"max-concurrent-jobs","value":"3"}},{{"do":"add","repo":"o/r","instance":"r","count":3,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"old-1","token":"{c}"}},{{"do":"update"}}],"wait_timeout":60}}"#
+        ),
+    );
+    let r = h.host(&["host", "sync-start", &job], &[]);
+    assert!(r.ok(), "{}", r.out);
+    h.wait_unit();
+    for f in [&job, &a, &b, &c] {
+        assert!(!std::path::Path::new(f).exists(), "{f} was not taken");
+    }
+    assert!(
+        !h.s.get("unitargv").contains("TOKEN"),
+        "no token on the unit's command line"
+    );
+    let steps = h.steps();
+    let verbs: Vec<&str> = steps.lines().filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(
+        verbs,
+        ["config", "add", "remove", "remove", "remove", "bootstrap"],
+        "{steps}"
+    );
+    assert!(
+        steps.lines().any(|l| l.starts_with("add o/r --instance r --count 3 --token-file ")
+            && l.contains("[--token-file=REGTOKENAAAAAAAAAAAAAAAA] [--removal-token-file=RMTOKENBBBBBBBBBBBBBBBBBB]")),
+        "add got both tokens through files: {steps}"
+    );
+    assert_eq!(
+        steps
+            .lines()
+            .filter(|l| l.starts_with("remove old-1 --purge --yes --idle-only --token-file"))
+            .count(),
+        3,
+        "the busy runner was tried again until idle: {steps}"
+    );
+    assert!(!steps.contains("unregister-later"));
+    assert!(
+        h.s.get("log/sync.out")
+            .contains("old-1 is running a job; it is removed when the job has ended")
+    );
+    assert!(
+        !h.s.exists("var/deregister/gone-1.json"),
+        "the forgotten record is gone"
+    );
+    assert_eq!(h.result_rc(), "0");
+    assert!(!h.s.exists("run/sync"), "tokens not kept");
+    let r = h.host(&["host", "sync-follow"], &[]);
+    assert!(
+        r.out.contains("no sync is running; last sync: done at"),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn an_expired_removal_token_is_not_used() {
+    let mut h = H::new("expired");
+    h.s.set(
+        "records/old-2.json",
+        r#"{"url":"https://github.com/o/old"}"#,
+    );
+    let c = h.tok("c2", "RMTOKENCCCCCCCCCCCCCCCCCC");
+    let job = h.tok(
+        "job2",
+        &format!(
+            r#"{{"steps":[{{"do":"remove","instance":"old-2","token":"{c}"}}],"wait_timeout":60}}"#
+        ),
+    );
+    h.host(
+        &["host", "sync-start", &job, "--no-follow"],
+        &[("LAB_RUNNER_SYNC_TOKEN_FRESH", "0")],
+    );
+    h.wait_unit();
+    let steps = h.steps();
+    assert!(
+        steps
+            .lines()
+            .any(|l| l.starts_with("remove old-2 --purge --yes --idle-only --unregister-later"))
+            && !steps.contains("--token-file"),
+        "{steps}"
+    );
+}
+
+#[test]
+fn a_runner_busy_past_the_wait_is_kept_and_the_next_step_runs() {
+    let mut h = H::new("busy");
+    h.s.set(
+        "records/old-3.json",
+        r#"{"url":"https://github.com/o/old"}"#,
+    );
+    h.s.set("busy-old-3", "1000");
+    let job = h.tok(
+        "job3",
+        r#"{"steps":[{"do":"remove","instance":"old-3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":1}"#,
+    );
+    h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    h.wait_unit();
+    assert_eq!(h.result_rc(), "1");
+    assert!(h.s.exists("records/old-3.json"));
+    assert!(h.steps().lines().any(|l| l.starts_with("config set")));
+    assert!(
+        h.s.get("log/sync.out")
+            .contains("still running a job after")
+    );
+}
+
+#[test]
+fn cancel_while_waiting_and_one_sync_at_a_time() {
+    let mut h = H::new("cancel");
+    h.s.set(
+        "records/old-3.json",
+        r#"{"url":"https://github.com/o/old"}"#,
+    );
+    h.s.set("busy-old-3", "1000");
+    let job = h.tok(
+        "job4",
+        r#"{"steps":[{"do":"remove","instance":"old-3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":600}"#,
+    );
+    h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    sleep(Duration::from_secs(1));
+    let st = h.s.get("var/sync/state");
+    assert!(st.contains("waiting for old-3 to finish its job"), "{st}");
+    let job5 = h.tok("job5", r#"{"steps":[{"do":"update"}],"wait_timeout":1}"#);
+    let r = h.host(&["host", "sync-start", &job5, "--no-follow"], &[]);
+    assert!(
+        !r.ok() && !std::path::Path::new(&job5).exists() && r.out.contains("already running"),
+        "{}",
+        r.out
+    );
+    h.host(&["host", "sync-cancel"], &[]);
+    assert_eq!(h.result_rc(), "130");
+    assert!(!h.steps().lines().any(|l| l.starts_with("config")));
+}
+
+#[test]
+fn a_bad_job_changes_nothing() {
+    let mut h = H::new("bad");
+    let a = h.tok("a6", "REGTOKENAAAAAAAAAAAAAAAA");
+    let job = h.tok(
+        "job6",
+        &format!(r#"{{"steps":[{{"do":"remove","instance":"../../etc","token":"{a}"}}],"wait_timeout":1}}"#),
+    );
+    let r = h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    assert!(
+        !r.ok()
+            && !h.s.exists("unitargv")
+            && !std::path::Path::new(&a).exists()
+            && !h.s.exists("run/sync")
+            && r.out.contains("refused, nothing was changed"),
+        "an invalid instance name refuses the whole job: {}",
+        r.out
+    );
+    let a = h.tok("a7", "REGTOKENAAAAAAAAAAAAAAAA");
+    let _ = fs::set_permissions(&a, fs::Permissions::from_mode(0o644));
+    let job = h.tok(
+        "job7",
+        &format!(
+            r#"{{"steps":[{{"do":"remove","instance":"x-1","token":"{a}"}}],"wait_timeout":1}}"#
+        ),
+    );
+    let r = h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    assert!(
+        !r.ok() && !h.s.exists("unitargv") && r.out.contains("accessible to group or others"),
+        "{}",
+        r.out
+    );
+    let job = h.tok(
+        "job8",
+        r#"{"steps":[{"do":"remove","instance":"x-1","token":"/etc/passwd"}],"wait_timeout":1}"#,
+    );
+    let r = h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    assert!(
+        !r.ok()
+            && std::path::Path::new("/etc/passwd").exists()
+            && r.out.contains("unexpected token file"),
+        "{}",
+        r.out
+    );
+    let job = h.tok(
+        "job9",
+        r#"{"steps":[{"do":"shell","cmd":"id"}],"wait_timeout":1}"#,
+    );
+    let r = h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    assert!(
+        !r.ok() && !h.s.exists("unitargv"),
+        "an unknown step is refused: {}",
+        r.out
+    );
+}

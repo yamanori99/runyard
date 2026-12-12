@@ -1,0 +1,31 @@
+# The runners of runyard (0.10 on), one instance per runner: runyard-runner@<owner>.<repo>.<n>.
+# Part of a release (installed to /etc/systemd/system by its switch). What differs per runner (its
+# user, its directory, its slice) is in the instance's drop-ins, written by root from the root-owned
+# records: runyard-runner@<key>.service.d/instance.conf and runyard-slice.conf. The runner's own
+# directory is never read for them (any job can change it).
+#
+# Same service as actions/runner's bin/actions.runner.service.template (v2.339.0), with the
+# hardening that runyard before 0.10 put into a drop-in (runner-hardening.conf).
+[Unit]
+Description=GitHub Actions runner %i (runyard)
+Wants=lab-runner-clock-boot.service network-online.target
+After=lab-runner-clock-boot.service lab-runner-clock.service network-online.target
+
+[Service]
+# ExecStart, User and WorkingDirectory: instance.conf
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryMax=85%
+TasksMax=4096
+CPUWeight=100
+Restart=on-failure
+RestartSec=60s
+# Online only with a free job slot: wait offline for a seat first (src/host/seats.rs).
+ExecStartPre=+/opt/lab-runner/current/bin/lab-runner host seat-wait %n
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

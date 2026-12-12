@@ -1,0 +1,9 @@
+[Unit]
+Description=Lab runner periodic cleanup (disk, tool cache, Julia depots)
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+ExecStart=/opt/lab-runner/maintenance/lab-runner-cleanup.sh
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,1092 @@
+//! The command line: arguments and what each command runs.
+
+use crate::{
+    admin, config, doctor, host, names, readtoken, remote, scratch, status, sync, sys, ui, update,
+};
+use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "runyard",
+    version = env!("LAB_RUNNER_VERSION_LONG"),
+    about = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines",
+    after_help = "Run on the runner host with sudo, or from your own machine with --host <name>, in\n\
+                  any position (runyard status --host node-alpha). Tokens then come from gh on your\n\
+                  machine and nothing is left on the host."
+)]
+struct Cli {
+    /// Act on this runner host over SSH (as `ssh NAME` reaches it) instead of this machine.
+    #[arg(long, global = true, value_name = "NAME")]
+    host: Option<String>,
+    /// Treat this directory as / (for tests; status and doctor only).
+    #[arg(long, global = true, hide = true)]
+    root: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Make the hosts match your declaration file (~/.config/runyard/fleet.toml, kept in a private
+    /// repository of its own): shows the plan; --apply makes the changes, as a job on each host
+    /// that goes on to its end when you close the terminal. With --host: that host only.
+    Sync(SyncArgs),
+    /// Prepare a freshly installed Ubuntu host from your machine (--host): SSH key, runyard's
+    /// source, the host bootstrap, doctor.
+    Init(InitArgs),
+    /// Bring things up to date. Without --host: your runyard checkout and this command. With
+    /// --host: that host (its runners are drained first, so no job is cut). With --all: this
+    /// machine, then every host of your declaration file, then sync.
+    Update(UpdateArgs),
+    /// Register runners for a repository on the host and start them (run again to scale).
+    Add(AddArgs),
+    /// Unregister runners (a repository's, or one runner) and stop them; --purge also deletes
+    /// their users and files.
+    Remove(RemoveArgs),
+    /// Start runners (all if none are named) and check that they stay up.
+    Start(StartArgs),
+    /// Show the host's runners, what they do, and their recent jobs.
+    Status(StatusArgs),
+    /// Check the host: OS, hooks, disk, memory, temperature, network, time, updates, services.
+    Doctor(DoctorArgs),
+    /// Show or change the host's settings (/etc/lab-runner/lab-runner.conf); nothing is restarted.
+    Config(ConfigArgs),
+    /// Run OS maintenance now: apt full-upgrade with the runners drained, and a reboot if an update
+    /// requires one (lab-runner-os-update.timer does the same every night; see config).
+    OsUpdate(OsUpdateArgs),
+    /// Read tokens with which the host sees which jobs are queued, so that its seats go to the
+    /// repositories with work waiting (one per owner; read access to Actions only).
+    Token(TokenArgs),
+    /// Open a throwaway shell (or run a command) whose HOME, caches and temp files are deleted on exit.
+    Scratch(ScratchArgs),
+    /// Entry points of the job hooks (run by the runner as the instance user).
+    #[command(hide = true)]
+    Hook {
+        #[command(subcommand)]
+        what: HookCmd,
+    },
+    /// What runs on the host itself (bootstrap, update, drain, timers); used by the units and
+    /// host/run-update.sh.
+    #[command(hide = true)]
+    Host {
+        #[command(subcommand)]
+        what: HostCmd,
+    },
+}
+
+#[derive(Args)]
+struct SyncArgs {
+    /// The declaration (default: $RUNYARD_FLEET, else ~/.config/runyard/fleet.toml).
+    #[arg(long, value_name = "FILE")]
+    file: Option<PathBuf>,
+    /// Make the changes (after one confirmation). Without it, nothing is changed.
+    #[arg(long, conflicts_with_all = ["follow", "cancel"])]
+    apply: bool,
+    /// With --apply: do not ask for confirmation.
+    #[arg(long, short = 'y', requires = "apply")]
+    yes: bool,
+    /// Show the sync that is running on the hosts (or how the last one ended).
+    #[arg(long, conflicts_with = "cancel")]
+    follow: bool,
+    /// Stop the sync that is running on the hosts, after the step it is in.
+    #[arg(long)]
+    cancel: bool,
+    /// How long a host waits for a runner's job before it gives up its removal (until the next
+    /// sync): 90, 90s, 30m, 6h, 1h30m.
+    #[arg(long = "job-wait", alias = "wait-timeout", value_name = "DURATION", default_value = "6h", value_parser = duration)]
+    wait_timeout: u64,
+}
+
+/// A duration in seconds from 90, 90s, 30m, 6h or 1h30m (a bare number is seconds, as the
+/// --drain-timeout and --wait-timeout of before 0.13 took).
+fn duration(s: &str) -> Result<u64, String> {
+    let bad = || format!("'{s}' is not a duration (examples: 90, 90s, 30m, 6h, 1h30m)");
+    let t = s.trim();
+    if t.is_empty() {
+        return Err(bad());
+    }
+    if let Ok(n) = t.parse::<u64>() {
+        return Ok(n);
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    let mut last_unit = u64::MAX;
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return Err(bad()),
+        };
+        // units from large to small, each once, each after a number
+        if num.is_empty() || unit >= last_unit {
+            return Err(bad());
+        }
+        let n: u64 = num.parse().map_err(|_| bad())?;
+        total = n
+            .checked_mul(unit)
+            .and_then(|x| total.checked_add(x))
+            .ok_or_else(bad)?;
+        num.clear();
+        last_unit = unit;
+    }
+    if !num.is_empty() {
+        return Err(bad());
+    }
+    Ok(total)
+}
+
+#[derive(Args)]
+struct OsUpdateArgs {
+    /// How long to wait for running jobs before giving up (nothing is upgraded then): 90, 90s,
+    /// 30m, 1h.
+    #[arg(long = "job-wait", alias = "drain-timeout", value_name = "DURATION", default_value = "1h", value_parser = duration)]
+    drain_timeout: u64,
+}
+
+#[derive(Subcommand)]
+enum HookCmd {
+    JobStarted,
+    JobCompleted,
+    SlotHolder {
+        worker: u32,
+        comm: String,
+    },
+    /// Tests: take a job slot and release it again.
+    SlotTest,
+}
+
+#[derive(Subcommand)]
+enum HostCmd {
+    Bootstrap {
+        #[arg(long, short)]
+        verbose: bool,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value_t = 3600)]
+        drain_timeout: u64,
+    },
+    Update {
+        #[arg(long)]
+        follow: bool,
+        #[arg(long)]
+        cancel: bool,
+        #[arg(long)]
+        color: bool,
+        #[arg(long)]
+        utf8: bool,
+        /// Options for the bootstrap (--verbose, --force, --drain-timeout N).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    RunLogged {
+        out: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        cmd: Vec<String>,
+    },
+    Drain {
+        #[arg(long, default_value_t = 3600)]
+        timeout: u64,
+        #[arg(long)]
+        force: bool,
+    },
+    Restore,
+    Recover,
+    /// Back to the previous release with the runners drained.
+    Rollback {
+        #[arg(long = "job-wait", alias = "drain-timeout", default_value = "1h", value_parser = duration)]
+        drain_timeout: u64,
+    },
+    /// lab-runner-balance.service: pause idle runners while every job slot is in use.
+    Balance {
+        #[arg(long)]
+        once: bool,
+    },
+    Clock,
+    Cleanup,
+    OsUpdate {
+        #[arg(long)]
+        scheduled: bool,
+        #[arg(long = "job-wait", alias = "drain-timeout", value_parser = duration)]
+        drain_timeout: Option<u64>,
+    },
+    Release {
+        #[command(subcommand)]
+        what: ReleaseCmd,
+    },
+    Unit {
+        /// of, install or uninstall
+        action: String,
+        instance: String,
+    },
+    /// sync --apply: take the job file (and its token files) and run it as lab-runner-sync.service.
+    SyncStart {
+        file: PathBuf,
+        #[arg(long)]
+        no_follow: bool,
+    },
+    /// The names runyard derives for runner N of a repository (or organization): key, unit,
+    /// slice, user and the name on GitHub.
+    Names {
+        target: String,
+        n: u32,
+        #[arg(long)]
+        org: bool,
+    },
+    /// A runner unit's ExecStartPre: wait offline until the unit holds a seat (a free job slot).
+    SeatWait {
+        unit: String,
+    },
+    /// The unit of sync-start.
+    SyncRun {
+        file: PathBuf,
+    },
+    /// Show the running sync, or how the last one ended.
+    SyncFollow,
+    /// Stop the running sync after its current step.
+    SyncCancel,
+    /// As the runner user: copy bin/runsvc.sh to where the runner unit runs it.
+    PrepareRunner,
+    /// As the runner user: delete the .service marker svc.sh left (after the unit is gone).
+    ForgetService,
+    InstallRunner {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        labels: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    Preflight {
+        #[arg(long)]
+        disk: Vec<String>,
+        #[arg(long)]
+        network: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReleaseCmd {
+    Stage { commit: String },
+    Switch { id: String },
+    Rollback,
+    Prune,
+    Current,
+    Previous,
+}
+
+#[derive(Args)]
+struct TokenArgs {
+    #[command(subcommand)]
+    what: TokenCmd,
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Store the read token of a user or organization (asked for without echo) and check it
+    /// against the repositories of that owner on the host.
+    Set {
+        owner: String,
+        /// Read the token from this private file and delete it (used by --host).
+        #[arg(long, value_name = "FILE", hide = true)]
+        token_file: Option<PathBuf>,
+    },
+    /// Delete an owner's read token (its runners' seats then go by turns).
+    Remove { owner: String },
+    /// The owners with runners on the host, their tokens, and whether GitHub accepts them.
+    List,
+}
+
+#[derive(Args)]
+struct ConfigArgs {
+    #[command(subcommand)]
+    what: ConfigCmd,
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Every setting with its value (and whether it is the default).
+    List,
+    /// The value of one setting.
+    Get { key: String },
+    /// Change one setting, e.g. `config set max-concurrent-jobs 3` (needs sudo on the host).
+    Set { key: String, value: String },
+}
+
+#[derive(Args)]
+struct HostRunArgs {
+    /// Git URL of runyard's source, cloned on the host with your forwarded ssh-agent (default:
+    /// the origin of your local checkout).
+    #[arg(long)]
+    repo_url: Option<String>,
+    /// Show the full output of every bootstrap step instead of one line per step.
+    #[arg(long, short)]
+    verbose: bool,
+    /// Stop busy runners without waiting for their jobs (the running jobs are cancelled).
+    #[arg(long)]
+    force: bool,
+    /// How long to wait for running jobs before giving up (nothing is forced on timeout): 90,
+    /// 90s, 30m, 1h.
+    #[arg(long = "job-wait", alias = "drain-timeout", value_name = "DURATION", default_value = "1h", value_parser = duration)]
+    drain_timeout: u64,
+}
+
+#[derive(Args)]
+struct InitArgs {
+    #[command(flatten)]
+    run: HostRunArgs,
+}
+
+#[derive(Args)]
+struct UpdateArgs {
+    #[command(flatten)]
+    run: HostRunArgs,
+    /// After this machine, update every host of your declaration file (~/.config/runyard/fleet.toml).
+    /// Without one, the installed hosts of inventory/hosts.md in the checkout (as before 0.8.0).
+    #[arg(long, conflicts_with = "full")]
+    all: bool,
+    /// With --all: do not bring the hosts in line with the declaration file afterwards (by default
+    /// `runyard sync --apply` follows: it shows its plan and asks before it changes anything).
+    #[arg(long, requires = "all")]
+    no_sync: bool,
+    /// With --host: run bootstrap.sh even if the host has already applied the current commit.
+    #[arg(long)]
+    full: bool,
+    /// With --host: show the update that is running on the host (or the result of the last one).
+    #[arg(long, conflicts_with_all = ["all", "full", "cancel"])]
+    follow: bool,
+    /// With --host: stop the update that is running on the host; it starts the runners again first.
+    #[arg(long, conflicts_with_all = ["all", "full"])]
+    cancel: bool,
+    /// Your runyard checkout (default: $RUNYARD_DIR, else ~/runyard; ~/lab-runners as before 0.8.0).
+    #[arg(long, value_name = "DIR")]
+    repo_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct StartArgs {
+    /// Repositories (<owner>/<repo>) or runner names; all if omitted.
+    #[arg(value_name = "REPOSITORY|RUNNER")]
+    instances: Vec<String>,
+}
+
+#[derive(Args)]
+struct ScratchArgs {
+    /// Keep the directory after exit (it is removed by your next scratch session).
+    #[arg(long)]
+    keep: bool,
+    /// Where to create the directory (disk-backed by default; /tmp may be RAM).
+    #[arg(long, default_value = "/var/tmp")]
+    dir: PathBuf,
+    /// Command to run instead of a shell, after `--` (for example: -- julia --project -e 'using Pkg').
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+#[derive(Args)]
+struct AddArgs {
+    /// <owner>/<repo> (or an organization with --org).
+    target: String,
+    /// Register to an organization instead of a repository.
+    #[arg(long)]
+    org: bool,
+    /// Base of the instance names (instances are <name>-1, <name>-2, ...; at most 13 characters of
+    /// [a-z0-9-]). Derived from the repository name if omitted (OceanFlowBRAnalysis-dev ->
+    /// br-analysis).
+    #[arg(long)]
+    instance: Option<String>,
+    /// Extra runner labels, comma-separated (the host's labels, default "lab", come first; none names the host). Default: a label from the repository name.
+    #[arg(long)]
+    labels: Option<String>,
+    /// Register again even if the instance is already registered to this repository (after GitHub
+    /// deleted the registration). Removes the local registration first; the user and files are kept.
+    #[arg(long)]
+    reregister: bool,
+    /// With --host: also set the repository variable CI_RUNS_ON so its jobs go to these runners.
+    #[arg(long)]
+    set_runs_on: bool,
+    /// Register to a public repository anyway. Refused by default: on a public repository anyone
+    /// can open a pull request from a fork, and its jobs would run on this host.
+    #[arg(long)]
+    allow_public: bool,
+    /// Read the registration token from this private file and delete it (used by --host).
+    #[arg(long, value_name = "FILE", hide = true)]
+    token_file: Option<PathBuf>,
+    /// Read the removal token for scaling down from this private file and delete it (used by --host).
+    #[arg(long, value_name = "FILE", hide = true)]
+    removal_token_file: Option<PathBuf>,
+    /// How many runners this repository gets here (instances <name>-1 ... <name>-N). Run again
+    /// with another number to scale up or down (idle runners are removed). Default: the host's
+    /// limit on concurrent jobs (runyard config get max-concurrent-jobs).
+    #[arg(long, value_name = "N")]
+    count: Option<u32>,
+    /// Ignored (before 0.7.0: the directory of the host scripts).
+    #[arg(long, hide = true)]
+    scripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct StatusArgs {
+    /// Print JSON instead of a table.
+    #[arg(long)]
+    json: bool,
+    /// Also list the last N jobs of each instance.
+    #[arg(long, default_value_t = 0, value_name = "N")]
+    jobs: usize,
+    /// One line per runner instead of one per repository.
+    #[arg(long, short)]
+    verbose: bool,
+}
+
+#[derive(Args)]
+struct DoctorArgs {
+    /// One line per check in a fixed format (for scripts and logs).
+    #[arg(long)]
+    plain: bool,
+    /// Show every check, also the ones folded into one line per runner.
+    #[arg(long, short)]
+    verbose: bool,
+    /// Skip the network checks.
+    #[arg(long)]
+    offline: bool,
+    /// Expected Ubuntu release (the one behind ubuntu-latest).
+    #[arg(long, default_value = "26.04", hide = true)]
+    expected_os: String,
+}
+
+#[derive(Args)]
+struct RemoveArgs {
+    /// <owner>/<repo> (every runner of it on the host), or one runner's name (status --verbose).
+    #[arg(value_name = "REPOSITORY|RUNNER")]
+    instance: String,
+    /// Also delete the runner's user and all its files.
+    #[arg(long)]
+    purge: bool,
+    /// Do not ask for confirmation.
+    #[arg(long, short = 'y')]
+    yes: bool,
+    /// Keep runners that are running a job instead of cancelling the job (exit code 3 when one
+    /// was kept; run the command again later).
+    #[arg(long)]
+    idle_only: bool,
+    /// Used by sync: forget the registration here without contacting GitHub; sync deletes it on
+    /// GitHub later with gh on your machine.
+    #[arg(long, hide = true)]
+    unregister_later: bool,
+    /// With --host: the repository the runner is registered to, if the host has no record of it.
+    #[arg(long, value_name = "OWNER/REPO")]
+    repo: Option<String>,
+    /// Read the removal token from this private file and delete it (used by --host).
+    #[arg(long, value_name = "FILE", hide = true)]
+    token_file: Option<PathBuf>,
+    /// Ignored (before 0.7.0: the directory of the host scripts).
+    #[arg(long, hide = true)]
+    scripts: Option<PathBuf>,
+}
+
+/// The program (both names, runyard and lab-runner): parse the arguments and run.
+pub fn main() -> ! {
+    let cli = Cli::parse();
+    let code = match run(cli) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("runyard: error: {e}");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(cli: Cli) -> Result<i32, String> {
+    if let Cmd::Hook { what } = cli.cmd {
+        return Ok(run_hook(what));
+    }
+    if let Cmd::Host { what } = cli.cmd {
+        return run_host(what);
+    }
+    if let Cmd::Sync(a) = cli.cmd {
+        return sync::run(&sync::Opts {
+            file: a.file,
+            only_host: cli.host,
+            apply: a.apply,
+            yes: a.yes,
+            follow: a.follow,
+            cancel: a.cancel,
+            wait_timeout: a.wait_timeout,
+        });
+    }
+    if let Some(h) = &cli.host {
+        if h.starts_with('-') || h.is_empty() {
+            return Err(format!("invalid --host '{h}'"));
+        }
+        return run_remote(h, cli.cmd);
+    }
+    if let Cmd::Init(_) = cli.cmd {
+        return Err("init runs from your own machine: runyard init --host <name> (on the host itself, run sudo ./host/bootstrap.sh)".into());
+    }
+    if let Cmd::Update(u) = cli.cmd {
+        return update_here(u);
+    }
+    if !cfg!(target_os = "linux") {
+        return Err(
+            "this command acts on a runner host (Linux); from this machine, pass --host <name> \
+             (for example: runyard status --host host-a). scratch is only available on the host."
+                .into(),
+        );
+    }
+    let host = sys::Host::new(cli.root);
+    match cli.cmd {
+        Cmd::Add(a) => admin::add(
+            &host,
+            &admin::AddOpts {
+                target: names::Target::parse(&a.target, a.org)?,
+                instance: a.instance,
+                labels: a.labels,
+                token_file: a.token_file,
+                removal_token_file: a.removal_token_file,
+                count: a.count,
+                reregister: a.reregister,
+                allow_public: a.allow_public,
+            },
+        ),
+        Cmd::Status(s) => status::run(&host, s.json, s.jobs, s.verbose),
+        Cmd::Init(_) | Cmd::Update(_) | Cmd::Sync(_) | Cmd::Hook { .. } | Cmd::Host { .. } => {
+            Err("internal error: this command is dispatched before the host is opened".into())
+        }
+        Cmd::OsUpdate(a) => {
+            if host.is_fake() {
+                return Err("os-update cannot be used with --root".into());
+            }
+            Ok(host::osupdate::main(host::osupdate::Opts {
+                scheduled: false,
+                drain_timeout: Some(a.drain_timeout),
+            }))
+        }
+        Cmd::Start(a) => admin::start(&host, &a.instances),
+        Cmd::Token(t) => {
+            if host.is_fake() {
+                return Err("token cannot be used with --root".into());
+            }
+            match t.what {
+                TokenCmd::Set { owner, token_file } => {
+                    readtoken::set(&owner, token_file.as_deref())
+                }
+                TokenCmd::Remove { owner } => readtoken::remove(&owner),
+                TokenCmd::List => readtoken::list(),
+            }
+        }
+        Cmd::Config(c) => match c.what {
+            ConfigCmd::List => config::list(&host),
+            ConfigCmd::Get { key } => config::get(&host, &key),
+            ConfigCmd::Set { key, value } => config::set(&host, &key, &value),
+        },
+        Cmd::Scratch(s) => scratch::run(&scratch::Options {
+            base: s.dir,
+            keep: s.keep,
+            command: s.command,
+        }),
+        Cmd::Doctor(d) => doctor::run(
+            &host,
+            &doctor::Options {
+                plain: d.plain,
+                verbose: d.verbose,
+                offline: d.offline,
+                expected_os: d.expected_os,
+            },
+        ),
+        Cmd::Remove(r) => admin::remove(
+            &host,
+            &admin::RemoveOpts {
+                instance: r.instance,
+                purge: r.purge,
+                yes: r.yes,
+                token_file: r.token_file,
+                idle_only: r.idle_only,
+                unregister_later: r.unregister_later,
+            },
+        ),
+    }
+}
+
+fn run_hook(what: HookCmd) -> i32 {
+    match what {
+        HookCmd::JobStarted => host::hooks::job_started(),
+        HookCmd::JobCompleted => host::hooks::job_completed(),
+        HookCmd::SlotHolder { worker, comm } => host::hooks::slot_holder(worker, &comm),
+        HookCmd::SlotTest => {
+            if !host::testing() {
+                eprintln!("runyard: hook slot-test is for tests only");
+                return 2;
+            }
+            let p = host::Paths::get();
+            let conf = sys::Conf::parse(&std::fs::read_to_string(&p.conf).unwrap_or_default());
+            let user = host::hooks::user_name().unwrap_or_default();
+            let r = host::hooks::slot_acquire(&conf, &user);
+            host::hooks::slot_release(&user);
+            match r {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn run_host(what: HostCmd) -> Result<i32, String> {
+    use host::{Out, Paths, Stdout, drain, release};
+    if !host::testing() {
+        // Host commands run as root: the programs they start are looked up in the system
+        // directories only, whatever PATH the caller had.
+        // SAFETY: still single-threaded here; no other thread reads the environment.
+        unsafe { std::env::set_var("PATH", host::SAFE_PATH) };
+    }
+    let p = Paths::get();
+    Ok(match what {
+        HostCmd::Bootstrap {
+            verbose,
+            force,
+            drain_timeout,
+        } => host::bootstrap::main(host::bootstrap::Opts {
+            verbose,
+            force,
+            drain_timeout,
+        }),
+        HostCmd::Update {
+            follow,
+            cancel,
+            color,
+            utf8,
+            args,
+        } => host::run_update::main(host::run_update::Opts {
+            follow,
+            cancel,
+            color,
+            utf8,
+            args,
+        }),
+        HostCmd::RunLogged { out, cmd } => host::run_update::run_logged(&out, &cmd),
+        HostCmd::Drain { timeout, force } => {
+            host::guard_signals();
+            match drain::drain_all(&p, timeout, force, &mut Stdout) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            }
+        }
+        HostCmd::Restore => match drain::restore(&p, &mut Stdout) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        },
+        HostCmd::Recover => host::maint::recover(),
+        HostCmd::Balance { once } => host::balance::main(once),
+        HostCmd::Rollback { drain_timeout } => host::bootstrap::rollback(drain_timeout),
+        HostCmd::Clock => host::maint::clock(),
+        HostCmd::Cleanup => host::maint::cleanup(),
+        HostCmd::OsUpdate {
+            scheduled,
+            drain_timeout,
+        } => host::osupdate::main(host::osupdate::Opts {
+            scheduled,
+            drain_timeout,
+        }),
+        HostCmd::Release { what } => {
+            let r = match what {
+                ReleaseCmd::Stage { commit } => {
+                    // Tests may stage another program (one that does not run, to see it refused).
+                    let exe = match host::test_env("LAB_RUNNER_TEST_STAGE_BIN") {
+                        Some(b) => std::path::PathBuf::from(b),
+                        None => std::env::current_exe().map_err(|e| e.to_string())?,
+                    };
+                    release::stage(&p, &exe, &commit).map(|id| println!("{id}"))
+                }
+                ReleaseCmd::Switch { id } => release::switch(&p, &id),
+                ReleaseCmd::Rollback => release::rollback(&p).map(|id| println!("{id}")),
+                ReleaseCmd::Prune => {
+                    release::prune(&p);
+                    Ok(())
+                }
+                ReleaseCmd::Current => release::current(&p)
+                    .map(|id| println!("{id}"))
+                    .ok_or_else(|| "no current release".to_string()),
+                ReleaseCmd::Previous => release::previous(&p, None)
+                    .map(|id| println!("{id}"))
+                    .ok_or_else(|| "no previous release".to_string()),
+            };
+            match r {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        HostCmd::Unit { action, instance } => {
+            let root = host::instances::runner_root(&p)?;
+            match action.as_str() {
+                "of" => match host::instances::unit(&p, &root, &instance) {
+                    Some(u) => {
+                        println!("{u}");
+                        0
+                    }
+                    None => 1,
+                },
+                "install" => {
+                    println!("{}", host::instances::install_unit(&p, &root, &instance)?);
+                    0
+                }
+                "uninstall" => {
+                    host::instances::uninstall_unit(&p, &root, &instance, &mut Stdout);
+                    0
+                }
+                a => return Err(format!("unknown action {a}")),
+            }
+        }
+        HostCmd::SyncStart { file, no_follow } => host::sync_job::start(&file, !no_follow),
+        HostCmd::SeatWait { unit } => host::seats::wait(&unit),
+        HostCmd::SyncRun { file } => host::sync_job::run(&file),
+        HostCmd::SyncFollow => host::sync_job::follow(),
+        HostCmd::SyncCancel => host::sync_job::cancel(),
+        HostCmd::PrepareRunner => host::instances::prepare_runner()?,
+        HostCmd::ForgetService => host::instances::forget_service()?,
+        HostCmd::Names { target, n, org } => {
+            let r = crate::runner_name::RunnerName::new(names::Target::parse(&target, org)?, n);
+            println!("display {}", r.display());
+            println!("key {}", r.key());
+            println!("unit {}", r.unit());
+            println!("slice {}", r.slice());
+            println!("user {}", r.user());
+            println!("github-name {}", r.github_name(&host::hostname()));
+            0
+        }
+        HostCmd::InstallRunner { url, labels, name } => {
+            host::instances::install_runner(&url, labels.as_deref(), name.as_deref())?
+        }
+        HostCmd::Preflight { disk, network } => {
+            let d: Vec<&str> = disk.iter().map(String::as_str).collect();
+            let n: Vec<&str> = network.iter().map(String::as_str).collect();
+            let mut out = Stdout;
+            let r = (|| {
+                if !d.is_empty() {
+                    host::preflight::disk(&d, &mut out)?;
+                }
+                if !n.is_empty() {
+                    host::preflight::network(&n, &mut out)?;
+                }
+                Ok::<(), String>(())
+            })();
+            match r {
+                Ok(()) => 0,
+                Err(e) => {
+                    out.line(&e);
+                    1
+                }
+            }
+        }
+    })
+}
+
+fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
+    match cmd {
+        Cmd::Scratch(_) => Err(
+            "scratch runs where you are; log in to the host and run `runyard scratch` there".into(),
+        ),
+        Cmd::Add(a) => {
+            if a.token_file.is_some() || a.removal_token_file.is_some() {
+                return Err(
+                    "--token-file is for the runner host; with --host the token comes from gh"
+                        .into(),
+                );
+            }
+            remote::add(
+                host,
+                &remote::RemoteAdd {
+                    target: names::Target::parse(&a.target, a.org)?,
+                    org: a.org,
+                    instance: a.instance,
+                    labels: a.labels,
+                    set_runs_on: a.set_runs_on,
+                    reregister: a.reregister,
+                    allow_public: a.allow_public,
+                    count: a.count,
+                },
+            )
+        }
+        Cmd::Init(a) => remote::prepare(host, &prepare_opts("init", &a.run, false, None)?),
+        Cmd::Update(u) => {
+            if u.all {
+                return Err("--all updates every host of the inventory; leave out --host".into());
+            }
+            if u.repo_dir.is_some() {
+                return Err(
+                    "--repo-dir is for the checkout on this machine; leave out --host".into(),
+                );
+            }
+            if u.follow {
+                return remote::update_control(host, "--follow");
+            }
+            if u.cancel {
+                return remote::update_control(host, "--cancel");
+            }
+            remote::prepare(host, &prepare_opts("update", &u.run, !u.full, None)?)
+        }
+        Cmd::Hook { .. } | Cmd::Host { .. } => {
+            Err("this command runs on the runner host itself".into())
+        }
+        Cmd::Sync(_) => Err("internal error: sync is dispatched before --host".into()),
+        Cmd::OsUpdate(a) => remote::passthrough(
+            host,
+            vec![
+                "os-update".into(),
+                "--drain-timeout".into(),
+                a.drain_timeout.to_string(),
+            ],
+        ),
+        Cmd::Start(a) => {
+            let mut args = vec!["start".to_string()];
+            args.extend(a.instances);
+            remote::passthrough(host, args)
+        }
+        Cmd::Token(t) => match t.what {
+            TokenCmd::Set { owner, token_file } => {
+                if token_file.is_some() {
+                    return Err("--token-file is for the runner host; with --host you are asked for the token here".into());
+                }
+                if !host::demand::valid_owner(&owner) {
+                    return Err(format!("not a GitHub user or organization name: {owner}"));
+                }
+                let tok = readtoken::prompt(&owner)?;
+                let f = remote::TokenFile::new(
+                    host,
+                    remote::upload_private(host, &format!("{tok}\n"))?,
+                );
+                remote::passthrough(
+                    host,
+                    vec![
+                        "token".into(),
+                        "set".into(),
+                        owner,
+                        "--token-file".into(),
+                        f.path().to_string(),
+                    ],
+                )
+            }
+            TokenCmd::Remove { owner } => {
+                remote::passthrough(host, vec!["token".into(), "remove".into(), owner])
+            }
+            TokenCmd::List => remote::passthrough(host, vec!["token".into(), "list".into()]),
+        },
+        Cmd::Config(c) => {
+            let mut args = vec!["config".to_string()];
+            match c.what {
+                ConfigCmd::List => args.push("list".into()),
+                ConfigCmd::Get { key } => args.extend(["get".into(), key]),
+                ConfigCmd::Set { key, value } => {
+                    // checked here too, so that a typo does not cost an ssh round trip
+                    config::check(config::key(&key)?, &value)?;
+                    args.extend(["set".into(), key, value]);
+                }
+            }
+            remote::passthrough(host, args)
+        }
+        Cmd::Status(s) => {
+            let mut args = vec!["status".to_string()];
+            if s.json {
+                args.push("--json".into());
+            }
+            if s.jobs > 0 {
+                args.extend(["--jobs".into(), s.jobs.to_string()]);
+            }
+            if s.verbose {
+                args.push("--verbose".into());
+            }
+            remote::passthrough(host, args)
+        }
+        Cmd::Doctor(d) => {
+            let mut args = vec!["doctor".to_string()];
+            for (on, flag) in [
+                (d.offline, "--offline"),
+                (d.plain, "--plain"),
+                (d.verbose, "--verbose"),
+            ] {
+                if on {
+                    args.push(flag.into());
+                }
+            }
+            remote::passthrough(host, args)
+        }
+        Cmd::Remove(r) => remote::remove(
+            host,
+            &remote::RemoteRemove {
+                instance: r.instance,
+                repo: r
+                    .repo
+                    .as_deref()
+                    .map(|s| names::Target::parse(s, false))
+                    .transpose()?,
+                purge: r.purge,
+                yes: r.yes,
+                idle_only: r.idle_only,
+            },
+        ),
+    }
+}
+
+fn prepare_opts<'a>(
+    title: &'a str,
+    r: &'a HostRunArgs,
+    skip_if_current: bool,
+    checkout: Option<&std::path::Path>,
+) -> Result<remote::Prepare<'a>, String> {
+    Ok(remote::Prepare {
+        title,
+        repo_url: remote::source_url(r.repo_url.as_deref(), checkout)?,
+        verbose: r.verbose,
+        force: r.force,
+        drain_timeout: (r.drain_timeout != 3600).then_some(r.drain_timeout),
+        skip_if_current,
+    })
+}
+
+/// The lab-runner that `cargo install` put in place: ~/.cargo/bin (or $CARGO_HOME/bin), else this
+/// executable's path (which then holds the new file).
+fn which_lab_runner() -> Option<std::path::PathBuf> {
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cargo")));
+    cargo_home
+        .map(|c| c.join("bin/lab-runner"))
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok())
+}
+
+/// `runyard update` without --host (also on macOS): this machine, then with --all every host.
+fn update_here(u: UpdateArgs) -> Result<i32, String> {
+    if u.full || u.follow || u.cancel {
+        return Err(
+            "--full, --follow and --cancel are for a host: runyard update --host <name> ...".into(),
+        );
+    }
+    let st = ui::Style::detect();
+    let (mut code, dir, rebuilt) = update::local(
+        &update::Local {
+            repo_dir: u.repo_dir,
+        },
+        st,
+    )?;
+    if !u.all {
+        return Ok(code);
+    }
+    // The hosts must be updated by the command just built, not by this older process: run it.
+    if rebuilt && code == 0 && std::env::var_os(update::REEXEC_ENV).is_none() {
+        use std::os::unix::process::CommandExt;
+        let exe = which_lab_runner().ok_or("cannot find the lab-runner just installed")?;
+        println!("  continuing with the new lab-runner ({})", exe.display());
+        let err = std::process::Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .env(update::REEXEC_ENV, "1")
+            .exec();
+        return Err(format!("cannot run {}: {err}", exe.display()));
+    }
+    // the hosts: those of your declaration file (sync), else, as before 0.8.0, the installed
+    // hosts of inventory/hosts.md in the checkout
+    let (from, hosts, declared) = match crate::sync::declared_hosts()? {
+        Some((file, hosts)) => (file, hosts, true),
+        None => {
+            let inv = ["lab/inventory/hosts.md", "inventory/hosts.md"]
+                .iter()
+                .map(|r| dir.join(r))
+                .find(|p| p.exists())
+                .unwrap_or_else(|| dir.join("inventory/hosts.md"));
+            let text = std::fs::read_to_string(&inv).map_err(|e| {
+                format!(
+                    "cannot tell which hosts to update: no declaration file ({}) and cannot read {}: {e}",
+                    crate::sync::default_file()
+                        .map(|f| f.display().to_string())
+                        .unwrap_or_else(|| "~/.config/runyard/fleet.toml".into()),
+                    inv.display()
+                )
+            })?;
+            (inv, update::inventory_hosts(&text), false)
+        }
+    };
+    if hosts.is_empty() {
+        println!("no hosts in {}", from.display());
+        return Ok(code);
+    }
+    let mut failed = vec![];
+    for h in &hosts {
+        let c = prepare_opts("update", &u.run, true, Some(&dir))
+            .and_then(|o| remote::prepare(h, &o))
+            .unwrap_or_else(|e| {
+                st.fail(&e);
+                2
+            });
+        if c != 0 {
+            failed.push(h.as_str());
+            code = 1;
+        }
+    }
+    println!();
+    if failed.is_empty() {
+        st.ok(&format!(
+            "all {} host(s) up to date: {}",
+            hosts.len(),
+            hosts.join(", ")
+        ));
+    } else {
+        st.fail(&format!(
+            "not up to date: {} (see above)",
+            failed.join(", ")
+        ));
+    }
+    if declared && !u.no_sync {
+        println!();
+        if !failed.is_empty() {
+            st.warn(&format!(
+                "not syncing with {}: a host is not up to date; run runyard sync --apply when it is",
+                from.display()
+            ));
+            return Ok(code);
+        }
+        println!(
+            "syncing the hosts with {} (runners added and removed as declared; skip with --no-sync)",
+            from.display()
+        );
+        let c = crate::sync::run(&crate::sync::Opts {
+            file: Some(from.clone()),
+            only_host: None,
+            apply: true,
+            yes: false,
+            follow: false,
+            cancel: false,
+            wait_timeout: 6 * 3600,
+        })?;
+        if c != 0 {
+            code = c;
+        }
+    }
+    Ok(code)
+}
+
+#[cfg(test)]
+mod duration_tests {
+    #[test]
+    fn durations() {
+        use super::duration;
+        assert_eq!(duration("90"), Ok(90));
+        assert_eq!(duration("90s"), Ok(90));
+        assert_eq!(duration("30m"), Ok(1800));
+        assert_eq!(duration("6h"), Ok(21600));
+        assert_eq!(duration("1h30m"), Ok(5400));
+        assert_eq!(duration("1h30m15s"), Ok(5415));
+        for bad in ["", "h", "1x", "30m1h", "1h1h", "1.5h", "10m5"] {
+            assert!(duration(bad).is_err(), "{bad}");
+        }
+    }
+}

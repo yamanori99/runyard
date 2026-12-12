@@ -1,0 +1,147 @@
+# CI template for a Julia package.
+#
+# Runner selection:
+#   Set by the repository variable CI_RUNS_ON (Settings > Secrets and variables > Actions > Variables).
+#     unset                            -> ubuntu-latest (GitHub-hosted)
+#     ["self-hosted","Linux","X64","lab"] -> the lab runner registered for this repository
+#   Pull requests from forks always run on ubuntu-latest, whatever the variable says.
+#   The runner-side hook (job-started.sh) also refuses fork PRs (defense in depth).
+#
+# Lab runners also start every job with an empty Julia depot (same as GitHub-hosted).
+# Speed comes from julia-actions/cache on both; the workflow is identical for both.
+#
+# Not yet run in a real repository (checked with actionlint only).
+# uses: refers to tags; pin them to commit SHAs (e.g. with pinact) when adopting.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Decide the runner and Julia version; skip heavy jobs for PRs touching only README.md and LICENSE.
+  # If this fails, the aggregate job fails too (fail closed).
+  plan:
+    name: Plan
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    outputs:
+      runs-on: ${{ steps.plan.outputs.runs-on }}
+      julia: ${{ steps.plan.outputs.julia }}
+      code: ${{ steps.plan.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide runner, Julia version, and whether code jobs run
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          CI_RUNS_ON: ${{ vars.CI_RUNS_ON }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          if [[ "${IS_FORK}" == "true" || -z "${CI_RUNS_ON}" ]]; then
+            runs_on='"ubuntu-latest"'
+          else
+            runs_on="${CI_RUNS_ON}"
+          fi
+          # Catch a malformed variable here rather than as a confusing failure in later jobs.
+          printf '%s' "${runs_on}" | jq -e 'type == "string" or (type == "array" and all(type == "string"))' >/dev/null \
+            || { echo "plan: CI_RUNS_ON is not a JSON string or array of strings: ${runs_on}" >&2; exit 1; }
+          echo "runs-on=$(printf '%s' "${runs_on}" | jq -c .)" >> "${GITHUB_OUTPUT}"
+
+          julia="1.13"
+          if [[ -f .github/julia-ci-version ]]; then
+            julia="$(tr -d '[:space:]' < .github/julia-ci-version)"
+          fi
+          [[ "${julia}" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "plan: invalid Julia version: ${julia}" >&2; exit 1; }
+          echo "julia=${julia}" >> "${GITHUB_OUTPUT}"
+
+          code=true
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            base="$(git merge-base "origin/${BASE_REF}" HEAD)"
+            files="$(git diff --name-only "${base}" HEAD)"
+            if [[ -n "${files}" ]] && ! printf '%s\n' "${files}" | grep -vqxE 'README\.md|LICENSE'; then
+              code=false
+            fi
+          fi
+          echo "code=${code}" >> "${GITHUB_OUTPUT}"
+          echo "plan: runner=${RUNNER_ENVIRONMENT} runs-on=${runs_on} julia=${julia} code=${code} fork=${IS_FORK}"
+
+  test_shard:
+    name: Pkg.test (shard ${{ matrix.shard }}/3) - Julia ${{ needs.plan.outputs.julia }}
+    needs: [plan]
+    if: needs.plan.outputs.code == 'true'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runs-on) }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      # Read by the package.
+      TEST_SHARD: ${{ matrix.shard }}/3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ needs.plan.outputs.julia }}
+
+      # The depot starts empty every time, so restore it from the cache, as on GitHub-hosted runners.
+      - uses: julia-actions/cache@v3
+
+      - name: Instantiate
+        shell: bash
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+
+      - name: Run tests
+        shell: bash
+        run: julia --startup-file=no --project=. --color=yes -e 'using Pkg; Pkg.test()'
+
+  # Only this aggregate job should be required in branch protection.
+  test:
+    name: Pkg.test
+    needs: [plan, test_shard]
+    if: always()
+    permissions: {}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Require all shards successful
+        shell: bash
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SHARD_RESULT: ${{ needs.test_shard.result }}
+          CODE: ${{ needs.plan.outputs.code }}
+        run: |
+          if [ "$PLAN_RESULT" != "success" ]; then
+            echo "plan result was $PLAN_RESULT: could not determine the runner or what to run" >&2
+            exit 1
+          fi
+          if [ "$CODE" = "false" ] && [ "$SHARD_RESULT" = "skipped" ]; then
+            echo "test_shard skipped: this PR changes only README.md or LICENSE"
+            exit 0
+          fi
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "test_shard result was $SHARD_RESULT (expected success)" >&2
+            exit 1
+          fi

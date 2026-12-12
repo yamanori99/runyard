@@ -1,0 +1,715 @@
+//! `--host <name>`: run on your own machine (e.g. the Mac), drive the runner host over SSH.
+//! Tokens come from gh on your machine, travel over SSH into a private file on the host's
+//! tmpfs, and are deleted by the host as soon as they are read. Nothing is left on the host.
+
+use crate::admin::RUNS_ON;
+use crate::names::Target;
+use crate::token::{self, Kind};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Quote for the remote POSIX shell.
+pub fn sh_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+fn remote_cmd(args: &[String]) -> String {
+    args.iter()
+        .map(|a| sh_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Run `sudo lab-runner <args>` on the host (the name every host version has) with a terminal (for sudo's password prompt).
+fn ssh_sudo(host: &str, args: &[String]) -> Result<i32, String> {
+    let mut full = vec!["sudo".to_string(), "lab-runner".to_string()];
+    full.extend_from_slice(args);
+    let st = Command::new("ssh")
+        .args(["-t", "--", host, &remote_cmd(&full)])
+        .status()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    Ok(st.code().unwrap_or(1))
+}
+
+fn ssh_capture(host: &str, cmd: &str, stdin: Option<&str>) -> Result<String, String> {
+    let mut child = Command::new("ssh")
+        .args(["-T", "--", host, cmd])
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    if let Some(data) = stdin {
+        let mut pipe = child.stdin.take().ok_or("no stdin")?;
+        pipe.write_all(data.as_bytes())
+            .map_err(|e| format!("ssh: {e}"))?;
+    }
+    let o = child.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        Err(format!(
+            "ssh {host} failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
+    }
+}
+
+/// Put a token into a fresh 0600 file in /dev/shm on the host; returns its path.
+fn upload_token(host: &str, tok: &str) -> Result<String, String> {
+    upload_private(host, &format!("{tok}\n"))
+}
+
+/// Put `data` into a fresh 0600 file in /dev/shm on the host (tmpfs); returns its path.
+pub fn upload_private(host: &str, data: &str) -> Result<String, String> {
+    let cmd = r#"umask 077 && f=$(mktemp /dev/shm/lab-runner-token.XXXXXXXX) && cat > "$f" && printf %s "$f""#;
+    let path = ssh_capture(host, cmd, Some(data))?.trim().to_string();
+    if path.starts_with("/dev/shm/lab-runner-token.") && !path.contains(char::is_whitespace) {
+        Ok(path)
+    } else {
+        Err(format!(
+            "unexpected answer from the host while storing the token: '{path}'"
+        ))
+    }
+}
+
+fn token_args(
+    host: &str,
+    target: &Target,
+    kind: Kind,
+) -> Result<(Vec<String>, Option<TokenFile>), String> {
+    match token::from_gh(target, kind, None) {
+        Ok(tok) => {
+            eprintln!(
+                "runyard: got the {} for {} from gh on this machine",
+                if kind == Kind::Registration {
+                    "registration token"
+                } else {
+                    "removal token"
+                },
+                target.display()
+            );
+            let f = upload_token(host, &tok)?;
+            Ok((
+                vec!["--token-file".into(), f.clone()],
+                Some(TokenFile {
+                    host: host.to_string(),
+                    path: f,
+                }),
+            ))
+        }
+        Err(e) => {
+            eprintln!(
+                "runyard: could not get the token with gh on this machine ({e}); the host will ask for it"
+            );
+            Ok((vec![], None))
+        }
+    }
+}
+
+/// A token file on the host. Deleted when this goes out of scope, also when the command fails
+/// early with an error (the host normally deletes it as soon as it has read it).
+pub struct TokenFile {
+    host: String,
+    path: String,
+}
+
+impl TokenFile {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    /// A file the caller uploaded with `upload_private`.
+    pub fn new(host: &str, path: String) -> TokenFile {
+        TokenFile {
+            host: host.to_string(),
+            path,
+        }
+    }
+}
+
+/// A token from gh on this machine, in a private file on the host. Unlike `add --host`, no
+/// prompt on the host is offered instead: sync runs unattended there.
+pub fn token_file(host: &str, target: &Target, kind: Kind) -> Result<TokenFile, String> {
+    let tok = token::from_gh(target, kind, None)?;
+    let path = upload_token(host, &tok)?;
+    Ok(TokenFile::new(host, path))
+}
+
+impl Drop for TokenFile {
+    fn drop(&mut self) {
+        let _ = ssh_capture(&self.host, &format!("rm -f {}", sh_quote(&self.path)), None);
+    }
+}
+
+/// Where the hosts get runyard's source: --repo-url, else the origin of your own checkout (the
+/// one `update` builds from), so a fork or a private mirror is used without configuration.
+pub fn source_url(explicit: Option<&str>, checkout: Option<&Path>) -> Result<String, String> {
+    if let Some(u) = explicit {
+        return Ok(u.to_string());
+    }
+    let dir = crate::update::repo_dir(checkout)?;
+    crate::update::origin_url(&dir).ok_or_else(|| {
+        format!(
+            "cannot tell where the hosts should get runyard from: {} has no git remote 'origin'. \
+             Pass --repo-url <git URL>, or clone runyard there",
+            dir.display()
+        )
+    })
+}
+pub const SRC: &str = "/opt/lab-runner/src";
+
+/// Shell script run on the host (as the admin user, with your ssh-agent forwarded) to get or
+/// update the host's checkout of runyard. A checkout of another origin (runyard moved, or a fork)
+/// is moved aside to `<checkout>.before-<time>`, not deleted, and the new origin cloned. GitHub's SSH host keys come from https://api.github.com/meta
+/// over HTTPS, so the first clone does not have to trust an unknown key. Prints one summary line.
+pub fn fetch_script(repo_url: &str) -> String {
+    format!(
+        r#"set -eu
+d={src}
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+if ! ssh-keygen -F github.com >/dev/null 2>&1; then
+  curl -fsSL https://api.github.com/meta | python3 -c 'import json,sys; [print("github.com", k) for k in json.load(sys.stdin)["ssh_keys"]]' >> ~/.ssh/known_hosts
+  echo "added GitHub's SSH host keys (from https://api.github.com/meta)"
+fi
+if [ -d "$d/.git" ]; then
+  was=$(git -C "$d" remote get-url origin 2>/dev/null || true)
+  if [ "$was" != {url} ]; then
+    aside="$d.before-$(date -u +%Y%m%dT%H%M%SZ)"
+    sudo mv "$d" "$aside"
+    echo "moved the checkout of $was aside to $aside; runyard now comes from {url}"
+  fi
+fi
+if [ -d "$d/.git" ]; then
+  if [ "$(git -C "$d" config --bool core.sparseCheckout 2>/dev/null)" = "true" ]; then
+    git -C "$d" sparse-checkout disable
+    echo "turned off sparse checkout of $d (bootstrap needs the whole tree)"
+  fi
+  old=$(git -C "$d" rev-parse --short HEAD)
+  git -C "$d" pull -q --ff-only
+  new=$(git -C "$d" rev-parse --short HEAD)
+  if [ "$old" = "$new" ]; then what="already at"; else what="updated $old ->"; fi
+else
+  sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$d"
+  git clone -q {url} "$d"
+  what="cloned at"
+fi
+echo "LABRUNNER-FETCH $what $(git -C "$d" log -1 --format='%h %s')"
+echo "LABRUNNER-STATE $(git -C "$d" rev-parse HEAD) $(cat /opt/lab-runner/bootstrapped-commit 2>/dev/null || echo none)""#,
+        src = SRC,
+        url = sh_quote(repo_url)
+    )
+}
+
+pub struct Prepare<'a> {
+    pub title: &'a str,
+    pub repo_url: String,
+    pub verbose: bool,
+    pub force: bool,
+    pub drain_timeout: Option<u64>,
+    /// Skip bootstrap.sh when the host has already applied the checkout's commit (update without --full).
+    pub skip_if_current: bool,
+}
+
+/// `init` and `update --host`: key login, repository, bootstrap (which drains runners first on a
+/// live host and brings them back), then doctor.
+pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
+    let st = crate::ui::Style::detect();
+    let ok = |s: &str| st.ok(s);
+    st.header(host, o.title);
+
+    let batch = Command::new("ssh")
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "--",
+            host,
+            "true",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    if batch.success() {
+        ok("SSH key login");
+    } else {
+        println!(
+            "  key login to {host} does not work yet; running ssh-copy-id (asks for the password once)"
+        );
+        let s2 = Command::new("ssh-copy-id")
+            .arg(host)
+            .status()
+            .map_err(|e| format!("cannot run ssh-copy-id: {e}"))?;
+        if !s2.success() {
+            return Err(format!(
+                "ssh-copy-id {host} failed; check that `ssh {host}` reaches the machine"
+            ));
+        }
+        ok("SSH key login set up");
+    }
+
+    let current = fetch(host, &o.repo_url, st)?;
+    if o.skip_if_current && current {
+        ok("host has already applied this commit; bootstrap skipped (--full runs it anyway)");
+        println!();
+        let code = ssh_sudo(host, &["doctor".to_string()])?;
+        println!();
+        if code == 0 {
+            println!(
+                "{} {host} is up to date",
+                st.green(if st.unicode { "✓" } else { "ok" })
+            );
+        } else {
+            println!(
+                "{} doctor reported a problem on {host}; see above",
+                st.red(if st.unicode { "✗" } else { "XX" })
+            );
+        }
+        return Ok(code);
+    }
+
+    let mut flags = String::new();
+    if o.verbose {
+        flags.push_str(" --verbose");
+    }
+    if o.force {
+        flags.push_str(" --force");
+    }
+    if let Some(t) = o.drain_timeout {
+        flags.push_str(&format!(" --drain-timeout {t}"));
+    }
+    if st.color {
+        flags.insert_str(0, " --color");
+    }
+    if st.unicode {
+        flags.insert_str(0, " --utf8");
+    }
+    // One ssh session, so sudo asks for the password once. run-update.sh starts bootstrap.sh as a
+    // unit on the host and shows its output: ending this session does not end the update.
+    let cmd =
+        format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo lab-runner doctor");
+    let status = Command::new("ssh")
+        .args(["-t", "--", host, &cmd])
+        .status()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let code = status.code().unwrap_or(1);
+    println!();
+    if code == 0 {
+        println!(
+            "{} {host} is ready",
+            st.green(if st.unicode { "✓" } else { "ok" })
+        );
+    } else {
+        println!(
+            "{} bootstrap or doctor reported a problem on {host}; see above",
+            st.red(if st.unicode { "✗" } else { "XX" })
+        );
+    }
+    Ok(code)
+}
+
+/// Get or update the checkout on the host (/opt/lab-runner/src) with your ssh-agent forwarded for
+/// this one call. True if the host has already applied the checkout's commit.
+pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, String> {
+    let ok = |s: &str| st.ok(s);
+    let agent = Command::new("ssh-add")
+        .arg("-l")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !agent.map(|s| s.success()).unwrap_or(false) {
+        return Err(
+            "your ssh-agent holds no key, so GitHub cannot be reached through it; \
+                    add one first (macOS: /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
+                .into(),
+        );
+    }
+    // -t: the first clone needs sudo (and its password prompt). The agent is forwarded for this call only.
+    let out = Command::new("ssh")
+        .args(["-A", "-t", "--", host, &fetch_script(repo_url)])
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut current = false;
+    for line in text.lines().map(|l| l.trim_end_matches('\r')) {
+        if let Some(rest) = line.strip_prefix("LABRUNNER-FETCH ") {
+            ok(&format!("lab-runners {rest}"));
+        } else if let Some(rest) = line.strip_prefix("LABRUNNER-STATE ") {
+            let mut w = rest.split_whitespace();
+            current = matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
+        } else if !line.trim().is_empty() {
+            println!("    {}", st.dim(line));
+        }
+    }
+    if !out.status.success() {
+        return Err(format!("could not clone or update {SRC} on {host}"));
+    }
+
+    Ok(current)
+}
+
+/// `update --follow` and `update --cancel`: act on the update unit that runs on the host.
+pub fn update_control(host: &str, what: &str) -> Result<i32, String> {
+    let st = crate::ui::Style::detect();
+    st.header(host, &format!("update {what}"));
+    let cmd = format!(
+        "sudo bash {SRC}/host/run-update.sh {what}; rc=$?; echo; sudo lab-runner status; exit $rc"
+    );
+    let status = Command::new("ssh")
+        .args(["-t", "--", host, &cmd])
+        .status()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+pub fn passthrough(host: &str, args: Vec<String>) -> Result<i32, String> {
+    ssh_sudo(host, &args)
+}
+
+pub struct RemoteAdd {
+    pub target: Target,
+    pub org: bool,
+    pub instance: Option<String>,
+    pub labels: Option<String>,
+    pub set_runs_on: bool,
+    pub reregister: bool,
+    pub allow_public: bool,
+    pub count: Option<u32>,
+}
+
+pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
+    // Ask GitHub here, with the user's own gh, before a registration token is requested; the host
+    // checks again without credentials.
+    if let Target::Repo { owner, repo } = &o.target
+        && !o.allow_public
+    {
+        let out = Command::new("gh")
+            .args([
+                "api",
+                &format!("repos/{owner}/{repo}"),
+                "--jq",
+                ".visibility",
+            ])
+            .output()
+            .map_err(|e| format!("cannot run gh: {e}"))?;
+        let vis = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() {
+            eprintln!(
+                "runyard: could not ask GitHub with gh whether {owner}/{repo} is public; the host checks it (and refuses if it cannot tell)"
+            );
+        }
+        if out.status.success() && vis == "public" {
+            return Err(format!(
+                "{owner}/{repo} is a public repository; lab runners are for private repositories. Anyone can open a pull request from a fork of a public repository, and its jobs would run on {host}; GitHub-hosted runners are free for public repositories. Nothing was changed. (To register anyway: --allow-public.)"
+            ));
+        }
+    }
+    let (tok_args, file) = token_args(host, &o.target, Kind::Registration)?;
+    // For scaling down (runners above --count): the host uses it only if it removes one, and
+    // deletes it either way.
+    let (rm_args, rm_file) = match o.count {
+        Some(_) => {
+            let (a, f) = token_args(host, &o.target, Kind::Removal)?;
+            let a = a
+                .into_iter()
+                .map(|x| {
+                    if x == "--token-file" {
+                        "--removal-token-file".to_string()
+                    } else {
+                        x
+                    }
+                })
+                .collect();
+            (a, f)
+        }
+        None => (vec![], None),
+    };
+    let mut args = vec![
+        "add".to_string(),
+        match &o.target {
+            Target::Repo { owner, repo } => format!("{owner}/{repo}"),
+            Target::Org { org } => org.clone(),
+        },
+    ];
+    if o.org {
+        args.push("--org".into());
+    }
+    if let Some(i) = &o.instance {
+        args.extend(["--instance".into(), i.clone()]);
+    }
+    if let Some(l) = &o.labels {
+        args.extend(["--labels".into(), l.clone()]);
+    }
+    if o.reregister {
+        args.push("--reregister".into());
+    }
+    if o.allow_public {
+        args.push("--allow-public".into());
+    }
+    if let Some(n) = o.count {
+        args.extend(["--count".into(), n.to_string()]);
+    }
+    args.extend(tok_args);
+    args.extend(rm_args);
+    let code = ssh_sudo(host, &args)?;
+    drop(file);
+    drop(rm_file);
+    if code != 0 {
+        return Ok(code);
+    }
+    if o.set_runs_on {
+        match &o.target {
+            Target::Repo { owner, repo } => {
+                let st = Command::new("gh")
+                    .args([
+                        "variable",
+                        "set",
+                        "CI_RUNS_ON",
+                        "--repo",
+                        &format!("{owner}/{repo}"),
+                        "--body",
+                        RUNS_ON,
+                    ])
+                    .status()
+                    .map_err(|e| format!("cannot run gh: {e}"))?;
+                if !st.success() {
+                    return Err(
+                        "the runner was added, but setting CI_RUNS_ON with gh failed".into(),
+                    );
+                }
+                println!(
+                    "runyard: set CI_RUNS_ON={RUNS_ON} in {owner}/{repo}; its jobs now go to the lab runner"
+                );
+            }
+            Target::Org { .. } => println!(
+                "runyard: --set-runs-on applies to repositories only; set CI_RUNS_ON in each repository"
+            ),
+        }
+    }
+    Ok(0)
+}
+
+pub struct RemoteRemove {
+    pub instance: String,
+    pub repo: Option<Target>,
+    pub purge: bool,
+    pub yes: bool,
+    pub idle_only: bool,
+}
+
+pub fn remove(host: &str, o: &RemoteRemove) -> Result<i32, String> {
+    let target = match &o.repo {
+        Some(t) => Some(t.clone()),
+        None if o.instance.contains('/') => Some(Target::parse(&o.instance, false)?),
+        None => {
+            let path = format!("/etc/lab-runner/instances/{}.json", o.instance);
+            match ssh_capture(host, &format!("cat {}", sh_quote(&path)), None) {
+                Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("url")
+                            .and_then(|u| u.as_str())
+                            .and_then(Target::from_url)
+                    }),
+                Err(_) => None,
+            }
+        }
+    };
+    let (tok_args, file) = match &target {
+        Some(t) => token_args(host, t, Kind::Removal)?,
+        None => {
+            eprintln!(
+                "runyard: no record of which repository {} is registered to (pass --repo <owner>/<repo>); the host will ask for the removal token",
+                o.instance
+            );
+            (vec![], None)
+        }
+    };
+    let mut args = vec!["remove".to_string(), o.instance.clone()];
+    if o.purge {
+        args.push("--purge".into());
+    }
+    if o.yes {
+        args.push("--yes".into());
+    }
+    if o.idle_only {
+        args.push("--idle-only".into());
+    }
+    args.extend(tok_args);
+    let code = ssh_sudo(host, &args)?;
+    drop(file);
+    if code == 0
+        && let Some(Target::Repo { owner, repo }) = &target
+    {
+        release_runs_on(owner, repo);
+    }
+    Ok(code)
+}
+
+/// After a runner is removed: while CI_RUNS_ON still points at the lab, the repository's jobs wait
+/// for a lab runner that no longer exists (GitHub keeps them queued for up to 24 hours). If no
+/// self-hosted runner is left on the repository, delete the variable so its jobs go back to
+/// GitHub-hosted runners; otherwise keep it and say why.
+pub fn release_runs_on(owner: &str, repo: &str) {
+    let full = format!("{owner}/{repo}");
+    let left = Command::new("gh")
+        .args([
+            "api",
+            &format!("repos/{full}/actions/runners"),
+            "--jq",
+            ".total_count",
+        ])
+        .stdin(Stdio::null())
+        .output();
+    let manual = format!("gh variable delete CI_RUNS_ON --repo {full}");
+    let n = match left {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .trim()
+            .parse::<u64>()
+            .ok(),
+        _ => None,
+    };
+    match n {
+        Some(0) => {
+            let del = Command::new("gh")
+                .args(["variable", "delete", "CI_RUNS_ON", "--repo", &full])
+                .stdin(Stdio::null())
+                .output();
+            match del {
+                Ok(o) if o.status.success() => println!(
+                    "runyard: no self-hosted runner is left on {full}; deleted its variable CI_RUNS_ON, so its jobs go to GitHub-hosted runners again"
+                ),
+                Ok(o) if String::from_utf8_lossy(&o.stderr).contains("not found") => {
+                    println!(
+                        "runyard: {full} has no variable CI_RUNS_ON; its jobs already go to GitHub-hosted runners"
+                    )
+                }
+                _ => println!(
+                    "runyard: WARNING: could not delete the variable CI_RUNS_ON of {full}; until it is gone, its jobs wait for a lab runner. Run: {manual}"
+                ),
+            }
+        }
+        Some(k) => println!(
+            "runyard: {full} still has {k} self-hosted runner(s), so its variable CI_RUNS_ON is kept"
+        ),
+        None => println!(
+            "runyard: WARNING: could not ask GitHub whether {full} has other runners. If none is left, its jobs wait for a lab runner until you run: {manual}"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_script_undoes_sparse_checkout() {
+        let s = fetch_script("git@github.com:example/runyard.git");
+        assert!(s.contains("sparse-checkout disable"));
+        assert!(s.contains("pull -q --ff-only"));
+        assert!(s.contains("LABRUNNER-STATE"));
+    }
+
+    #[test]
+    fn fetch_script_moves_a_checkout_of_another_origin_aside() {
+        let s = fetch_script("https://example.com/new/runyard");
+        assert!(s.contains(r#"if [ "$was" != https://example.com/new/runyard ]; then"#));
+        assert!(s.contains(r#"sudo mv "$d" "$aside""#));
+        assert!(!s.contains("rm -rf"));
+    }
+
+    /// The script against local repositories: the host part that needs GitHub, sudo and
+    /// /opt is replaced. Moving to another origin keeps the old checkout and clones the new one;
+    /// the next run only pulls.
+    #[test]
+    fn fetch_script_switches_origin_on_disk() {
+        use std::process::Command;
+        let t = std::env::temp_dir().join(format!("runyard-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let _ = std::fs::create_dir_all(&t);
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&t)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        for r in ["old", "new"] {
+            assert!(git(&["init", "-q", r]));
+            assert!(git(&[
+                "-C",
+                r,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                r,
+            ]));
+        }
+        let (old, new, src) = (t.join("old"), t.join("new"), t.join("src"));
+        assert!(git(&["clone", "-q", &old.to_string_lossy(), "src"]));
+        let script: String = fetch_script(&new.to_string_lossy())
+            .lines()
+            .skip_while(|l| !l.starts_with("if [ -d"))
+            .map(|l| l.replace("sudo ", "") + "\n")
+            .collect();
+        let script = format!("set -eu\nd={}\n{script}", src.display());
+        let run = || {
+            Command::new("bash")
+                .args(["-c", &script])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        };
+        let first = run();
+        assert!(first.contains("aside to"), "{first}");
+        assert!(first.contains("LABRUNNER-FETCH cloned at"), "{first}");
+        let log = Command::new("git")
+            .args(["-C", &src.to_string_lossy(), "log", "-1", "--format=%s"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        assert_eq!(log, "new");
+        let kept = std::fs::read_dir(&t)
+            .map(|d| {
+                d.flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with("src.before-"))
+            })
+            .unwrap_or(false);
+        assert!(kept, "the old checkout was not kept");
+        let second = run();
+        assert!(
+            second.contains("LABRUNNER-FETCH already at") && !second.contains("aside"),
+            "{second}"
+        );
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(sh_quote("o/r"), "o/r");
+        assert_eq!(sh_quote("a b"), "'a b'");
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(sh_quote(""), "''");
+        assert_eq!(remote_cmd(&["sudo".into(), "x;y".into()]), "sudo 'x;y'");
+    }
+}

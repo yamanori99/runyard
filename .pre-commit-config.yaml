@@ -1,0 +1,16 @@
+# pre-commit (https://pre-commit.com): `pre-commit install` once in a checkout.
+# Gitleaks scans what is staged with .gitleaks.toml; check-public adds the operator's denylist
+# (RUNYARD_DENYLIST, else ~/.config/runyard/denylist.txt) and the Rust rules (docs/design.md, section 2.12).
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: check-public
+        name: check-public (denylist, site-specific values, Rust rules)
+        entry: cargo xtask check-public --worktree
+        language: system
+        pass_filenames: false
+        always_run: true

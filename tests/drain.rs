@@ -1,0 +1,383 @@
+//! `runyard host drain|restore|recover` against the Rust stand-ins for systemctl, journalctl and
+//! pgrep (testkit): a busy runner is waited for, an idle one is stopped at once, a timeout forces
+//! nothing, --force stops busy runners, restore brings every drained runner back, and the race
+//! between "idle" and "stopped" (a job assigned in that moment) neither cuts a job off silently
+//! nor leaves a runner frozen. The stand-in systemctl behaves like the first real host's
+//! (systemd 259): a stop leaves a frozen unit active and frozen and says nothing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+use testkit::{TempDir, fake_bin, path_with};
+
+const BIN: &str = env!("CARGO_BIN_EXE_runyard");
+
+struct Host {
+    t: TempDir,
+    path: String,
+}
+
+struct Run {
+    ok: bool,
+    out: String,
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+impl Host {
+    fn new(name: &str) -> Host {
+        let t = TempDir::new(&format!("drain-{name}"));
+        let bin = fake_bin(t.path(), &["systemctl", "journalctl", "pgrep"]);
+        let h = Host {
+            path: path_with(&bin),
+            t,
+        };
+        h.set("active", "actions.runner.a\nactions.runner.b\n");
+        for f in ["busy", "log", "frozen-units"] {
+            h.set(f, "");
+        }
+        h
+    }
+    fn p(&self, rel: &str) -> PathBuf {
+        self.t.path().join(rel)
+    }
+    fn set(&self, f: &str, text: &str) {
+        let p = self.p(f);
+        if let Some(d) = p.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        fs::write(&p, text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    }
+    fn get(&self, f: &str) -> String {
+        fs::read_to_string(self.p(f)).unwrap_or_default()
+    }
+    fn lines(&self, f: &str) -> Vec<String> {
+        self.get(f).lines().map(String::from).collect()
+    }
+    fn empty(&self, f: &str) -> bool {
+        self.get(f).trim().is_empty()
+    }
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .env("FAKE", self.t.path())
+            .env("PATH", &self.path)
+            .env("LAB_RUNNER_TESTING", "1")
+            .env("LAB_RUNNER_DRAIN_DIR", self.p("run"))
+            .env("LAB_RUNNER_DRAIN_LEGACY_DIR", self.p("legacy"))
+            .env("LAB_RUNNER_VAR", self.p("var"))
+            .env("LAB_RUNNER_BALANCE_LOCK", self.p("balance.lock"))
+            .env("LAB_RUNNER_LOCK", self.p("bootstrap.pid"))
+            .env("LAB_RUNNER_OS_DIR", self.p("os"))
+            .env("LAB_RUNNER_DRAIN_POLL", "0.2")
+            .env("LAB_RUNNER_RESTORE_WAIT", "0");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap_or_else(|e| panic!("{e}"));
+        Run {
+            ok: o.status.success(),
+            out: format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        }
+    }
+    fn drain(&self, timeout: &str) -> Run {
+        self.run(&["host", "drain", "--timeout", timeout], &[])
+    }
+    fn restore(&self) -> Run {
+        self.run(&["host", "restore"], &[])
+    }
+    /// A job in the runner's log of `unit`: started (no result) or completed with `result`.
+    fn job(&self, unit: &str, name: &str, result: Option<&str>) {
+        job_at(self.t.path(), unit, name, result);
+    }
+}
+
+fn job_at(dir: &Path, unit: &str, name: &str, result: Option<&str>) {
+    let now = String::from_utf8_lossy(
+        &Command::new("date")
+            .args(["-u", "+%Y-%m-%d %H:%M:%SZ"])
+            .output()
+            .map(|o| o.stdout)
+            .unwrap_or_default(),
+    )
+    .trim()
+    .to_string();
+    let line = match result {
+        None => format!("{now}: Running job: {name}\n"),
+        Some(r) => format!("{now}: Job {name} completed with result: {r}\n"),
+    };
+    let p = dir.join(format!("journal-{unit}"));
+    let mut text = fs::read_to_string(&p).unwrap_or_default();
+    text.push_str(&line);
+    let _ = fs::write(&p, text);
+}
+
+#[test]
+fn idle_runners_are_stopped_and_restored() {
+    let h = Host::new("idle");
+    assert!(h.drain("5").ok);
+    assert!(h.empty("active"), "idle runners are stopped");
+    assert!(
+        h.get("run/state").starts_with("updating since"),
+        "state says updating"
+    );
+    assert!(
+        h.get("log").contains("freeze actions.runner.a"),
+        "frozen before the stop"
+    );
+    assert!(
+        h.empty("frozen-units") && h.empty("run/frozen"),
+        "nothing stays frozen"
+    );
+    assert!(h.restore().ok);
+    assert_eq!(h.lines("active").len(), 2, "restore starts both again");
+    assert!(
+        !h.p("run/state").exists() && !h.p("run/drained").exists(),
+        "restore clears the state"
+    );
+}
+
+#[test]
+fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
+    let h = Host::new("busy");
+    h.set("busy", "gha-a\n");
+    let busy = h.p("busy");
+    let t = thread::spawn(move || {
+        thread::sleep(ms(700));
+        let _ = fs::write(busy, "");
+    });
+    let r = h.drain("10");
+    let _ = t.join();
+    assert!(h.empty("active"));
+    assert!(
+        r.out
+            .contains("waiting for the running job of actions.runner.a"),
+        "{}",
+        r.out
+    );
+    assert_eq!(
+        r.out.matches("waiting for the running job").count(),
+        1,
+        "said once, not once per poll"
+    );
+    assert!(
+        r.out
+            .contains("stopped actions.runner.b (idle; it takes no new job during the update)"),
+        "{}",
+        r.out
+    );
+    let first_stop = h.lines("log").into_iter().find(|l| l.starts_with("stop "));
+    assert_eq!(
+        first_stop.as_deref(),
+        Some("stop actions.runner.b"),
+        "the idle one is stopped first"
+    );
+}
+
+#[test]
+fn a_job_seen_only_in_the_runners_log_counts_as_busy() {
+    let h = Host::new("journal");
+    h.job("actions.runner.a", "build (1)", None);
+    let dir = h.t.path().to_path_buf();
+    let t = thread::spawn(move || {
+        thread::sleep(ms(700));
+        job_at(&dir, "actions.runner.a", "build (1)", Some("Succeeded"));
+    });
+    let r = h.drain("10");
+    let _ = t.join();
+    assert!(
+        r.out
+            .contains("waiting for the running job of actions.runner.a"),
+        "{}",
+        r.out
+    );
+    assert!(h.empty("active"));
+}
+
+#[test]
+fn a_timeout_forces_nothing() {
+    let h = Host::new("timeout");
+    h.set("busy", "gha-a\n");
+    let r = h.drain("1");
+    assert!(!r.ok, "timeout fails");
+    assert!(
+        h.lines("active").contains(&"actions.runner.a".to_string()),
+        "the busy runner keeps running"
+    );
+    assert!(
+        !h.lines("active").contains(&"actions.runner.b".to_string()),
+        "the idle one was stopped at once"
+    );
+    assert!(
+        r.out.contains("--force"),
+        "it says how to proceed: {}",
+        r.out
+    );
+    assert!(h.restore().ok);
+    assert_eq!(h.lines("active").len(), 2);
+}
+
+#[test]
+fn force_stops_a_busy_runner() {
+    let h = Host::new("force");
+    h.set("busy", "gha-a\n");
+    assert!(
+        h.run(&["host", "drain", "--timeout", "1", "--force"], &[])
+            .ok
+    );
+    assert!(h.empty("active"));
+}
+
+#[test]
+fn a_job_announced_while_frozen_is_seen_by_the_second_check() {
+    // job 149899093775 on 2026-12-11
+    let h = Host::new("race");
+    h.set("announce-on-freeze", "actions.runner.b\n");
+    let dir = h.t.path().to_path_buf();
+    let t = thread::spawn(move || {
+        thread::sleep(ms(1000));
+        job_at(&dir, "actions.runner.b", "slipped", Some("Succeeded"));
+    });
+    let r = h.drain("10");
+    let _ = t.join();
+    assert!(
+        r.out.contains("a job arrived just now; waiting for it"),
+        "{}",
+        r.out
+    );
+    assert!(
+        h.get("log").contains("thaw actions.runner.b"),
+        "thawed, not stopped"
+    );
+    assert!(h.empty("active") && h.empty("run/cancelled") && !r.out.contains("WARNING"));
+    assert!(
+        h.empty("frozen-units") && h.empty("run/frozen"),
+        "nothing stays frozen"
+    );
+}
+
+#[test]
+fn a_job_that_slipped_in_at_the_very_stop_is_reported_and_recorded() {
+    let h = Host::new("slip");
+    h.set("announce-on-stop", "actions.runner.a\n");
+    let r = h.drain("10");
+    assert!(
+        r.out
+            .contains("WARNING: actions.runner.a took the job \"slipped\""),
+        "{}",
+        r.out
+    );
+    assert!(h.get("run/cancelled").contains("actions.runner.a: slipped"));
+    let _ = h.restore();
+    assert!(
+        !h.empty("run/cancelled"),
+        "restore keeps that record (status shows it)"
+    );
+}
+
+#[test]
+fn recover_thaws_a_runner_left_frozen_by_a_killed_drain() {
+    let h = Host::new("killed");
+    h.set("busy", "gha-a\n");
+    h.set("frozen-units", "actions.runner.a\n");
+    h.set("run/frozen", "actions.runner.a\n");
+    h.set("run/state", "updating since 2000-01-01 pid 999999 1\n");
+    h.set("run/drained", "");
+    let _ = h.run(&["host", "recover"], &[]);
+    assert!(h.get("log").contains("thaw actions.runner.a"));
+    assert!(h.empty("frozen-units"));
+}
+
+// ---- frozen units and stops (first real host, systemd 259, 2026-12-11) ----
+
+#[test]
+fn every_runner_is_thawed_right_before_its_stop() {
+    let h = Host::new("thaw-stop");
+    assert!(h.drain("5").ok);
+    assert!(!h.get("log").contains("stop-while-frozen"));
+    let order: Vec<String> = h
+        .lines("log")
+        .into_iter()
+        .filter(|l| l.ends_with(" actions.runner.a"))
+        .filter_map(|l| l.split(' ').next().map(String::from))
+        .collect();
+    assert_eq!(order, ["freeze", "thaw", "stop"]);
+}
+
+#[test]
+fn a_unit_that_is_not_active_is_not_frozen() {
+    let h = Host::new("gone");
+    h.set(
+        "enabled",
+        "actions.runner.a\nactions.runner.b\nactions.runner.gone\n",
+    );
+    let r = h.drain("5");
+    assert!(!h.get("log").contains("freeze actions.runner.gone"));
+    assert!(!r.out.contains("could not freeze"), "{}", r.out);
+}
+
+#[test]
+fn a_stop_that_fails_is_not_reported_as_done() {
+    let mut h = Host::new("stop-fails");
+    // a wrapper in front of the stand-in refuses to stop runner b
+    let real = fake_bin(&h.p("real"), &["systemctl"]).join("systemctl");
+    let wrap = h.p("wrap");
+    let _ = fs::create_dir_all(&wrap);
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = stop ] && [ \"$2\" = actions.runner.b ]; then echo \"Job for $2 failed.\" >&2; exit 1; fi\nexec {} \"$@\"\n",
+        real.display()
+    );
+    fs::write(wrap.join("systemctl"), script).unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::set_permissions(
+        wrap.join("systemctl"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    );
+    h.path = format!("{}:{}", wrap.display(), h.path);
+    let r = h.drain("5");
+    assert!(!r.ok, "the drain fails: {}", r.out);
+    assert!(
+        r.out.contains(
+            "could not stop actions.runner.b: it is still active (Job for actions.runner.b failed.)"
+        ),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("\nstopped actions.runner.b"));
+    assert!(h.empty("frozen-units"), "not left frozen");
+    assert!(
+        !h.lines("run/drained")
+            .contains(&"actions.runner.b".to_string()),
+        "not recorded as stopped"
+    );
+}
+
+#[test]
+fn restore_thaws_a_runner_frozen_by_anything() {
+    let h = Host::new("restore-thaw");
+    h.set("frozen-units", "actions.runner.a\n");
+    let r = h.restore();
+    assert!(
+        r.out
+            .contains("thawed actions.runner.a: it was left frozen"),
+        "{}",
+        r.out
+    );
+    assert!(h.empty("frozen-units"));
+}
+
+#[test]
+fn the_recover_timer_thaws_a_frozen_runner_when_no_drain_is_under_way() {
+    let h = Host::new("recover-thaw");
+    h.set("frozen-units", "actions.runner.b\n");
+    let _ = h.run(&["host", "recover"], &[]);
+    assert!(h.get("log").contains("thaw actions.runner.b"));
+    assert!(h.empty("frozen-units"));
+}

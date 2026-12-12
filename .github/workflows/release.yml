@@ -1,0 +1,113 @@
+# Release: build runyard for the hosts (Linux x86-64, statically linked with musl, so it runs on
+# any of them without a toolchain) and for macOS on Apple silicon (aarch64), and publish them on
+# GitHub Releases with SHA256SUMS and a signed build provenance (artifact attestation).
+# Runs on a tag vX.Y.Z pushed by hand; the tag must equal the version in Cargo.toml, and each
+# binary must report the tagged commit. Meant for the public repository, whose GitHub-hosted
+# runners are free (a private repository would spend minutes, and its assets would need
+# credentials to download).
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: The tag is the version of Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "${TAG}" != "v${version}" ]]; then
+            echo "::error::tag ${TAG} is not the version of Cargo.toml (${version}); nothing is released"
+            exit 1
+          fi
+
+      - name: Test
+        if: runner.os == 'Linux'   # the tests drive Linux hosts; on macOS only --host and sync run
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --locked --release --target "${{ matrix.target }}" --bin runyard
+
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bin="target/${TARGET}/release/runyard"
+          # the binary says which commit it was built from: it must be the tagged one
+          got="$("${bin}" --version)"
+          want="runyard ${TAG#v} (${GITHUB_SHA:0:7})"
+          if [[ "${got}" != "${want}" ]]; then
+            echo "::error::${bin} --version says '${got}', expected '${want}'"
+            exit 1
+          fi
+          name="runyard-${TAG}-${TARGET}"
+          mkdir -p "dist/${name}"
+          cp "${bin}" "dist/${name}/runyard"
+          cp README.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          ls -l "dist/${name}.tar.gz"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runyard-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # create the release
+      id-token: write        # sign the build provenance
+      attestations: write    # store it
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "${TAG}" dist/*.tar.gz dist/SHA256SUMS --repo "${GITHUB_REPOSITORY}" --verify-tag --title "runyard ${TAG}" --generate-notes

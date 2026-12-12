@@ -1,0 +1,1714 @@
+//! End-to-end tests of the binary against a fake root and fake system commands.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+
+const TOKEN: &str = "AAAATESTTOKEN0123456789ZZ";
+
+struct Fake {
+    dir: PathBuf,
+}
+
+impl Fake {
+    fn new(name: &str) -> Fake {
+        let dir = std::env::temp_dir().join(format!("lab-runner-it-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::create_dir_all(dir.join("root")).unwrap();
+        Fake { dir }
+    }
+    /// ~/runyard as a git checkout whose origin is where the hosts fetch runyard from.
+    fn checkout(&self) {
+        let dir = self.dir.join("home/runyard");
+        fs::create_dir_all(&dir).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:example/runyard.git",
+            ][..],
+        ] {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(args)
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+    fn root(&self) -> PathBuf {
+        self.dir.join("root")
+    }
+    fn write(&self, rel: &str, text: &str) {
+        let p = self.root().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    fn tool(&self, name: &str, body: &str) {
+        let p = self.dir.join("bin").join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_runyard"))
+            .args(args)
+            .env("PATH", path)
+            .env("FAKE_DIR", &self.dir)
+            .env("HOME", self.dir.join("home"))
+            .env_remove("RUNYARD_DIR")
+            .env_remove("LAB_RUNNERS_DIR")
+            .env_remove("RUNYARD_FLEET")
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    }
+    fn host(&self) {
+        self.write(
+            "etc/lab-runner/lab-runner.conf",
+            "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MIN_FREE_GIB=1\n",
+        );
+        self.write(
+            "etc/os-release",
+            "ID=ubuntu\nVERSION_ID=\"26.04\"\nPRETTY_NAME=\"Ubuntu 26.04.1 LTS\"\n",
+        );
+        self.write("etc/hostname", "host-a\n");
+        self.write(
+            "proc/meminfo",
+            "MemTotal: 20000000 kB\nMemAvailable: 15000000 kB\n",
+        );
+        self.write("sys/class/hwmon/hwmon2/name", "coretemp\n");
+        self.write("sys/class/hwmon/hwmon2/temp1_input", "47000\n");
+        self.write("sys/class/hwmon/hwmon2/temp2_input", "52000\n");
+        self.write(
+            "etc/apt/apt.conf.d/20auto-upgrades",
+            "APT::Periodic::Unattended-Upgrade \"1\";\n",
+        );
+        self.write(
+            "opt/lab-runner/dist/actions-runner-linux-x64-2.339.0.tar.gz",
+            "x",
+        );
+        // the 0.7.0 layout: hook entry points that run the program of the release in use
+        for (h, a) in [
+            ("job-started.sh", "job-started"),
+            ("job-completed.sh", "job-completed"),
+        ] {
+            self.write(
+                &format!("opt/lab-runner/hooks/{h}"),
+                &format!("#!/bin/sh\n# Installed by lab-runner: runs the program of the release in use.\nexec /opt/lab-runner/current/bin/lab-runner hook {a} \"$@\"\n"),
+            );
+        }
+        self.write(
+            "opt/lab-runner/releases/20261211T120000Z-abc1234/bin/lab-runner",
+            "program",
+        );
+        self.write("usr/local/bin/lab-runner", "program");
+        std::os::unix::fs::symlink(
+            "releases/20261211T120000Z-abc1234",
+            self.root().join("opt/lab-runner/current"),
+        )
+        .unwrap();
+        // paper: registered and running; draft: created but never registered
+        let rd = "srv/lab-runner/paper/actions-runner";
+        self.write(
+            &format!("{rd}/.runner"),
+            "\u{feff}{\"agentName\":\"host-a-paper\",\"gitHubUrl\":\"https://github.com/example/paper-2026\"}",
+        );
+        self.write(&format!("{rd}/.credentials"), "{\"scheme\":\"OAuth\"}");
+        self.write(&format!("{rd}/.credentials_rsaparams"), "{\"d\":\"x\"}");
+        // installed by svc.sh before root-owned records existed: .service plus systemd's unit file
+        self.write(
+            &format!("{rd}/.service"),
+            "actions.runner.example-paper-2026.host-a-paper.service\n",
+        );
+        self.write(
+            "etc/systemd/system/actions.runner.example-paper-2026.host-a-paper.service",
+            "[Service]\nExecStart=/srv/lab-runner/paper/actions-runner/runsvc.sh\nUser=gha-paper\n",
+        );
+        self.write(
+            &format!("{rd}/.env"),
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/lab-runner/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/lab-runner/hooks/job-completed.sh\n",
+        );
+        fs::create_dir_all(self.root().join("srv/lab-runner/draft/actions-runner")).unwrap();
+        for n in 1..=16 {
+            self.write(&format!("var/lib/lab-runner/slots/slot-{n}"), "");
+        }
+        fs::create_dir_all(self.root().join("var/lib/lab-runner/jobs")).unwrap();
+        self.tool(
+            "systemctl",
+            r#"case "$1" in
+  show) printf 'ActiveState=active\nSubState=running\n' ;;
+  is-active) echo active ;;
+esac"#,
+        );
+        // a job process of the instance user runs (exit 1 would mean: none)
+        self.tool("pgrep", "exit 0");
+        self.tool(
+            "journalctl",
+            r#"cat <<'LOG'
+2026-12-11 08:00:01Z: Running job: test (1)
+2026-12-11 08:05:00Z: Job test (1) completed with result: Succeeded
+2026-12-11 08:06:00Z: Running job: test (2)
+LOG"#,
+        );
+        self.tool(
+            "timedatectl",
+            "printf 'Timezone=UTC\\nNTPSynchronized=yes\\n'",
+        );
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn root_arg(f: &Fake) -> String {
+    f.root().display().to_string()
+}
+
+#[test]
+fn status_lists_instances_and_jobs() {
+    let f = Fake::new("status");
+    f.host();
+    let (code, out, err) = f.run(&["--root", &root_arg(&f), "status", "--jobs", "5"]);
+    assert!(out.contains("host: host-a"), "{out}{err}");
+    assert!(
+        out.contains("memory: 14.3 GiB available of 19.1 GiB"),
+        "{out}"
+    );
+    assert!(out.contains("example/paper-2026"), "{out}");
+    assert!(
+        out.contains("busy: test (2) since 2026-12-11 08:06:00Z"),
+        "{out}"
+    );
+    assert!(
+        out.contains("test (1): Succeeded at 2026-12-11 08:05:00Z"),
+        "{out}"
+    );
+    // draft: no service and no registration, i.e. a removed instance whose files were kept;
+    // it is listed apart with the command that deletes it, and does not make the host unhealthy
+    assert!(out.contains("(removed)"), "{out}");
+    assert!(
+        out.contains("delete with: sudo runyard remove draft --purge"),
+        "{out}"
+    );
+    assert!(out.contains("still running"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn status_json() {
+    let f = Fake::new("json");
+    f.host();
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let inst = v["instances"].as_array().unwrap();
+    assert_eq!(inst.len(), 2);
+    // removed instances come last
+    assert_eq!(inst[0]["instance"], "paper");
+    assert_eq!(inst[0]["url"], "https://github.com/example/paper-2026");
+    assert_eq!(inst[1]["instance"], "draft");
+    assert_eq!(inst[1]["registration_error"], "not registered");
+}
+
+#[test]
+fn doctor_reports_each_check() {
+    let f = Fake::new("doctor");
+    f.host();
+    let (code, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[OK     ] os"), "{out}{err}");
+    assert!(
+        out.contains("Ubuntu 26.04.1 LTS (same release as ubuntu-latest)"),
+        "{out}"
+    );
+    assert!(out.contains("CPU 52 C (coretemp)"), "{out}");
+    assert!(out.contains("[SKIP   ] network"), "{out}");
+    assert!(out.contains("clock synchronized; time zone UTC"), "{out}");
+    assert!(
+        out.contains("registered to example/paper-2026 as host-a-paper"),
+        "{out}"
+    );
+    assert!(out.contains("cleanup hooks configured in .env"), "{out}");
+    // a removed instance (files kept) is a warning with the command that deletes it, not a failure
+    assert!(out.contains("[WARN   ] runner draft"), "{out}");
+    assert!(out.contains("runyard remove draft --purge"), "{out}");
+    assert!(!out.contains("[FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn doctor_flags_wrong_os_and_missing_hooks_and_heat() {
+    let f = Fake::new("doctor-bad");
+    f.host();
+    f.write(
+        "etc/os-release",
+        "ID=ubuntu\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\n",
+    );
+    fs::remove_file(f.root().join("opt/lab-runner/hooks/job-completed.sh")).unwrap();
+    f.write("sys/class/hwmon/hwmon2/temp2_input", "97000\n");
+    f.write("var/run/reboot-required", "");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[FAIL   ] os"), "{out}");
+    assert!(out.contains("expected Ubuntu 26.04"), "{out}");
+    assert!(out.contains("[FAIL   ] hook job-completed.sh"), "{out}");
+    assert!(out.contains("[FAIL   ] temperature"), "{out}");
+    assert!(out.contains("a reboot is required"), "{out}");
+}
+
+#[test]
+fn doctor_says_when_it_cannot_determine() {
+    let f = Fake::new("doctor-unknown");
+    f.host();
+    fs::remove_dir_all(f.root().join("sys")).unwrap();
+    f.tool("timedatectl", "echo 'Failed to connect to bus' >&2; exit 1");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[UNKNOWN] temperature"), "{out}");
+    assert!(
+        out.contains("could not determine (no coretemp or x86_pkg_temp sensor found)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("could not determine: Failed to connect to bus"),
+        "{out}"
+    );
+}
+
+#[test]
+fn add_and_remove_refuse_a_fake_root() {
+    let f = Fake::new("refuse");
+    f.host();
+    let (code, _, err) = f.run(&["--root", &root_arg(&f), "add", "o/r"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot be used with --root"), "{err}");
+    let (code, _, err) = f.run(&["--root", &root_arg(&f), "remove", "paper", "--yes"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot be used with --root"), "{err}");
+}
+
+#[test]
+fn bad_targets_are_rejected() {
+    let f = Fake::new("targets");
+    let (code, _, err) = f.run(&["--host", "h", "add", "not-a-repo"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("expected <owner>/<repo>"), "{err}");
+}
+
+/// --host: the token comes from gh, goes to the host on stdin, and never appears in any argument.
+#[test]
+fn remote_add_keeps_the_token_off_command_lines() {
+    let f = Fake::new("remote");
+    let log = f.dir.join("calls.log");
+    f.tool(
+        "gh",
+        &format!(
+            r#"echo "gh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *registration-token*) echo {TOKEN} ;;
+  "variable set"*) exit 0 ;;
+  *) exit 1 ;;
+esac"#
+        ),
+    );
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *mktemp*) cat > "$FAKE_DIR/uploaded"; printf /dev/shm/lab-runner-token.ABCDEFGH ;;
+esac
+exit 0"#,
+    );
+    let (code, out, err) = f.run(&[
+        "--host",
+        "host-a",
+        "add",
+        "example/paper-2026",
+        "--instance",
+        "paper",
+        "--set-runs-on",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        !calls.contains(TOKEN),
+        "token leaked into a command line:\n{calls}"
+    );
+    assert_eq!(
+        fs::read_to_string(f.dir.join("uploaded")).unwrap().trim(),
+        TOKEN
+    );
+    assert!(
+        calls
+            .contains("gh api -X POST repos/example/paper-2026/actions/runners/registration-token"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("ssh -t -- host-a sudo lab-runner add example/paper-2026 --instance paper --token-file /dev/shm/lab-runner-token.ABCDEFGH"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("rm -f /dev/shm/lab-runner-token.ABCDEFGH"),
+        "{calls}"
+    );
+    assert!(calls.contains(r#"gh variable set CI_RUNS_ON --repo example/paper-2026 --body ["self-hosted","Linux","X64","lab"]"#), "{calls}");
+    assert!(out.contains("its jobs now go to the lab runner"), "{out}");
+}
+
+#[test]
+fn remote_add_falls_back_to_the_host_prompt_without_gh_token() {
+    let f = Fake::new("remote-nogh");
+    f.tool("gh", "echo 'HTTP 403: Must have admin rights' >&2; exit 1");
+    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
+    let (code, _, err) = f.run(&["--host", "host-a", "add", "o/r", "--instance", "x"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("HTTP 403: Must have admin rights"), "{err}");
+    assert!(err.contains("the host will ask for it"), "{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(!calls.contains("--token-file"), "{calls}");
+    assert!(!calls.contains("mktemp"), "{calls}");
+}
+
+#[test]
+fn remote_remove_uses_the_host_record() {
+    let f = Fake::new("remote-rm");
+    f.tool(
+        "gh",
+        &format!(r#"echo "gh $*" >> "$FAKE_DIR/calls.log"; case "$*" in *remove-token*) echo {TOKEN} ;; *) exit 1 ;; esac"#),
+    );
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *"cat /etc/lab-runner/instances/paper.json"*) echo '{"url":"https://github.com/o/paper-repo"}' ;;
+  *mktemp*) cat > /dev/null; printf /dev/shm/lab-runner-token.ZZZZZZZZ ;;
+esac"#,
+    );
+    let (code, _, err) = f.run(&["--host", "host-a", "remove", "paper", "--purge"]);
+    assert_eq!(code, 0, "{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("repos/o/paper-repo/actions/runners/remove-token"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(
+            "sudo lab-runner remove paper --purge --token-file /dev/shm/lab-runner-token.ZZZZZZZZ"
+        ),
+        "{calls}"
+    );
+    assert!(!calls.contains(TOKEN), "{calls}");
+}
+
+#[test]
+fn remote_remove_releases_ci_runs_on_only_when_no_runner_is_left() {
+    for (left, deleted) in [("0", true), ("1", false)] {
+        let f = Fake::new(&format!("remote-rm-vars-{left}"));
+        f.tool(
+            "gh",
+            &format!(
+                r#"echo "gh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *remove-token*) echo {TOKEN} ;;
+  *"actions/runners --jq"*) echo {left} ;;
+  "variable delete CI_RUNS_ON --repo o/paper-repo") exit 0 ;;
+  *) exit 1 ;;
+esac"#
+            ),
+        );
+        f.tool(
+            "ssh",
+            r#"case "$*" in
+  *"cat /etc/lab-runner/instances/paper.json"*) echo '{"url":"https://github.com/o/paper-repo"}' ;;
+  *mktemp*) cat > /dev/null; printf /dev/shm/lab-runner-token.ZZZZZZZZ ;;
+esac"#,
+        );
+        let (code, out, err) = f.run(&["--host", "host-a", "remove", "paper", "--yes"]);
+        assert_eq!(code, 0, "{err}");
+        let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+        assert_eq!(
+            calls.contains("variable delete CI_RUNS_ON --repo o/paper-repo"),
+            deleted,
+            "{calls}"
+        );
+        if deleted {
+            assert!(out.contains("deleted its variable CI_RUNS_ON"), "{out}");
+        } else {
+            assert!(out.contains("CI_RUNS_ON is kept"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn doctor_warns_about_leftovers_in_admin_homes() {
+    let f = Fake::new("leftovers");
+    f.host();
+    f.write("etc/group", "sudo:x:27:operator\nadm:x:4:operator\n");
+    f.write(
+        "etc/passwd",
+        "operator:x:1000:1000::/home/operator:/bin/bash\n",
+    );
+    f.write(
+        "home/operator/.julia/compiled/v1.13/x.ji",
+        &"x".repeat(3 << 20),
+    );
+    f.write("home/operator/.bashrc", "");
+    f.write("home/operator/.cache/motd.legal-displayed", "");
+    f.write(
+        "var/tmp/lab-runner-scratch.0011223344aa/.lab-runner-scratch-pid",
+        "999999999",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[WARN   ] admin home operator"), "{out}");
+    assert!(out.contains("~/.julia (3 MiB)"), "{out}");
+    assert!(
+        !out.contains("~/.cache"),
+        "a near-empty ~/.cache must not be reported: {out}"
+    );
+    assert!(out.contains("[WARN   ] scratch"), "{out}");
+    fs::remove_dir_all(f.root().join("home/operator/.julia")).unwrap();
+    fs::remove_dir_all(f.root().join("var/tmp/lab-runner-scratch.0011223344aa")).unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[OK     ] admin home operator"), "{out}");
+    assert!(out.contains("[OK     ] scratch"), "{out}");
+}
+
+#[test]
+fn scratch_runs_a_command_and_deletes_everything() {
+    let f = Fake::new("scratch");
+    let base = f.dir.join("base");
+    fs::create_dir_all(&base).unwrap();
+    let script = "mkdir -p \"$JULIA_DEPOT_PATH/compiled\" \"$GOMODCACHE/m\" && echo data > \"$JULIA_DEPOT_PATH/compiled/x\" \
+                  && chmod 555 \"$GOMODCACHE/m\" && echo \"home=$HOME\" && echo \"tmp=$TMPDIR\" && exit 3";
+    let (code, out, err) = f.run(&[
+        "scratch",
+        "--dir",
+        &base.display().to_string(),
+        "--",
+        "sh",
+        "-c",
+        script,
+    ]);
+    assert_eq!(
+        code, 3,
+        "exit status of the command is passed through: {out}{err}"
+    );
+    assert!(
+        out.contains(&format!("home={}/lab-runner-scratch.", base.display())),
+        "{out}"
+    );
+    assert!(err.contains("deleted"), "{err}");
+    assert_eq!(
+        fs::read_dir(&base).unwrap().count(),
+        0,
+        "scratch directory left behind"
+    );
+}
+
+#[test]
+fn scratch_removes_leftovers_of_dead_sessions() {
+    let f = Fake::new("scratch-stale");
+    let base = f.dir.join("base");
+    let stale = base.join("lab-runner-scratch.deadbeef0000");
+    fs::create_dir_all(stale.join("home/.julia")).unwrap();
+    fs::write(stale.join(".lab-runner-scratch-pid"), "999999999").unwrap();
+    let live = base.join("lab-runner-scratch.a11ve0000000");
+    fs::create_dir_all(&live).unwrap();
+    fs::write(
+        live.join(".lab-runner-scratch-pid"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    let (code, _, err) = f.run(&[
+        "scratch",
+        "--dir",
+        &base.display().to_string(),
+        "--",
+        "true",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!stale.exists(), "{err}");
+    assert!(
+        live.exists(),
+        "a running session's directory must not be touched"
+    );
+    assert!(err.contains("left by an earlier session"), "{err}");
+}
+
+#[test]
+fn start_is_passed_to_the_host_and_refuses_a_fake_root() {
+    let f = Fake::new("start");
+    f.host();
+    let (code, _, err) = f.run(&["--root", &root_arg(&f), "start"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot be used with --root"), "{err}");
+    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
+    let (code, _, err) = f.run(&["--host", "host-a", "start", "paper"]);
+    assert_eq!(code, 0, "{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("ssh -t -- host-a sudo lab-runner start paper"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn doctor_explains_unsynchronized_clock() {
+    let f = Fake::new("ntp");
+    f.host();
+    f.tool(
+        "timedatectl",
+        "printf 'Timezone=UTC\\nNTP=no\\nNTPSynchronized=no\\n'",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("sudo timedatectl set-ntp true"), "{out}");
+    f.tool(
+        "timedatectl",
+        "printf 'Timezone=UTC\\nNTP=yes\\nNTPSynchronized=no\\n'",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("may block NTP or NTS"), "{out}");
+}
+
+#[test]
+fn init_prepares_a_host_in_order() {
+    let f = Fake::new("init");
+    f.tool("ssh-add", "exit 0");
+    f.tool(
+        "ssh-copy-id",
+        r#"echo "ssh-copy-id $*" >> "$FAKE_DIR/calls.log""#,
+    );
+    // key login fails the first time, so ssh-copy-id must run
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *BatchMode=yes*) exit 255 ;;
+esac
+exit 0"#,
+    );
+    // the hosts get runyard from where your own checkout came from (its origin)
+    f.checkout();
+    let (code, out, err) = f.run(&["--host", "host-a", "init"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(lines[0].contains("BatchMode=yes"), "{calls}");
+    assert!(lines[1].starts_with("ssh-copy-id host-a"), "{calls}");
+    assert!(
+        lines[2].starts_with("ssh -A -t -- host-a set -eu"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("git clone -q git@github.com:example/runyard.git"),
+        "{calls}"
+    );
+    assert!(calls.contains("api.github.com/meta"), "{calls}");
+    let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
+    assert!(
+        last.contains("ssh -t -- host-a sudo bash /opt/lab-runner/src/host/run-update.sh"),
+        "{calls}"
+    );
+    assert!(last.contains("sudo lab-runner doctor"), "{calls}");
+    assert!(
+        !last.contains(" -A "),
+        "agent forwarding must be limited to the git step: {last}"
+    );
+    assert!(out.contains("host-a is ready"), "{out}");
+}
+
+#[test]
+fn init_stops_without_a_key_in_the_agent() {
+    let f = Fake::new("init-noagent");
+    f.tool("ssh-add", "exit 1");
+    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
+    let (code, _, err) = f.run(&["--host", "host-a", "init"]);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("has no git remote 'origin'. Pass --repo-url"),
+        "{err}"
+    );
+    let url = "git@github.com:example/runyard.git";
+    let (code, _, err) = f.run(&["--host", "host-a", "init", "--repo-url", url]);
+    assert_eq!(code, 2);
+    assert!(err.contains("ssh-agent holds no key"), "{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(!calls.contains("-A"), "{calls}");
+}
+
+#[test]
+fn init_needs_host() {
+    let f = Fake::new("init-local");
+    let (code, _, err) = f.run(&["init"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("runyard init --host <name>"), "{err}");
+}
+
+#[test]
+fn doctor_fails_on_clock_skew_against_github() {
+    let f = Fake::new("skew");
+    f.host();
+    // GitHub's Date header says it is 9 hours earlier than this machine thinks (RTC in local time).
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*) printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u -d '-9 hours' '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[FAIL   ] clock vs GitHub"), "{out}");
+    assert!(out.contains("9h 00m ahead of GitHub"), "{out}");
+    f.tool(
+        "curl",
+        r#"printf 'HTTP/2 200\r\nDate: %s\r\n\r\n' "$(date -u '+%a, %d %b %Y %H:%M:%S GMT')""#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[OK     ] clock vs GitHub"), "{out}");
+}
+
+#[test]
+fn doctor_and_status_explain_a_rejected_runner() {
+    let f = Fake::new("rejected");
+    f.host();
+    f.tool(
+        "systemctl",
+        r#"case "$1" in
+  show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
+  is-active) echo active ;;
+esac"#,
+    );
+    f.tool(
+        "journalctl",
+        r#"cat <<'LOG'
+Started running service
+√ Connected to GitHub
+Failed to create a session. The runner registration has been deleted from the server, please re-configure.
+Runner listener exited with error code 1
+LOG"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("GitHub rejected its sign-in"), "{out}");
+    assert!(
+        out.contains("runyard add example/paper-2026 --reregister"),
+        "{out}"
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(out.contains("sign-in rejected by GitHub"), "{out}");
+}
+
+#[test]
+fn reregister_is_passed_to_the_host() {
+    let f = Fake::new("rereg");
+    f.tool("gh", "exit 1");
+    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
+    let (code, _, err) = f.run(&[
+        "--host",
+        "host-a",
+        "add",
+        "o/r",
+        "--instance",
+        "x",
+        "--reregister",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("sudo lab-runner add o/r --instance x --reregister"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn doctor_accepts_blocked_ntp_when_the_clock_is_right() {
+    let f = Fake::new("ntp-fallback");
+    f.host();
+    f.tool(
+        "timedatectl",
+        "printf 'Timezone=UTC\\nNTP=yes\\nNTPSynchronized=no\\nLocalRTC=no\\n'",
+    );
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*) printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[WARN   ] time"), "{out}");
+    assert!(out.contains("kept by the HTTPS fallback"), "{out}");
+    assert!(out.contains("[OK     ] clock vs GitHub"), "{out}");
+    // offline: the clock cannot be compared, so not being synchronized stays a failure
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[FAIL   ] time"), "{out}");
+}
+
+#[test]
+fn doctor_pretty_output_groups_and_folds() {
+    let f = Fake::new("pretty");
+    f.host();
+    f.tool(
+        "timedatectl",
+        "printf 'Timezone=UTC\\nNTP=yes\\nNTPSynchronized=no\\nLocalRTC=no\\n'",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--offline"]);
+    println!("{out}");
+    for sec in ["System", "Resources", "Network", "Time", "Runners"] {
+        assert!(
+            out.lines().any(|l| l == sec),
+            "section {sec} missing:\n{out}"
+        );
+    }
+    // a healthy runner is folded into one line; the broken one shows its problems only
+    let paper: Vec<&str> = out.lines().filter(|l| l.contains(" paper ")).collect();
+    assert_eq!(paper.len(), 1, "{out}");
+    assert!(paper[0].contains("example/paper-2026"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains(" draft ") && l.contains("not registered")),
+        "{out}"
+    );
+    // guidance goes to an indented second line
+    assert!(out.contains("\n      "), "{out}");
+    assert!(
+        out.trim_end().lines().last().unwrap().contains("failure"),
+        "{out}"
+    );
+    // no color codes when not on a terminal
+    assert!(!out.contains('\x1b'), "{out}");
+    let (_, verbose, _) = f.run(&["--root", &root_arg(&f), "doctor", "--offline", "--verbose"]);
+    assert!(
+        verbose.lines().filter(|l| l.contains(" paper ")).count() >= 3,
+        "{verbose}"
+    );
+}
+
+#[test]
+fn status_shows_a_drain_in_progress() {
+    let f = Fake::new("drain-status");
+    f.host();
+    f.tool(
+        "systemctl",
+        r#"case "$1" in
+  show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
+  is-active) echo inactive ;;
+esac"#,
+    );
+    f.write(
+        "var/lib/lab-runner/maintenance/state",
+        "updating since 2026-12-11 09:00:00Z\npid 4321\n",
+    );
+    f.write(
+        "proc/4321/cmdline",
+        "bash\0/opt/lab-runner/src/host/bootstrap.sh\0",
+    );
+    f.write(
+        "var/lib/lab-runner/maintenance/drained",
+        "actions.runner.example-paper-2026.host-a-paper.service\n",
+    );
+    let (_, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(
+        out.contains("maintenance: updating since 2026-12-11 09:00:00Z"),
+        "{out}{err}"
+    );
+    assert!(out.contains("stopped for update"), "{out}");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["maintenance"], "updating since 2026-12-11 09:00:00Z");
+    assert_eq!(v["instances"][0]["service"], "stopped for update");
+}
+
+/// ssh that answers the fetch script with the given LABRUNNER-STATE line and logs every call.
+fn fake_host_ssh(f: &Fake, head: &str, applied: &str) {
+    f.checkout();
+    f.tool("ssh-add", "exit 0");
+    f.tool(
+        "ssh",
+        &format!(
+            r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *"set -eu"*) echo "LABRUNNER-FETCH already at abc1234 Some commit"; echo "LABRUNNER-STATE {head} {applied}" ;;
+esac
+exit 0"#
+        ),
+    );
+}
+
+#[test]
+fn update_host_skips_bootstrap_when_nothing_changed() {
+    let f = Fake::new("update-same");
+    fake_host_ssh(&f, "abc1234def", "abc1234def");
+    let (code, out, err) = f.run(&["--host", "host-a", "update"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(!calls.contains("run-update.sh"), "{calls}");
+    assert!(calls.contains("sudo lab-runner doctor"), "{calls}");
+    assert!(out.contains("bootstrap skipped"), "{out}");
+    assert!(out.contains("host-a is up to date"), "{out}");
+}
+
+#[test]
+fn update_host_drains_through_bootstrap_when_changed() {
+    let f = Fake::new("update-new");
+    fake_host_ssh(&f, "bbbbbbbbbb", "aaaaaaaaaa");
+    let (code, out, err) = f.run(&[
+        "--host",
+        "host-a",
+        "update",
+        "--force",
+        "--drain-timeout",
+        "600",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
+    assert!(
+        last.contains("run-update.sh") && last.contains(" --force --drain-timeout 600 && "),
+        "{calls}"
+    );
+    // --full runs bootstrap even when the host is current
+    let f = Fake::new("update-full");
+    fake_host_ssh(&f, "abc1234def", "abc1234def");
+    let (code, _, _) = f.run(&["--host", "host-a", "update", "--full"]);
+    assert_eq!(code, 0);
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(calls.contains("run-update.sh"), "{calls}");
+}
+
+fn sh(dir: &std::path::Path, cmd: &str) {
+    let o = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{cmd}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn update_here_pulls_rebuilds_and_updates_installed_hosts() {
+    let f = Fake::new("update-local");
+    let g = "git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main";
+    sh(&f.dir, &format!("{g} init -q upstream"));
+    let up = f.dir.join("upstream");
+    fs::create_dir_all(up.join("host")).unwrap();
+    fs::create_dir_all(up.join("inventory")).unwrap();
+    fs::write(up.join("host/runner.lock"), "RUNNER_VERSION=2.339.0\n").unwrap();
+    fs::write(
+        up.join("inventory/hosts.md"),
+        "| Host | Role | State |\n|---|---|---|\n| host-a | runner | installed |\n| host-b | runner | not installed |\n",
+    )
+    .unwrap();
+    sh(&up, &format!("{g} add -A && {g} commit -q -m first"));
+    sh(&f.dir, "git clone -q upstream checkout");
+    sh(&up, &format!("{g} commit -q --allow-empty -m second"));
+    f.tool("cargo", r#"echo "cargo $*" >> "$FAKE_DIR/calls.log""#);
+    f.tool("gh", "echo v2.340.0");
+    fake_host_ssh(&f, "abc1234def", "abc1234def");
+    let checkout = f.dir.join("checkout").display().to_string();
+    let (code, out, err) = f.run(&["update", "--all", "--repo-dir", &checkout]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("checkout updated"), "{out}");
+    assert!(out.contains("second"), "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains(&format!(
+            "cargo install --locked --quiet --path {checkout}/cli"
+        )),
+        "{calls}"
+    );
+    assert!(
+        out.contains("actions/runner v2.340.0 is out; runner.lock pins 2.339.0"),
+        "{out}"
+    );
+    assert!(calls.contains("-- host-a"), "{calls}");
+    assert!(!calls.contains("host-b"), "{calls}");
+    assert!(out.contains("all 1 host(s) up to date: host-a"), "{out}");
+}
+
+#[test]
+fn update_here_needs_a_checkout() {
+    let f = Fake::new("update-nocheckout");
+    let missing = f.dir.join("nope").display().to_string();
+    let (code, _, err) = f.run(&["update", "--repo-dir", &missing]);
+    assert_eq!(code, 2);
+    assert!(err.contains("no runyard checkout at"), "{err}");
+    let (code, _, err) = f.run(&["--host", "host-a", "update", "--all"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("leave out --host"), "{err}");
+}
+
+#[test]
+fn doctor_and_status_show_job_slots() {
+    let f = Fake::new("slots");
+    f.host();
+    // paper holds slot 1 (live holder), draft waits, an old record is stale, slot 2 is leaked
+    f.write(
+        "var/lib/lab-runner/jobs/held-gha-paper",
+        "4242 1 999 2026-12-11T09:00:00Z\n",
+    );
+    f.write(
+        "proc/4242/cmdline",
+        "bash\0-c\0while ...\0lab-runner-slot-holder\0999\0",
+    );
+    f.write(
+        "var/lib/lab-runner/jobs/waiting-gha-draft",
+        "5555 2026-12-11T09:01:00Z\n",
+    );
+    f.write(
+        "proc/5555/cmdline",
+        "bash\0/opt/lab-runner/hooks/job-started.sh\0",
+    );
+    f.write(
+        "var/lib/lab-runner/jobs/held-gha-old",
+        "7777 3 888 2026-12-10T00:00:00Z\n",
+    );
+    let slot = |n: u32| f.root().join(format!("var/lib/lab-runner/slots/slot-{n}"));
+    let mut lock1 = Command::new("flock")
+        .arg(slot(1))
+        .args(["sleep", "20"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (_, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[OK     ] job slots"), "{out}{err}");
+    assert!(
+        out.contains("limit 2 concurrent job(s) (max-concurrent-jobs not set, default); 1 of 2 in use by gha-paper (slot 1)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("waiting: gha-draft since 2026-12-11T09:01:00Z"),
+        "{out}"
+    );
+    assert!(out.contains("stale record(s) of gha-old"), "{out}");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(out.contains("job slots: limit 2"), "{out}");
+    // draft is a removed instance in this fake, so the wait shows on the slot line only
+    assert!(
+        out.contains("waiting: gha-draft since 2026-12-11T09:01:00Z"),
+        "{out}"
+    );
+
+    let mut lock2 = Command::new("flock")
+        .arg(slot(2))
+        .args(["sleep", "20"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[WARN   ] job slots"), "{out}");
+    assert!(
+        out.contains("slot(s) 2 held by a process that is not a job's slot holder"),
+        "{out}"
+    );
+    let _ = lock1.kill();
+    let _ = lock2.kill();
+    let _ = lock1.wait();
+    let _ = lock2.wait();
+
+    f.write(
+        "etc/lab-runner/lab-runner.conf",
+        "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MAX_CONCURRENT_JOBS=two\n",
+    );
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[WARN   ] job slots"), "{out}");
+    assert!(out.contains("must be a number"), "{out}");
+    let _ = code;
+}
+
+#[test]
+fn an_interrupted_update_is_reported_loudly() {
+    for (name, state_file, drained_file, state) in [
+        (
+            "left-new",
+            "var/lib/lab-runner/maintenance/state",
+            "var/lib/lab-runner/maintenance/drained",
+            "draining since 2026-12-11 09:00:00Z\npid 4321\n",
+        ),
+        // written by the version that had the defect: in /run, without a pid
+        (
+            "left-old",
+            "run/lab-runner/maintenance",
+            "run/lab-runner/drained",
+            "draining since 2026-12-11 09:00:00Z\n",
+        ),
+    ] {
+        let f = Fake::new(name);
+        f.host();
+        f.tool(
+            "systemctl",
+            r#"case "$1" in
+  show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
+  is-active) echo inactive ;;
+esac"#,
+        );
+        // the update process (pid 4321) no longer exists
+        f.write(state_file, state);
+        f.write(
+            drained_file,
+            "actions.runner.example-paper-2026.host-a-paper.service\n",
+        );
+        let (code, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(out.contains("INTERRUPTED UPDATE"), "{out}");
+        assert!(out.contains("STOPPED by an interrupted update"), "{out}");
+        assert!(out.contains("sudo runyard start"), "{out}");
+        let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["maintenance_leftover"], true);
+        let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+        assert_eq!(code, 1);
+        assert!(out.contains("[FAIL   ] maintenance"), "{out}");
+        assert!(
+            out.contains("ended without starting its runners again"),
+            "{out}"
+        );
+        assert!(out.contains("host-a-paper.service"), "{out}");
+        // This host has no active recover timer (it came from an older version): nothing may
+        // promise that the timer brings the runners back.
+        assert!(!out.contains("recover.timer starts them"), "{out}");
+        assert!(out.contains("nothing starts them automatically"), "{out}");
+        let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+        assert!(!out.contains("recover.timer starts them"), "{out}");
+        // With the timer active, it is named.
+        f.tool(
+            "systemctl",
+            r#"case "$1" in
+  show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
+  is-active) case "$2" in lab-runner-recover.timer) echo active ;; *) echo inactive ;; esac ;;
+esac"#,
+        );
+        let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+        assert!(
+            out.contains("lab-runner-recover.timer starts them"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn update_follow_and_cancel_go_to_the_host_unit() {
+    let f = Fake::new("update-control");
+    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
+    let (code, _, err) = f.run(&["--host", "host-a", "update", "--follow"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, _) = f.run(&["--host", "host-a", "update", "--cancel"]);
+    assert_eq!(code, 0);
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("sudo bash /opt/lab-runner/src/host/run-update.sh --follow"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("sudo bash /opt/lab-runner/src/host/run-update.sh --cancel"),
+        "{calls}"
+    );
+    let (code, _, err) = f.run(&["update", "--cancel"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("are for a host"), "{err}");
+}
+
+#[test]
+fn doctor_finds_damaged_sign_in_files() {
+    let f = Fake::new("creds");
+    f.host();
+    // cut short by a power cut or a full disk
+    f.write(
+        "srv/lab-runner/paper/actions-runner/.credentials",
+        "{\"scheme\":\"OAu",
+    );
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("sign-in file .credentials is damaged"),
+        "{out}"
+    );
+    assert!(
+        out.contains("runyard add example/paper-2026 --reregister"),
+        "{out}"
+    );
+    fs::remove_file(
+        f.root()
+            .join("srv/lab-runner/paper/actions-runner/.credentials_rsaparams"),
+    )
+    .unwrap();
+    f.write(
+        "srv/lab-runner/paper/actions-runner/.credentials",
+        "{\"scheme\":\"OAuth\"}",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.contains("sign-in file .credentials_rsaparams is missing"),
+        "{out}"
+    );
+}
+
+#[test]
+fn version_names_the_commit() {
+    let f = Fake::new("version");
+    let (code, out, _) = f.run(&["--version"]);
+    assert_eq!(code, 0);
+    let v = out.trim();
+    assert!(
+        v.starts_with(concat!("runyard ", env!("CARGO_PKG_VERSION"), " (")),
+        "{v}"
+    );
+    assert!(v.ends_with(')'), "{v}");
+}
+
+#[test]
+fn doctor_flags_a_runner_registered_to_a_public_repository() {
+    let f = Fake::new("public-repo");
+    f.host();
+    // Without credentials GitHub answers 200 for a public repository and 404 for a private one.
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*) printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *api.github.com/repos/*) printf 200 ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("[FAIL   ] runner paper: repository")
+                && l.contains("is public")
+                && l.contains("runyard remove paper")),
+        "{out}"
+    );
+    assert_ne!(code, 0);
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*) printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *api.github.com/repos/*) printf 404 ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("[OK     ] runner paper: repository")
+                && l.contains("is not public")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_unit_name_planted_in_the_runner_directory_is_not_trusted() {
+    let f = Fake::new("planted-unit");
+    f.host();
+    f.tool(
+        "systemctl",
+        r#"echo "systemctl $*" >> "$FAKE_DIR/calls.log"
+case "$1" in
+  show) printf 'ActiveState=active\nSubState=running\n' ;;
+  is-active) echo active ;;
+esac"#,
+    );
+    let rd = "srv/lab-runner/paper/actions-runner";
+    // A job rewrote .service: an absolute path to a unit file it controls (systemctl enable
+    // would link it in and --now would start it as root).
+    f.write(
+        &format!("{rd}/.service"),
+        "/srv/lab-runner/paper/evil.service\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(!out.contains("evil"), "{out}");
+    // A valid-looking name whose unit file does not run as this instance's user.
+    f.write(&format!("{rd}/.service"), "actions.runner.other.service\n");
+    f.write(
+        "etc/systemd/system/actions.runner.other.service",
+        "[Service]\nUser=root\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(!out.contains("actions.runner.other"), "{out}");
+    // The root-owned record wins over whatever .service says.
+    f.write(
+        "etc/lab-runner/instances/paper.unit",
+        "actions.runner.lab-paper.service\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
+    assert!(
+        out.contains("actions.runner.lab-paper.service") || !out.contains("actions.runner.other"),
+        "{out}"
+    );
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap_or_default();
+    assert!(!calls.contains("evil"), "{calls}");
+    assert!(!calls.contains("actions.runner.other"), "{calls}");
+}
+
+#[test]
+fn a_reused_pid_does_not_make_a_dead_update_look_alive() {
+    let f = Fake::new("pid-reuse");
+    f.host();
+    // pid 4321 exists and its command line mentions bootstrap.sh, but it started at another time
+    // than the update that wrote the state: the PID was reused.
+    f.write(
+        "var/lib/lab-runner/maintenance/state",
+        "draining since 2026-12-11 09:00:00Z\npid 4321 1000\n",
+    );
+    f.write(
+        "var/lib/lab-runner/maintenance/drained",
+        "actions.runner.example-paper-2026.host-a-paper.service\n",
+    );
+    f.write("proc/4321/cmdline", "bash\0ci/bootstrap.sh\0");
+    f.write(
+        "proc/4321/stat",
+        "4321 (bash) S 1 4321 4321 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 999999 0 0\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(out.contains("INTERRUPTED UPDATE"), "{out}");
+    // the same process that wrote the state: still running
+    f.write(
+        "proc/4321/stat",
+        "4321 (bash) S 1 4321 4321 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1000 0 0\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(!out.contains("INTERRUPTED UPDATE"), "{out}");
+}
+
+#[test]
+fn a_job_cut_off_by_a_restart_is_not_shown_as_busy() {
+    let f = Fake::new("cut-off");
+    f.host();
+    // the journal's last job never finished, the service runs again, and no job process exists
+    f.tool("pgrep", "exit 1");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(!out.contains("busy: test (2)"), "{out}");
+    assert!(out.contains("the last job was cut off: test (2)"), "{out}");
+}
+
+#[test]
+fn config_set_changes_the_limit_atomically_and_status_shows_it() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fake::new("config");
+    f.host();
+    let conf = f.root().join("etc/lab-runner/lab-runner.conf");
+    fs::write(
+        &conf,
+        "# shared settings\nLAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MIN_FREE_GIB=1\nLAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
+    )
+    .unwrap();
+    fs::set_permissions(&conf, fs::Permissions::from_mode(0o640)).unwrap();
+    let before = fs::metadata(&conf).unwrap();
+    let r = root_arg(&f);
+    let (code, out, err) = f.run(&["--root", &r, "config", "set", "max-concurrent-jobs", "3"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("max-concurrent-jobs 2 -> 3"), "{out}");
+    assert!(
+        out.contains("idle runners go offline first and runners with a job keep it"),
+        "{out}"
+    );
+    let text = fs::read_to_string(&conf).unwrap();
+    assert_eq!(
+        text,
+        "# shared settings\nLAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MIN_FREE_GIB=1\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n"
+    );
+    let after = fs::metadata(&conf).unwrap();
+    assert_eq!(after.mode() & 0o7777, 0o640);
+    assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+    // no temporary file is left beside it
+    let left: Vec<_> = fs::read_dir(conf.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+        .collect();
+    assert!(left.is_empty());
+    let (_, out, _) = f.run(&["--root", &r, "config", "get", "max-concurrent-jobs"]);
+    assert_eq!(out.trim(), "3");
+    let (_, out, _) = f.run(&["--root", &r, "status"]);
+    assert!(
+        out.contains("limit 3 concurrent job(s) (max-concurrent-jobs)"),
+        "{out}"
+    );
+    let (_, out, _) = f.run(&["--root", &r, "doctor", "--plain", "--offline"]);
+    assert!(out.contains("limit 3 concurrent job(s)"), "{out}");
+    let (_, out, _) = f.run(&["--root", &r, "config", "list"]);
+    assert!(out.contains("max-concurrent-jobs  3"), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with("slot-wait-seconds ")
+            && l.contains(" 60 ")
+            && l.contains("(default)")),
+        "{out}"
+    );
+    // invalid keys and values change nothing
+    for bad in [
+        vec!["config", "set", "max-concurrent-jobs", "17"],
+        vec!["config", "set", "max-concurrent-jobs", "3; reboot"],
+        vec!["config", "set", "runner-root", "/tmp"],
+    ] {
+        let mut a = vec!["--root", r.as_str()];
+        a.extend(bad.iter().copied());
+        let (code, _, _) = f.run(&a);
+        assert_ne!(code, 0);
+        assert_eq!(fs::read_to_string(&conf).unwrap(), text);
+    }
+}
+
+#[test]
+fn config_set_over_ssh_checks_first() {
+    let f = Fake::new("config-remote");
+    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
+    let (code, _, _) = f.run(&[
+        "--host",
+        "host-a",
+        "config",
+        "set",
+        "max-concurrent-jobs",
+        "3",
+    ]);
+    assert_eq!(code, 0);
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("sudo lab-runner config set max-concurrent-jobs 3"),
+        "{calls}"
+    );
+    let (code, _, err) = f.run(&[
+        "--host",
+        "host-a",
+        "config",
+        "set",
+        "max-concurrent-jobs",
+        "x",
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("whole number"), "{err}");
+    assert_eq!(fs::read_to_string(f.dir.join("calls.log")).unwrap(), calls);
+}
+
+#[test]
+fn a_runner_waiting_for_a_seat_is_shown_and_not_a_failure() {
+    let f = Fake::new("seat");
+    f.host();
+    let unit = "actions.runner.example-paper-2026.host-a-paper.service";
+    f.write(&format!("run/lab-runner-seats/wait.{unit}"), "12.5\n");
+    f.tool(
+        "systemctl",
+        r#"case "$1" in
+  show) if [ "$2" = lab-runner-balance.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=activating\nSubState=start-pre\n'; fi ;;
+  is-active) if [ "$2" = -q ]; then [ "$3" = lab-runner-balance.service ]; exit; fi; if [ "$2" = lab-runner-balance.service ]; then echo active; exit 0; fi; echo activating; exit 3 ;;
+esac"#,
+    );
+    f.tool("pgrep", "exit 1");
+    let (code, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(
+        out.contains("0 active, 1 offline, waiting for a seat"),
+        "{out}{err}"
+    );
+    assert_eq!(code, 0, "{out}");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--verbose"]);
+    assert!(out.contains("offline, waiting for a seat"), "{out}");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.lines().any(|l| l.starts_with("[OK     ] runner paper")
+            && l.contains("offline on purpose, waiting for one of this host's seats")),
+        "{out}"
+    );
+    assert!(
+        out.lines().any(|l| l.starts_with("[OK     ] seats")
+            && l.contains("an idle runner gives its seat up after 30 s")),
+        "{out}"
+    );
+    // the balancer's look at queued jobs is shown; a token GitHub refuses is a warning
+    let demand = f.root().join("run/lab-runner-seats/demand.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::write(
+        &demand,
+        format!(
+            r#"{{"at": {now}, "groups": {{"actions.runner.example-paper-2026": {{"queued": 2, "oldest": 40}}}}, "repos": {{"actions.runner.example-paper-2026": "example/paper-2026"}}}}"#
+        ),
+    )
+    .unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(
+        out.contains("seats: to the repositories whose jobs are queued")
+            && out.contains("example/paper-2026 2 queued (oldest 40 s)"),
+        "{out}"
+    );
+    fs::write(
+        &demand,
+        format!(r#"{{"at": {now}, "groups": {{}}, "fallback": "GitHub rejected the read token for example"}}"#),
+    )
+    .unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("[WARN   ] seats") && l.contains("rejected the read token")),
+        "{out}"
+    );
+    fs::write(
+        &demand,
+        format!(r#"{{"at": {now}, "groups": {{}}, "fallback": "no read token for example (add one with: runyard token set example --host <host>)"}}"#),
+    )
+    .unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("[OK     ] seats") && l.contains("no read token")),
+        "{out}"
+    );
+    fs::remove_file(&demand).unwrap();
+    // a unit that is activating without waiting for a seat is not mistaken for one
+    fs::remove_file(f.root().join(format!("run/lab-runner-seats/wait.{unit}"))).unwrap();
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(!out.contains("waiting for a seat"), "{out}");
+    assert_eq!(code, 1, "{out}");
+    // without the balancer, runners still wait, but do not take turns: a warning
+    f.write(&format!("run/lab-runner-seats/wait.{unit}"), "12.5\n");
+    f.tool(
+        "systemctl",
+        r#"case "$1" in
+  show) printf 'ActiveState=activating\nSubState=start-pre\n' ;;
+  is-active) if [ "$2" = -q ]; then exit 1; fi; echo inactive; exit 3 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("[WARN   ] seats") && l.contains("do not take turns")),
+        "{out}"
+    );
+    // a runner unit whose drop-in predates seats is named
+    f.write(
+        &format!("etc/systemd/system/{unit}.d/lab-runner.conf"),
+        "[Service]\nNoNewPrivileges=yes\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.lines().any(|l| l.starts_with("[WARN   ] seats")
+            && l.contains(unit)
+            && l.contains("predates 0.8.0")),
+        "{out}"
+    );
+}
+
+/// ssh and gh for `sync`: the host's state comes from $FAKE_DIR/state, uploads are kept, and
+/// every call is logged.
+fn fake_sync(f: &Fake, state: &str) {
+    fs::write(f.dir.join("state"), state).unwrap();
+    f.tool("ssh-add", "exit 0");
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *LABRUNNER-VERSION*) cat "$FAKE_DIR/state" ;;
+  *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/lab-runner-token.UP$n ;;
+  *LABRUNNER-FETCH*|*"set -eu"*) echo "LABRUNNER-FETCH already at abc"; echo "LABRUNNER-STATE a b" ;;
+esac
+exit 0"#,
+    );
+    f.tool(
+        "gh",
+        &format!(
+            r#"echo "gh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *--jq\ .visibility*) echo private ;;
+  "variable get"*) echo "variable CI_RUNS_ON was not found" >&2; exit 1 ;;
+  "variable set"*|"variable delete"*) exit 0 ;;
+  *registration-token*|*remove-token*) echo {TOKEN} ;;
+  *) exit 1 ;;
+esac"#
+        ),
+    );
+    f.write(
+        "fleet.toml",
+        r#"
+[hosts.host-a]
+config = { max-concurrent-jobs = 3 }
+
+[[repo]]
+name = "acme/BetaRun-dev"
+"#,
+    );
+}
+
+/// The host state of the sync tests, with the host on this build's version.
+fn sync_state() -> String {
+    SYNC_STATE.replace(
+        "runyard 0.8.0",
+        &format!("runyard {}", env!("CARGO_PKG_VERSION")),
+    )
+}
+
+const SYNC_STATE: &str = "LABRUNNER-VERSION runyard 0.8.0 (abcdef1)
+LABRUNNER-RECORD acme.BetaRun-dev.1
+{\"instance\": \"acme.BetaRun-dev.1\", \"url\": \"https://github.com/acme/BetaRun-dev\"}
+LABRUNNER-RECORD old-1
+{\"instance\": \"old-1\", \"url\": \"https://github.com/acme/Gone\"}
+LABRUNNER-CONF
+LAB_RUNNER_MAX_CONCURRENT_JOBS=2
+";
+
+#[test]
+fn sync_without_apply_only_shows_the_plan() {
+    let f = Fake::new("sync-plan");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("fleet.toml");
+    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    for want in [
+        "config  max-concurrent-jobs: 2 -> 3",
+        "add     acme/BetaRun-dev: 3 runner(s) #1..3 (has #1)",
+        "remove  old-1 (acme/Gone, not declared for this host",
+        "delete  acme/Gone: CI_RUNS_ON",
+        "set     acme/BetaRun-dev: CI_RUNS_ON=",
+        "nothing was changed",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(!calls.contains("sudo"), "{calls}");
+    assert!(
+        !calls.contains("variable set") && !calls.contains("variable delete"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("token"),
+        "no token is asked for by a plan: {calls}"
+    );
+}
+
+#[test]
+fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
+    let f = Fake::new("sync-apply");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("fleet.toml");
+    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        !calls.contains(TOKEN),
+        "token leaked into a command line:\n{calls}"
+    );
+    // CI_RUNS_ON of the dropped repository goes before its runners
+    let del = calls
+        .find("gh variable delete CI_RUNS_ON --repo acme/Gone")
+        .expect(&calls);
+    let start = calls.find("sudo runyard host sync-start").expect(&calls);
+    assert!(del < start, "{calls}");
+    assert!(
+        calls.contains("gh variable set CI_RUNS_ON --repo acme/BetaRun-dev"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("ssh -t -- host-a runyard host sync-follow"),
+        "{calls}"
+    );
+    assert_eq!(calls.matches("sync-start").count(), 1, "{calls}");
+    // the job: the last upload
+    let ups: Vec<String> = (0..10)
+        .map(|n| f.dir.join(format!("up-{n}")))
+        .filter(|p| p.exists())
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    let job: serde_json::Value = serde_json::from_str(ups.last().unwrap()).unwrap();
+    let steps: Vec<&str> = job["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["do"].as_str().unwrap())
+        .collect();
+    assert_eq!(steps, ["config", "add", "remove"], "{job}");
+    assert_eq!(job["steps"][1]["count"], 3);
+    assert!(
+        job["steps"][1]["token"]
+            .as_str()
+            .unwrap()
+            .starts_with("/dev/shm/lab-runner-token.")
+    );
+    assert!(ups[..ups.len() - 1].iter().all(|u| u.trim() == TOKEN));
+    assert!(!ups.last().unwrap().contains(TOKEN));
+}
+
+#[test]
+fn sync_refuses_an_old_host_and_a_public_repository() {
+    let f = Fake::new("sync-refuse");
+    fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "lab-runner 0.7.2"));
+    let file = f.root().join("fleet.toml");
+    let (code, out, _) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("Update it first: runyard update --host host-a"),
+        "{out}"
+    );
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        !calls.contains("sudo")
+            && !calls.contains("variable set")
+            && !calls.contains("variable delete"),
+        "{calls}"
+    );
+
+    let g = Fake::new("sync-public");
+    fake_sync(&g, &sync_state());
+    g.tool(
+        "gh",
+        r#"echo "gh $*" >> "$FAKE_DIR/calls.log"; echo public"#,
+    );
+    let file = g.root().join("fleet.toml");
+    let (code, out, _) = g.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("acme/BetaRun-dev is public"), "{out}");
+    let calls = fs::read_to_string(g.dir.join("calls.log")).unwrap();
+    assert!(!calls.contains("ssh"), "{calls}");
+}
+
+/// A misspelt or invalid line in the settings file is a failure that names it, not silently ignored.
+#[test]
+fn doctor_refuses_unknown_and_invalid_settings() {
+    let f = Fake::new("settings");
+    f.host();
+    fs::write(
+        f.root().join("etc/lab-runner/lab-runner.conf"),
+        "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MAX_CONCURENT_JOBS=3\nLAB_RUNNER_SLOT_WAIT_SECONDS=9999\n",
+    )
+    .unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("[FAIL   ] settings"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        line.contains("unknown setting LAB_RUNNER_MAX_CONCURENT_JOBS (misspelt? it is ignored)"),
+        "{line}"
+    );
+    assert!(
+        line.contains(
+            "LAB_RUNNER_SLOT_WAIT_SECONDS: slot-wait-seconds must be between 0 and 3600, not 9999"
+        ),
+        "{line}"
+    );
+    fs::write(
+        f.root().join("etc/lab-runner/lab-runner.conf"),
+        "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n",
+    )
+    .unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[OK     ] settings"), "{out}");
+}

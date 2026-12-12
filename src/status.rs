@@ -1,0 +1,896 @@
+//! `runyard status`: every instance on this host, its service and its recent jobs.
+
+use crate::instance::{self, Instance, Job};
+use crate::sys::{self, Host};
+
+pub struct Row {
+    pub inst: Instance,
+    pub service: String,
+    pub state: String,
+    pub last: String,
+    pub jobs: Vec<Job>,
+}
+
+/// An instance without registration and service: `remove` without --purge left its user and files.
+/// One row per repository: how many runners, how many are up, busy or waiting, and the newest
+/// finished job. Removed instances get one row of their own.
+fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
+    let mut groups: Vec<(String, Vec<&Row>)> = vec![];
+    for r in rows {
+        let key = if is_removed(&r.inst) {
+            "(removed)".to_string()
+        } else {
+            r.inst.target_display()
+        };
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.1.push(r),
+            None => groups.push((key, vec![r])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(repo, rs)| {
+            let n = rs.len();
+            if repo == "(removed)" {
+                let names: Vec<&str> = rs.iter().map(|r| r.inst.name.as_str()).collect();
+                return [
+                    repo,
+                    n.to_string(),
+                    "removed (user and files kept)".into(),
+                    names
+                        .iter()
+                        .map(|n| format!("delete with: sudo runyard remove {n} --purge"))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                    String::new(),
+                ];
+            }
+            let active = rs
+                .iter()
+                .filter(|r| r.service.starts_with("active"))
+                .count();
+            let paused = rs.iter().filter(|r| r.service == PAUSED).count();
+            let service = if active == n {
+                if n == 1 {
+                    "active".to_string()
+                } else {
+                    format!("active (all {n})")
+                }
+            } else if active + paused == n {
+                format!("{active} active, {paused} {PAUSED}")
+            } else {
+                let bad: Vec<String> = rs
+                    .iter()
+                    .filter(|r| !r.service.starts_with("active") && r.service != PAUSED)
+                    .map(|r| format!("{}: {}", r.inst.name, r.service))
+                    .collect();
+                let p = if paused > 0 {
+                    format!(", {paused} {PAUSED}")
+                } else {
+                    String::new()
+                };
+                format!("{active} of {n} active{p}; {}", bad.join("; "))
+            };
+            // Anything but a plain idle runner is shown as it is (busy with its job, waiting for a
+            // slot, a cut-off job), so the running work is visible without --verbose.
+            let mut parts: Vec<String> = rs
+                .iter()
+                .filter(|r| !plain_idle(r) && r.state != PAUSED)
+                .map(|r| r.state.clone())
+                .collect();
+            if paused > 0 {
+                parts.push(format!("{paused} {PAUSED}"));
+            }
+            let idle = rs.iter().filter(|r| plain_idle(r)).count();
+            if idle > 0 {
+                parts.push(format!("{idle} idle"));
+            }
+            let last = rs
+                .iter()
+                .flat_map(|r| r.jobs.iter())
+                .filter(|j| j.result.is_some())
+                .max_by(|a, b| a.finished.cmp(&b.finished))
+                .map(|j| {
+                    format!(
+                        "{}: {} at {}",
+                        j.name,
+                        j.result.as_deref().unwrap_or("?"),
+                        j.finished.as_deref().unwrap_or("?")
+                    )
+                })
+                .unwrap_or_else(|| "none found".into());
+            [repo, n.to_string(), service, parts.join(", "), last]
+        })
+        .collect()
+}
+
+pub const PAUSED: &str = "offline, waiting for a seat";
+/// A runner whose processes are held by the cgroup freezer.
+pub const FROZEN: &str = "FROZEN";
+
+/// The runner unit waits in its ExecStartPre for one of the host's seats (host/seats.rs): it is
+/// offline on purpose while as many runners as the job limit are online. Not a fault.
+pub fn waiting_for_seat(host: &Host, unit: &str, service: &str) -> bool {
+    service.starts_with("activating")
+        && host
+            .p(format!("/run/lab-runner-seats/wait.{unit}"))
+            .exists()
+}
+
+fn plain_idle(r: &Row) -> bool {
+    r.state == "idle" || r.state.starts_with("idle (no job")
+}
+
+pub fn is_removed(inst: &Instance) -> bool {
+    inst.unit.is_none() && inst.registration.is_err()
+}
+
+fn describe(inst: &Instance, journal_lines: usize) -> Row {
+    let (service, jobs, jobs_err) = match &inst.unit {
+        None if is_removed(inst) => (
+            "removed (user and files kept)".to_string(),
+            vec![],
+            Some("removed".to_string()),
+        ),
+        None => (
+            "not installed".to_string(),
+            vec![],
+            Some("no service".to_string()),
+        ),
+        Some(unit) => {
+            let service = match instance::service_state(unit) {
+                Ok(s) if s.active != "active" && instance::rejected_by_github(unit) => {
+                    format!(
+                        "{} ({}): sign-in rejected by GitHub, run runyard doctor",
+                        s.active, s.sub
+                    )
+                }
+                Ok(s) => format!("{} ({})", s.active, s.sub),
+                Err(e) => format!("unknown: {e}"),
+            };
+            match instance::recent_jobs(unit, journal_lines) {
+                Ok(j) => (service, j, None),
+                Err(e) => (service, vec![], Some(e)),
+            }
+        }
+    };
+    let (mut state, last) = summarize(&jobs, jobs_err.as_deref(), journal_lines);
+    state = settle_state(state, &service);
+    // The journal shows a job without its end when the service was stopped or restarted during
+    // it. If the service runs but no job process does, that job is over.
+    if state.starts_with("busy: ") && !worker_running(&inst.user()) {
+        state = format!(
+            "idle (the last job was cut off: {})",
+            state.trim_start_matches("busy: ")
+        );
+    }
+    Row {
+        inst: inst.clone(),
+        service,
+        state,
+        last,
+        jobs,
+    }
+}
+
+/// Is a job process (Runner.Worker) of this user running? Unknown counts as yes.
+fn worker_running(user: &str) -> bool {
+    match std::process::Command::new("pgrep")
+        .args(["-u", user, "-f", "Runner.Worker"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(s) => s.code() != Some(1),
+        Err(_) => true,
+    }
+}
+
+/// A job that the log shows as started but never finished is running only while the service is:
+/// once the service is down, the job was cut off (GitHub reports it failed or cancelled).
+pub fn settle_state(state: String, service: &str) -> String {
+    match state.strip_prefix("busy: ") {
+        Some(job) if !service.starts_with("active") => {
+            let job = job.replacen(" since ", ", started ", 1);
+            format!("not running (job cut off when the service stopped: {job})")
+        }
+        _ => state,
+    }
+}
+
+/// Current state and last finished job, in words.
+pub fn summarize(jobs: &[Job], err: Option<&str>, journal_lines: usize) -> (String, String) {
+    if let Some(e) = err {
+        return ("unknown".into(), format!("could not read jobs: {e}"));
+    }
+    let state = match jobs.last() {
+        Some(j) if j.result.is_none() => format!("busy: {} since {}", j.name, j.started),
+        Some(_) => "idle".into(),
+        None => {
+            "idle (no job in the last {n} log lines)".replace("{n}", &journal_lines.to_string())
+        }
+    };
+    let last = jobs
+        .iter()
+        .rev()
+        .find(|j| j.result.is_some())
+        .map(|j| {
+            format!(
+                "{}: {} at {}",
+                j.name,
+                j.result.as_deref().unwrap_or("?"),
+                j.finished.as_deref().unwrap_or("?")
+            )
+        })
+        .unwrap_or_else(|| "none found".into());
+    (state, last)
+}
+
+pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i32, String> {
+    let conf = host.conf()?;
+    let instances = instance::discover(host)?;
+    let mut rows: Vec<Row> = instances.iter().map(|i| describe(i, 2000)).collect();
+    // Grouped by repository (several runners serve one repository), removed instances last.
+    rows.sort_by_key(|r| {
+        (
+            is_removed(&r.inst),
+            r.inst.target_display(),
+            crate::names::member_number(
+                r.inst.name.rsplit_once('-').map(|x| x.0).unwrap_or(""),
+                &r.inst.name,
+            )
+            .unwrap_or(0),
+            r.inst.name.clone(),
+        )
+    });
+    for r in rows.iter_mut().filter(|r| is_removed(&r.inst)) {
+        r.state = format!("delete with: sudo runyard remove {} --purge", r.inst.name);
+        r.last = String::new();
+    }
+    let maint = maintenance(host);
+    for r in rows.iter_mut() {
+        if let Some(u) = &r.inst.unit
+            && let Ok(st) = instance::service_state(u)
+            && st.frozen()
+        {
+            r.service = format!("{} ({}), takes no job", st.active, st.freezer);
+            r.state = format!("{FROZEN}: sudo runyard start {}", r.inst.name);
+            continue;
+        }
+        if let Some(u) = &r.inst.unit
+            && waiting_for_seat(host, u, &r.service)
+        {
+            r.service = PAUSED.into();
+            r.state = PAUSED.into();
+        }
+        if let Some(since) = crate::slots::waiting_since(host, &r.inst.user()) {
+            r.state = format!("waiting for a slot since {since}");
+        }
+        if let Some(u) = &r.inst.unit
+            && maint.drained.iter().any(|d| d == u)
+            && !r.service.starts_with("active")
+        {
+            r.service = if maint.live {
+                "stopped for update".into()
+            } else {
+                LEFT_STOPPED.into()
+            };
+        }
+    }
+    let space = sys::disk_space(&host.p(conf.runner_root()));
+    let mem = std::fs::read_to_string(host.p("/proc/meminfo"))
+        .ok()
+        .and_then(|t| sys::parse_meminfo(&t));
+
+    if json {
+        let v = serde_json::json!({
+            "host": hostname(host),
+            "disk_free_bytes": space.map(|s| s.0),
+            "disk_total_bytes": space.map(|s| s.1),
+            "min_free_gib": conf.min_free_gib(),
+            "maintenance": maint.text,
+            "maintenance_leftover": maint.leftover(),
+            "job_slots": crate::slots::doctor(host, &conf).detail,
+            "instances": rows.iter().map(|r| serde_json::json!({
+                "instance": r.inst.name,
+                "user": r.inst.user(),
+                "url": r.inst.registration.as_ref().ok().map(|x| x.url.clone()),
+                "runner_name": r.inst.registration.as_ref().ok().map(|x| x.runner_name.clone()),
+                "registration_error": r.inst.registration.as_ref().err(),
+                "unit": r.inst.unit,
+                "service": r.service,
+                "state": r.state,
+                "last_job": r.last,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{v:#}");
+        return Ok(0);
+    }
+
+    let st = crate::ui::Style::detect();
+    println!("host: {}", hostname(host));
+    if maint.leftover() {
+        println!(
+            "{}",
+            st.red(&format!(
+                "INTERRUPTED UPDATE: an update ({}) ended without starting its runners again. {}",
+                maint.text.as_deref().unwrap_or("state unknown"),
+                recovery_hint()
+            ))
+        );
+    } else if let Some(m) = &maint.text {
+        println!(
+            "{}",
+            st.yellow(&format!(
+                "maintenance: {m} (an update is running; new jobs wait on GitHub; runners come back when it ends)"
+            ))
+        );
+    }
+    match space {
+        Some((free, total)) => println!(
+            "disk: {:.1} GiB free of {:.1} GiB under {} (jobs refuse to start below {} GiB)",
+            sys::gib(free),
+            sys::gib(total),
+            conf.runner_root(),
+            conf.min_free_gib()
+        ),
+        None => println!(
+            "disk: could not determine free space under {}",
+            conf.runner_root()
+        ),
+    }
+    match mem {
+        Some((avail, total)) => println!(
+            "memory: {:.1} GiB available of {:.1} GiB",
+            sys::gib(avail),
+            sys::gib(total)
+        ),
+        None => println!("memory: could not determine"),
+    }
+    println!("job slots: {}", crate::slots::doctor(host, &conf).detail);
+    if crate::host::balance::enabled(&conf).is_some() {
+        let d = crate::host::demand::load(&host.p("/run/lab-runner-seats/demand.json"));
+        let (line, problem) =
+            crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
+        let line = format!("seats: {line}");
+        println!("{}", if problem { st.yellow(&line) } else { line });
+        if let Some(u) =
+            crate::host::demand::unserved_summary(d.as_ref(), crate::host::demand::now_epoch())
+        {
+            println!(
+                "{}",
+                st.yellow(&format!("repositories without runners: {u}"))
+            );
+        }
+        if let Some(o) =
+            crate::host::demand::org_summary(d.as_ref(), crate::host::demand::now_epoch())
+        {
+            println!("{}", st.red(&format!("organization runners: {o}")));
+        }
+    }
+    if let Some(line) = os_update_line(host, &conf) {
+        println!("OS maintenance: {line}");
+    }
+    if !host.is_fake() {
+        if let Some(line) = crate::host::sync_job::summary() {
+            println!("{line}");
+        }
+        let pending = crate::host::sync_job::deregister_pending();
+        if !pending.is_empty() {
+            println!(
+                "{}",
+                st.yellow(&format!(
+                    "removed here, still registered on GitHub: {} (the next `runyard sync --apply` deletes them; GitHub drops them by itself after 14 days offline)",
+                    pending
+                        .iter()
+                        .map(|(i, _, _)| i.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            );
+        }
+    }
+    let p = crate::host::Paths::get();
+    let cancelled = if host.is_fake() {
+        vec![]
+    } else {
+        crate::host::drain::cancelled(&p)
+    };
+    if !cancelled.is_empty() {
+        let skip = cancelled.len().saturating_sub(3);
+        println!(
+            "{}",
+            st.yellow("jobs cancelled because a runner was stopped as it took them (re-run them on GitHub):")
+        );
+        for c in cancelled.iter().skip(skip) {
+            println!("  {c}");
+        }
+    }
+    println!();
+    if rows.is_empty() {
+        println!(
+            "no runner instances under {} (add one with: sudo runyard add <owner>/<repo>)",
+            conf.runner_root()
+        );
+        return Ok(0);
+    }
+    let mut prev_repo = String::new();
+    let table: Vec<[String; 5]> = if !verbose {
+        group_rows(&rows)
+    } else {
+        rows.iter()
+            .map(|r| {
+                let repo = r.inst.target_display();
+                let shown = if repo == prev_repo && !is_removed(&r.inst) {
+                    String::new()
+                } else {
+                    repo.clone()
+                };
+                prev_repo = repo;
+                [
+                    shown,
+                    r.inst.display_name(),
+                    r.service.clone(),
+                    r.state.clone(),
+                    r.last.clone(),
+                ]
+            })
+            .collect()
+    };
+    let paint = |col: usize, text: &str| -> String { paint_cell(st, col, text) };
+    print_table_styled(
+        &[
+            "REPOSITORY",
+            if verbose { "RUNNER" } else { "RUNNERS" },
+            "SERVICE",
+            "STATE",
+            "LAST FINISHED JOB",
+        ],
+        &table,
+        st,
+        Some(&paint),
+    );
+    if show_jobs > 0 {
+        for r in &rows {
+            println!();
+            println!("recent jobs of {} (newest last):", r.inst.name);
+            if r.jobs.is_empty() {
+                println!("  none found in the runner log");
+            }
+            let skip = r.jobs.len().saturating_sub(show_jobs);
+            for j in r.jobs.iter().skip(skip) {
+                match (&j.result, &j.finished) {
+                    (Some(res), Some(f)) => println!(
+                        "  {} | started {} | finished {} | {}",
+                        j.name, j.started, f, res
+                    ),
+                    _ => println!(
+                        "  {} | started {} | still running (or its end was not logged)",
+                        j.name, j.started
+                    ),
+                }
+            }
+        }
+    }
+    let unhealthy = rows.iter().any(|r| {
+        !r.service.starts_with("active")
+            && r.service != "stopped for update"
+            && r.service != PAUSED
+            && !is_removed(&r.inst)
+    }) || maint.leftover();
+    Ok(if unhealthy { 1 } else { 0 })
+}
+
+/// The drain state written by the drain (host/drain.rs).
+pub struct Maintenance {
+    /// "draining since ...", "updating since ...".
+    pub text: Option<String>,
+    /// Runner units stopped by the update.
+    pub drained: Vec<String>,
+    /// The update that wrote the state is still running. False with state present means that an
+    /// update died without bringing its runners back.
+    pub live: bool,
+}
+
+impl Maintenance {
+    pub fn present(&self) -> bool {
+        self.text.is_some() || !self.drained.is_empty()
+    }
+    pub fn leftover(&self) -> bool {
+        self.present() && !self.live
+    }
+}
+
+pub const MAINT_DIR: &str = "/var/lib/lab-runner/maintenance";
+/// Where versions before 2026-12-11 kept the state.
+pub const MAINT_LEGACY_DIR: &str = "/run/lab-runner";
+
+fn lines_of(p: std::path::PathBuf) -> Vec<String> {
+    std::fs::read_to_string(p)
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn maintenance(host: &Host) -> Maintenance {
+    let state = lines_of(host.p(MAINT_DIR).join("state"));
+    let legacy = lines_of(host.p(MAINT_LEGACY_DIR).join("maintenance"));
+    // "pid N START": START (field 22 of /proc/N/stat) tells a reused PID apart; older versions
+    // wrote only N.
+    let (pid, start) = state
+        .iter()
+        .find_map(|l| l.strip_prefix("pid "))
+        .map(|r| {
+            let mut w = r.split_whitespace();
+            (w.next().map(String::from), w.next().map(String::from))
+        })
+        .unwrap_or((None, None));
+    let pid = pid.filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    let live = pid.as_deref().is_some_and(|p| {
+        let cmd_ok = std::fs::read(host.p(format!("/proc/{p}/cmdline"))).is_ok_and(|b| {
+            let args: Vec<String> = b
+                .split(|c| *c == 0)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            crate::host::is_owner_cmdline(&args)
+        });
+        let start_ok = match &start {
+            None => true,
+            Some(s) => proc_start(host, p).as_deref() == Some(s.as_str()),
+        };
+        cmd_ok && start_ok
+    });
+    let text = state
+        .iter()
+        .find(|l| !l.starts_with("pid "))
+        .or(legacy.first())
+        .cloned();
+    let mut drained = lines_of(host.p(MAINT_DIR).join("drained"));
+    for u in lines_of(host.p(MAINT_LEGACY_DIR).join("drained")) {
+        if !drained.contains(&u) {
+            drained.push(u);
+        }
+    }
+    Maintenance {
+        text,
+        drained,
+        live,
+    }
+}
+
+/// Start time of a process (field 22 of /proc/<pid>/stat, after the command name in parentheses).
+fn proc_start(host: &Host, pid: &str) -> Option<String> {
+    let stat = std::fs::read_to_string(host.p(format!("/proc/{pid}/stat"))).ok()?;
+    let rest = &stat[stat.rfind(") ")? + 2..];
+    rest.split_whitespace().nth(19).map(String::from)
+}
+
+/// After `runyard start` brought every runner back: forget the state of an update that died.
+pub fn clear_leftover(host: &Host) {
+    for f in [
+        host.p(MAINT_DIR).join("frozen"),
+        host.p(MAINT_DIR).join("state"),
+        host.p(MAINT_DIR).join("drained"),
+        host.p(MAINT_LEGACY_DIR).join("maintenance"),
+        host.p(MAINT_LEGACY_DIR).join("drained"),
+    ] {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// What brings back runners an interrupted update left stopped, as one sentence. Hosts that last
+/// ran an update older than 0.3.0 do not have lab-runner-recover.timer, so it is named only when
+/// it is active.
+pub fn recovery_hint() -> String {
+    let o = crate::sys::capture("systemctl", &["is-active", "lab-runner-recover.timer"]);
+    if o.stdout.trim() == "active" {
+        "lab-runner-recover.timer starts them within 2 minutes; to do it now: sudo runyard start"
+            .into()
+    } else {
+        "nothing starts them automatically here (lab-runner-recover.timer is not active on this host). \
+         Update the host, which starts every enabled runner when it ends (runyard update --host <host>), \
+         or start them now: sudo runyard start"
+            .into()
+    }
+}
+
+pub const LEFT_STOPPED: &str = "STOPPED by an interrupted update";
+
+pub fn hostname(host: &Host) -> String {
+    std::fs::read_to_string(host.p("/etc/hostname"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "(unknown)".into())
+}
+
+/// Color a table cell by what each of its parts means (crate::ui::Tone). A grouped cell such as
+/// "1 active, 2 offline, waiting for a seat" is colored part by part.
+pub fn paint_cell(st: crate::ui::Style, col: usize, text: &str) -> String {
+    let body = text.trim_end();
+    let pad = text.get(body.len()..).unwrap_or("");
+    let painted: String = segments(col, body)
+        .into_iter()
+        .map(|(sep, part, tone)| format!("{sep}{}", st.tone(tone, part)))
+        .collect();
+    format!("{painted}{pad}")
+}
+
+/// Split a cell into (separator before, part, tone). A piece that does not start a known part
+/// (a job name with a comma, the rest of "offline, waiting for a seat") stays with the one before.
+pub fn segments(col: usize, text: &str) -> Vec<(&str, &str, crate::ui::Tone)> {
+    let mut out: Vec<(&str, &str, crate::ui::Tone)> = vec![];
+    let mut start = 0;
+    let mut sep_before: &str = "";
+    let mut i = 0;
+    while i < text.len() {
+        let here = text.get(i..).unwrap_or("");
+        let sep: Option<&'static str> = if here.starts_with("; ") {
+            Some("; ")
+        } else if here.starts_with(", ") {
+            Some(", ")
+        } else {
+            None
+        };
+        if let Some(sep) = sep
+            && text
+                .get(i + sep.len()..)
+                .is_some_and(|rest| starts_part(col, rest))
+        {
+            if let Some(part) = text.get(start..i) {
+                out.push((sep_before, part, tone_of(col, part)));
+            }
+            sep_before = sep;
+            i += sep.len();
+            start = i;
+            continue;
+        }
+        i += text
+            .get(i..)
+            .and_then(|r| r.chars().next())
+            .map_or(1, char::len_utf8);
+    }
+    if let Some(part) = text.get(start..) {
+        out.push((sep_before, part, tone_of(col, part)));
+    }
+    out
+}
+
+/// Does `rest` begin a new part of a cell in column `col`?
+fn starts_part(col: usize, rest: &str) -> bool {
+    let words = rest.split(' ').collect::<Vec<_>>();
+    let first = words.first().copied().unwrap_or("");
+    let second = words.get(1).copied().unwrap_or("");
+    let counted = first.chars().all(|c| c.is_ascii_digit())
+        && !first.is_empty()
+        && ["active", "idle", "offline,", "of"].contains(&second);
+    match col {
+        2 | 3 => {
+            counted
+                || rest.starts_with(FROZEN)
+                || ["busy", "idle", "waiting for a slot", "not running"]
+                    .iter()
+                    .any(|w| rest.starts_with(w))
+                || (col == 2
+                    && rest
+                        .split(':')
+                        .next()
+                        .is_some_and(crate::names::valid_instance))
+                    && rest.contains(": ")
+        }
+        _ => false,
+    }
+}
+
+/// The tone of one part of a cell: the same meaning gets the same color everywhere.
+pub fn tone_of(col: usize, part: &str) -> crate::ui::Tone {
+    use crate::ui::Tone::*;
+    let t = part.trim();
+    let paused = t == PAUSED || t.ends_with(&format!(" {PAUSED}"));
+    match col {
+        2 => {
+            if t.contains("takes no job") || t.contains("frozen") || t.starts_with(LEFT_STOPPED) {
+                Fault
+            } else if paused {
+                Plain
+            } else if t.starts_with("removed") {
+                Quiet
+            } else if t.starts_with("stopped for update")
+                || (t.contains(" of ") && t.ends_with(" active"))
+            {
+                Attention
+            } else if t.starts_with("active") || t.ends_with(" active") {
+                Working
+            } else {
+                Fault
+            }
+        }
+        3 => {
+            if t.starts_with(FROZEN) {
+                Fault
+            } else if t.starts_with("busy") {
+                Working
+            } else if t.starts_with("waiting for a slot")
+                || t.starts_with("not running")
+                || t.contains("cut off")
+            {
+                Attention
+            } else if t.starts_with("delete with") {
+                Quiet
+            } else {
+                Plain
+            }
+        }
+        4 if t.contains(": Failed") || t.contains(": Canceled") => Attention,
+        4 => Quiet,
+        _ => Plain,
+    }
+}
+
+pub type Paint<'a> = &'a dyn Fn(usize, &str) -> String;
+
+/// Print an aligned table; `paint` may color a cell (column, text) after padding.
+pub fn print_table_styled<const N: usize>(
+    head: &[&str; N],
+    rows: &[[String; N]],
+    st: crate::ui::Style,
+    paint: Option<Paint>,
+) {
+    let w: [usize; N] = std::array::from_fn(|i| {
+        let col = |r: &[String; N]| r.get(i).map_or(0, |c| c.chars().count());
+        let h = head.get(i).map_or(0, |h| h.len());
+        rows.iter().map(col).fold(h, usize::max)
+    });
+    let line = |cells: Vec<String>, header: bool| {
+        let mut s = String::new();
+        for (i, c) in cells.iter().enumerate() {
+            let padded = if i + 1 == N {
+                c.clone()
+            } else {
+                format!("{:<width$}  ", c, width = w.get(i).copied().unwrap_or(0))
+            };
+            let shown = if header {
+                st.bold(&padded)
+            } else {
+                match paint {
+                    Some(p) => p(i, &padded),
+                    None => padded,
+                }
+            };
+            s.push_str(&shown);
+        }
+        println!("{}", s.trim_end());
+    };
+    line(head.iter().map(|s| s.to_string()).collect(), true);
+    for r in rows {
+        line(r.to_vec(), false);
+    }
+}
+
+/// One line on OS maintenance: the plan and the last result, and a pending reboot.
+pub fn os_update_line(host: &Host, conf: &sys::Conf) -> Option<String> {
+    use crate::host::osupdate;
+    let name = hostname(host);
+    let plan = match osupdate::plan(conf, &name) {
+        Ok(p) => p,
+        Err(e) => return Some(format!("invalid setting: {e}")),
+    };
+    let mut parts = vec![];
+    if plan.enabled {
+        let start = plan.start_min + plan.offset_min;
+        parts.push(format!(
+            "{} in {} UTC, this host from {:02}:{:02}",
+            plan.days,
+            plan.window,
+            (start / 60) % 24,
+            start % 60
+        ));
+    } else {
+        parts.push("off (runyard config set os-update on)".into());
+    }
+    if !host.is_fake() {
+        let p = crate::host::Paths::get();
+        match osupdate::last(&p) {
+            Some((t, r, d)) => parts.push(format!("last {r} at {t}: {d}")),
+            None => parts.push("no cycle yet".into()),
+        }
+    }
+    if host.p("/var/run/reboot-required").exists() {
+        parts.push("a reboot is pending (done in the next window, drained)".into());
+    }
+    Some(parts.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_follow_meaning() {
+        use crate::ui::Tone::*;
+        let tones = |col, t| {
+            segments(col, t)
+                .into_iter()
+                .map(|(_, p, tone)| (p.to_string(), tone))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tones(2, "1 active, 2 offline, waiting for a seat"),
+            vec![
+                ("1 active".into(), Working),
+                ("2 offline, waiting for a seat".into(), Plain)
+            ]
+        );
+        assert_eq!(tones(2, PAUSED), vec![(PAUSED.into(), Plain)]);
+        assert_eq!(
+            tones(2, "active (all 3)"),
+            vec![("active (all 3)".into(), Working)]
+        );
+        assert_eq!(
+            tones(2, "active (frozen), takes no job"),
+            vec![("active (frozen), takes no job".into(), Fault)]
+        );
+        assert_eq!(
+            tones(2, "2 of 3 active; paper-2: failed (failed)"),
+            vec![
+                ("2 of 3 active".into(), Attention),
+                ("paper-2: failed (failed)".into(), Fault)
+            ]
+        );
+        assert_eq!(tones(2, "stopped for update")[0].1, Attention);
+        assert_eq!(tones(2, LEFT_STOPPED)[0].1, Fault);
+        assert_eq!(
+            tones(3, "2 offline, waiting for a seat, 1 idle"),
+            vec![
+                ("2 offline, waiting for a seat".into(), Plain),
+                ("1 idle".into(), Plain)
+            ]
+        );
+        assert_eq!(
+            tones(3, "busy: test, shard 2 since 10:00, 1 idle"),
+            vec![
+                ("busy: test, shard 2 since 10:00".into(), Working),
+                ("1 idle".into(), Plain)
+            ]
+        );
+        assert_eq!(tones(3, "waiting for a slot since t")[0].1, Attention);
+        assert_eq!(tones(3, "FROZEN: sudo runyard start x")[0].1, Fault);
+        assert_eq!(tones(4, "t: Failed at x")[0].1, Attention);
+        assert_eq!(tones(4, "t: Succeeded at x")[0].1, Quiet);
+        let plain = crate::ui::Style {
+            color: false,
+            unicode: false,
+        };
+        assert_eq!(paint_cell(plain, 2, "1 active, 2 x  "), "1 active, 2 x  ");
+    }
+    use crate::instance::parse_jobs;
+
+    #[test]
+    fn summaries() {
+        let j = parse_jobs(
+            "t1: Running job: a\nt2: Job a completed with result: Succeeded\nt3: Running job: b\n",
+        );
+        let (state, last) = summarize(&j, None, 100);
+        assert_eq!(state, "busy: b since t3");
+        assert_eq!(last, "a: Succeeded at t2");
+        let (state, last) = summarize(&[], None, 100);
+        assert_eq!(state, "idle (no job in the last 100 log lines)");
+        assert_eq!(last, "none found");
+        assert_eq!(
+            settle_state("busy: b since t3".into(), "active (running)"),
+            "busy: b since t3"
+        );
+        assert_eq!(
+            settle_state("busy: b since t3".into(), "inactive (dead)"),
+            "not running (job cut off when the service stopped: b, started t3)"
+        );
+        assert_eq!(settle_state("idle".into(), "inactive (dead)"), "idle");
+        let (state, _) = summarize(&[], Some("boom"), 100);
+        assert_eq!(state, "unknown");
+    }
+}

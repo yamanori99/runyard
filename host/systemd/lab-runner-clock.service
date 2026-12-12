@@ -1,0 +1,10 @@
+[Unit]
+Description=Lab runner clock check (falls back to GitHub's HTTPS Date header when NTP does not sync)
+Wants=network-online.target
+After=network-online.target time-sync.target
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+ExecStart=/opt/lab-runner/maintenance/lab-runner-clock.sh
+TimeoutStartSec=3min

@@ -1,0 +1,199 @@
+# runyard: the command
+
+`runyard` is a single program (Rust; `runyard --version` prints the version and the commit it was built from, for example `0.8.0 (5d01644)`). It is installed under its name before 0.8.0, `lab-runner`, too, which keeps working; the host keeps the paths of that name (`/etc/lab-runner`, `/opt/lab-runner`, the unit names). It is also everything that runs on the host: the job hooks (`runyard hook job-started|job-completed`), the update (`host bootstrap`, `host update`), the drain, the maintenance timers (`host recover|clock|cleanup`), OS maintenance (`host os-update`), the seat gate of every runner unit (`host seat-wait`), the balancer (`host balance`) and the sync job (`host sync-run`). The files in `/opt/lab-runner/hooks/` and `/opt/lab-runner/maintenance/` are one-line entry points that run the program of the release in use. The `host` and `hook` subcommands are internal (hidden from `--help`). Shell is left only where it cannot be avoided: `host/install-cli.sh` builds the program (stage 0), actions/runner's own `installdependencies.sh`, and the apt commands the program runs.
+
+| Command | What it does |
+|---|---|
+| `runyard sync [--file F] [--apply [--yes]] [--follow \| --cancel]` | from your machine: makes the hosts match your declaration file ([sync.md](sync.md)). Without `--apply` it only shows the plan |
+| `runyard init --host <host> [--repo-url URL] [--verbose]` | from your machine: sets up SSH key login if needed (`ssh-copy-id`), clones or updates runyard's source in `/opt/lab-runner/src` (from `--repo-url`, by default the origin of your own checkout) with your ssh-agent forwarded for that step only (GitHub's host keys taken from `https://api.github.com/meta`), builds the program and runs its bootstrap (`host/bootstrap.sh`), then `runyard doctor` |
+| `runyard update [--all] [--repo-dir DIR]` | on your machine (macOS too): `git pull --ff-only` in your checkout (`--repo-dir`, else `$RUNYARD_DIR`, else `~/runyard`; `$LAB_RUNNERS_DIR` and `~/lab-runners` as before 0.8.0), rebuilds and installs this command with `cargo install` if it was built from another commit, and says whether actions/runner has a newer release than `host/runner.lock` pins. `--all` then updates every host of your declaration file and runs `sync --apply` (plan shown, one question; `--no-sync` skips it) |
+| `runyard update --host <host> [--full] [--force] [--job-wait 1h] [--verbose]` | updates the host's checkout; if the host has not applied that commit yet (or with `--full`), builds the program from it (`host/install-cli.sh`) and runs its bootstrap as the unit `lab-runner-update` on the host (it does not depend on your SSH session) and shows its output; then `doctor`. See "Updating without disturbing CI" |
+| `runyard update --host <host> --follow` / `--cancel` | shows the update that is running on the host (or the last result) / stops it; a stopped update starts the runners again before it ends |
+| `runyard add <owner>/<repo> [--count N] [--labels a,b]` | registers N runners for the repository (default: `max-concurrent-jobs`), each with its own user and directory, installs their services from root's own template, starts them and checks that each is still running 5 s later (showing its journal if not). Idempotent: run again, it adds the missing runners, or with a smaller `--count` removes idle ones (busy ones are left and named). One registration token serves all of them. The runners are named after the repository (below); `--instance`, from before 0.10, is ignored with a warning |
+| `runyard start [REPOSITORY or INSTANCE ...]` | enables and starts the services of the named repositories or instances (all if none) and checks that they stay up |
+| `runyard status [--jobs N] [--json] [--verbose]` | one line per repository: its runners, their services, what they do (busy with which job, offline while waiting for a seat) and the last finished job; `--verbose` lists each runner. Also free disk and memory, the job slots, OS maintenance and jobs cut off by a stop |
+| `runyard doctor [--offline] [--verbose] [--plain]` | checks OS release, config and hooks (root-owned, identical to the checkout), runner package, disk, memory, CPU temperature, network to GitHub, clock sync, pending reboot, unattended-upgrades, cleanup timer, each instance (registered, service active, hooks in `.env`, no sudo), leftover tool caches of 1 MiB or more in admin homes, and leftover scratch directories |
+| `runyard remove <repository or instance> [--purge] [--yes]` | stops the runners the safe way (an idle runner is frozen, checked again and stopped; a busy one is named and, without `--yes`, left alone), uninstalls their services and unregisters them; `--purge` also deletes their users and files. A runner whose service and registration are already gone (shown as `(removed)` in `status`) only needs `--purge` |
+| `runyard os-update [--job-wait 1h]` | OS maintenance now instead of in the nightly window (see "OS maintenance") |
+| `runyard config list \| get <key> \| set <key> <value>` | shows or changes the host's settings in `/etc/lab-runner/lab-runner.conf`: `max-concurrent-jobs` (0-16, 0 = no limit), `slot-wait-seconds` (0-3600, default 60), `min-free-gib`, `pause-when-full` (on/off: seats), `labels` (the host's runner labels for runners added from now on), `os-update` (on/off), `os-update-window` (HH:MM-HH:MM, UTC), `os-update-days` (daily or a list such as sat,sun), `os-update-offset` (auto or minutes). Values are checked; the file is replaced in one rename and keeps its owner and mode. Nothing is restarted and running jobs are not affected; a lower `max-concurrent-jobs` takes idle runners offline first (see "Seats"). Do not edit the file by hand; `doctor` fails on unknown or invalid lines. With `sync`, declare the settings in your declaration file instead. Example: `runyard config --host node-alpha set max-concurrent-jobs 3` |
+| `runyard scratch [--keep] [-- COMMAND ...]` | opens a shell (or runs a command) with `HOME`, `JULIA_DEPOT_PATH`, `XDG_*`, `CARGO_HOME`, `RUSTUP_HOME`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `GOPATH`, `TMPDIR` and similar pointed into a fresh directory under `/var/tmp`, and deletes that directory on exit |
+
+`add` refuses a public repository (checked with `gh` on your machine and again on the host, where GitHub answers a request without credentials with 200 only for a public repository): anyone can open a pull request from a fork there, and GitHub-hosted runners are free for public repositories. If the visibility cannot be determined (GitHub unreachable, or its limit of 60 requests an hour per address), `add` refuses as well. `--allow-public` overrides both. `doctor` reports a runner whose repository is public as a failure. To take such a runner out: `runyard remove --host <host> <instance>`.
+
+`runyard remove --host <host>` also takes care of the repository variable `CI_RUNS_ON`: while it points at your runners, the repository's jobs wait for one of them (GitHub keeps them queued for up to 24 hours). If GitHub reports no self-hosted runner left on the repository, `remove` deletes the variable, so its jobs go to GitHub-hosted runners again; if others remain, it keeps the variable and says so. `remove` warns when the runner is running a job, because removing it cancels that job.
+
+Every `doctor` check is one of `OK`, `WARN`, `FAIL`, `UNKNOWN` (could not be determined, with the reason) or `SKIP`. The exit code is 1 if any check failed. `status` exits with 1 if any instance's service is not active (a service stopped by an update in progress does not count).
+
+## Durations
+
+`--job-wait`, the longest wait for running jobs (`update`, `init`, `os-update`, `sync`, `host rollback`), takes `90`, `90s`, `30m`, `6h` or `1h30m`; a bare number is seconds. The names of before 0.13, `--drain-timeout` and `--wait-timeout`, still work.
+
+## Output
+
+On a terminal, `doctor` groups its checks into System, Resources, Network, Time and Runners, folds the checks of a healthy runner into one line, and ends with one summary line (`12 ok · 1 warning · 0 failures`). `--verbose` shows every check; `--plain` prints one fixed-format line per check (`[OK     ] name  detail`) and a `summary:` line, for scripts and logs. `status` colours the service and state columns part by part, by meaning: green for what is working (a running service, a job in progress), no colour for what is normal or waits on purpose (an idle runner, a runner offline waiting for a seat), yellow for what deserves a look (a job waiting for a slot, a job cut off, a failed or cancelled job, a stop for an update) and red for what is broken (a service that should run and does not, a frozen runner). `doctor` uses the same colours for OK, WARN and FAIL.
+
+The bootstrap (and so `init` and `update`) prints one line per step with its duration, and a spinner while a step runs. The full output of every step goes to `/var/log/lab-runner/bootstrap-<UTC time>.log`; when a step fails, the end of that step's output is shown with the path of the log. `--verbose` shows everything as it happens.
+
+Colours are used only on a terminal and never when `NO_COLOR` is set or `TERM=dumb`. The marks `✓ ✗` and the spinner need a UTF-8 locale; elsewhere (including the bare Linux console) they become `ok`, `XX` and `| / - \`.
+
+## Updating without disturbing CI
+
+`update` (and `init` on a host that already has runners) never replaces anything a running job uses:
+
+1. Steps that only add things (apt packages, `gh`, the clock, the disk, the runner download, the program) run while the runners keep working.
+2. Then the runners are drained. Runners without a job are stopped at once (safely: frozen, checked again, thawed, stopped), and busy runners as soon as their job ends; no runner takes a new job once the drain has begun, so the drain lasts as long as the longest job already running, however busy CI is. A job is running while the runner's `Runner.Worker` process exists. The drain prints which runner it waits for and its job once, and again only when that changes or every 5 minutes. Jobs that arrive while the runners are stopped wait on GitHub.
+3. The program, the hook and maintenance entry points and the service drop-ins are switched to the new release (staged and checked before the drain). This takes seconds.
+4. Every enabled runner service is started and checked to be active 5 s later.
+
+The drain waits at most `--job-wait` (default `1h`; also `30m`, `90s` or plain seconds). On timeout nothing is forced: the runners stopped so far are started again and the update stops with a message. `--force` stops busy runners at once, which cancels their running jobs.
+
+### Interrupting an update
+
+The rule: **every enabled runner is running again when an update ends, however it ends.** Each point below is covered by `tests/interrupt.rs` or `tests/run_update.rs`.
+
+- `runyard update --host <host>` does not run the update in your SSH session. `host/run-update.sh` builds the program and has it start its bootstrap as the transient systemd unit `lab-runner-update` and only shows its output (`/var/log/lab-runner/update.out`). **Ctrl-C or a lost connection ends the view, not the update**; the update goes on and starts the runners again. `update --follow` shows it again; `update --cancel` stops it.
+- When the bootstrap itself is stopped (`update --cancel`, `systemctl stop lab-runner-update`, or Ctrl-C / hangup when it was started by hand), it first stops the step that is running (the step's commands run in their own process group, which gets SIGTERM and after 10 s SIGKILL) (so a drain that is still waiting cannot stop a runner afterwards), then start every runner again, and say what happened.
+- When it dies without a chance to clean up (SIGKILL, power loss), the state stays in `/var/lib/lab-runner/maintenance/` (`state` with the PID of the update, `drained` with the stopped units). `lab-runner-recover.timer` (1 minute after boot and every 2 minutes) sees that the recorded update no longer exists and starts the runners. Meanwhile `status` prints `INTERRUPTED UPDATE` and exits with 1, and `doctor` reports a failure. `sudo runyard start` does the same at once and clears the state.
+- The next update takes such leftovers over (also those of the older version, which kept its state in `/run/lab-runner/`): it does not wait for anything, replaces the files and starts the runners at its end.
+
+Before anything is changed, an update checks free disk space, name resolution and HTTPS to GitHub, and the state of dpkg; downloads are retried with backoff; apt waits for another apt instead of failing on its lock. The program, its entry points and the runner service drop-in are installed as one release under `/opt/lab-runner/releases/` and switched with a single rename; if the runners do not start with the new release, the previous one is switched back and they are started again. Every case considered, with how it was checked, is in [failure-modes.md](failure-modes.md).
+
+Between the check that a runner is idle and its stop, GitHub may hand it a new job (seen on a real host: the job never got past step 0). So every stop (drain, a seat given up, remove) goes: check idle, freeze the runner's cgroup (`systemctl freeze`), check again (a `Runner.Worker` process, or a job the runner logged as started in its current run and not as finished), and only then stop; if a job came in, the runners are thawed and the drain waits for it. A job that still slips in during the stop itself is named in the output and recorded in `/var/lib/lab-runner/maintenance/cancelled`, and `status` shows the last ones, so that it is re-run instead of being found later. `tests/drain.rs` covers both cases; a frozen runner left by a killed process is thawed by the next update, the recover timer or the balancer.
+
+`sudo runyard host rollback [--job-wait 1h]` on the host returns to the previous release the same safe way: drain, switch back in one rename, turn off services whose entry point that release lacks, start the runners.
+
+`update --host` skips the bootstrap (and so the drain) when the host has already applied the checkout's commit (recorded in `/opt/lab-runner/bootstrapped-commit` after a successful run); it then only runs `doctor`. `--full` runs it anyway.
+
+## Limit on concurrent jobs: seats and slots
+
+A host runs at most `max-concurrent-jobs` jobs at the same time, over all its runners (default 2; `0` = no limit). Set it per host in your declaration file (`sync`), or with `runyard config set max-concurrent-jobs N`; nothing is restarted.
+
+**Seats.** GitHub gives a job to any idle runner whose labels match; it does not know how busy a host is. If a job reaches a runner of a full host and waits there, the wait uses up the job's `timeout-minutes`. So the host keeps only as many runners online as jobs may run: each runner unit waits, before the runner starts (`ExecStartPre=+... host seat-wait %n`), for one of `max-concurrent-jobs` seats. A runner without a seat is offline on GitHub, which then sends the jobs to other hosts, or keeps them queued on GitHub, where waiting costs no job time. `status` shows such a runner as `offline, waiting for a seat`; `doctor` reports it as OK.
+
+- **Seats go where jobs wait** (0.9). With a read token for the repositories' owner on the host (`runyard token set OWNER --host <host>`), the balancer asks GitHub every 15 s which jobs are queued for each repository with runners on the host, and counts the jobs those runners could take (every label the job asks for is one of theirs). A seat then moves only to a repository with more queued jobs than idle runners online, and only from an idle runner whose own repository does not need it. With nothing queued, seats stay where they are. A runner that came online less than 10 s ago keeps its seat, so that it is handed the job it came for. `status` shows the queued jobs per repository (`seats: to the repositories whose jobs are queued ...`).
+- Without a token for every owner, or when GitHub cannot be asked (network, a rejected or expired token, the rate limit), seats go by turns, as below, and `status` says why. A missing token is not a problem (`doctor` OK); a token GitHub refuses is (`doctor` WARN). See "Read tokens" below.
+- Otherwise seats go first to the repository with the fewest runners online, then first come, first served (`/run/lab-runner-seats`).
+- **Turns** (without the demand). `lab-runner-balance.service` (a loop of the program, every 2 s) lets runners take turns: while runners wait and every seat is taken, the online runner that has had no job longest (at least `LAB_RUNNER_SEAT_DWELL`, 30 s, and not of the repository first in the queue) gives its seat up and queues again. It is stopped the safe way of the drain (freeze, check again, stop), so a runner handed a job in that moment keeps it. A stop is an ordinary service stop: the runner ends its session with GitHub and starts a new one when its turn comes; its registration is untouched.
+- **Changing the limit.** Raising it lets waiting runners come online at once. Lowering it takes idle runners offline one by one, longest idle first; a runner with a job keeps its seat until the job ends. No job is cut.
+- While an update or OS maintenance runs, no seat is given and nobody takes turns. `pause-when-full off` turns seats off (every runner stays online).
+
+**Slots.** Seats make it rare, but a job can still reach a runner while every slot is in use (in the moment a runner comes online as another takes a job). The job-started hook then waits for a slot at most `slot-wait-seconds` (default 60) and, if none becomes free, refuses the job with the reason and "Re-run the job", instead of using up its `timeout-minutes`.
+
+- A slot is a lock (`flock`) on `/var/lib/lab-runner/slots/slot-<n>`, held by a small process that lives exactly as long as the job's `Runner.Worker`. So a slot cannot leak: it is freed by the job-completed hook, and without it (crash, cancel, service stop, reboot) within 5 s of the worker's end.
+- Waiting jobs get the slots in order of arrival, over all repositories.
+- `doctor` shows the limit, the slots in use and by whom, the seats, and warns if a slot is held by anything that is not a job's holder.
+- Each runner service has the same `CPUWeight`, so running jobs share the CPU equally.
+
+## Read tokens
+
+`runyard token set OWNER --host <host>` stores a read token for a user or organization on the host, so that the balancer can see which jobs are queued (above). You are asked for it on your machine (without echo); it travels over SSH in a private file that the host deletes after reading, and is kept in `/etc/lab-runner/tokens/OWNER` (root only, mode 0600). The command then tries it on every repository of that owner with runners on the host.
+
+Create one fine-grained personal access token per owner at <https://github.com/settings/personal-access-tokens/new>:
+
+- Resource owner: the user or organization.
+- Repository access: all repositories of the owner (then the host also notices private repositories whose jobs wait for runners it does not have yet, `status`: "repositories without runners"; [sync.md](sync.md)), or only the repositories the host serves.
+- Permissions: Actions, read-only. Metadata, read-only, is added by GitHub itself. For an organization served as a whole ([sync.md](sync.md)), also the organization permission Self-hosted runners, read-only, so that the host can see which repositories the runner group `runyard` selects. Nothing else.
+- An expiry. When GitHub stops accepting the token, `doctor` warns and seats go by turns until a new one is set.
+
+What a leaked token allows: reading the owner's workflow runs and their logs. It cannot register or remove runners, change settings or push code. The tokens that can (registration, removal) stay on your machine, in `gh`.
+
+`runyard token list --host <host>` shows the owners with runners on the host and whether their tokens work; `runyard token remove OWNER --host <host>` deletes one. The host makes about two to six requests per repository every 15 s, and every 5 minutes one request per 100 repositories of the owner and two per repository without a runner here; with three repositories served and thirty others that is well under GitHub's 5,000 requests an hour per token. After the rate limit is used up the host waits 10 minutes before asking again.
+
+## Several runners per repository
+
+A runner takes one job at a time, so a repository with one runner runs its matrix jobs one after another. `add` therefore registers several runners for a repository: by default as many as `max-concurrent-jobs`, so that a repository alone can use the whole host; seats keep the total online in check when several repositories are busy. `--count N` sets another number, and running `add` again with a new `--count` scales up or down (down: idle runners only).
+
+- **Names come from the repository** (0.10); nothing is named by hand, and the same repository, number and host always give the same names. For runner 2 of `example/WeatherModel.jl` on `node-alpha`:
+
+  | where | name |
+  |---|---|
+  | `status --verbose`, `doctor`, `sync` | `example/WeatherModel.jl #2` |
+  | GitHub (the repository's runner list) | `node-alpha-2` |
+  | systemd | `runyard-runner@example.WeatherModel.jl.2.service` (one template, `runyard-runner@.service`) |
+  | slice (`systemd-cgls`) | `runyard.slice/runyard-example_WeatherModel_jl_<hash>.slice` (a dash would be a level, so other characters become `_`, and a short hash keeps the name unique when that loses something) |
+  | Linux user | `ry-weathermodel-jl-<hash>-2` (at most 32 characters; `ps` shows about 8, so the prefix is short) |
+  | directory | `/srv/lab-runner/example.WeatherModel.jl.2` |
+
+  `runyard host names <owner>/<repo> <n>` prints them. `start`, `remove` and `status` take `owner/repo` (all its runners) or `owner/repo#n` (one).
+- The labels are `self-hosted`, `Linux`, `X64` and the host's labels (`labels`, default `lab`). None of them names the host or the repository, so `CI_RUNS_ON` (`["self-hosted","Linux","X64","lab"]`) is the same everywhere, and adding a host needs no change to any workflow or variable.
+- **From 0.9 and before.** Runners added before 0.10 keep their names (`gha-<name>`, `actions.runner.lab-<name>.service`) and keep working. `runyard update --all` updates the hosts and then runs `sync`, which adds the runners under their new names (tokens from `gh` on your machine) and removes the old ones once each is idle; seats are shared, so the limit on concurrent jobs holds throughout. Delete `instance = ...` from your declaration (it is ignored, with a warning).
+
+## OS maintenance
+
+`lab-runner-os-update.timer` checks every 15 minutes whether this host's turn has come: by default every night in the window 18:00-21:00 UTC, the hosts 20 minutes apart when their names end in a Greek letter (`node-alpha` at the start, `node-beta` 20 minutes in, ... `node-zeta` 100 minutes in; other names get an offset from a hash), once per window. Then:
+
+1. `apt-get update`, a dpkg consistency check, and a simulated `full-upgrade`. Nothing to do: recorded, runners untouched.
+2. The runners are drained like in an update, but only until the window ends. A job that runs past the end is not cut off: the runners are started again and that night is skipped (recorded as `skipped`).
+3. `apt-get full-upgrade` (non-interactive, keeping changed configuration files).
+4. A reboot only if `/var/run/reboot-required` exists. The runners stay stopped until the reboot; after the boot `lab-runner-recover.timer` starts them, checks that every enabled runner is running and records the result. If the reboot does not happen within 10 minutes, the runners are started again and the cycle is recorded as failed.
+
+It needs no GitHub credentials. unattended-upgrades keeps installing security updates daily, but `bootstrap` sets its `Automatic-Reboot` to false (a reboot by it would not wait for jobs; `doctor` fails if it is on) and the cycle waits while unattended-upgrades runs instead of fighting it for the dpkg lock. needrestart only lists services to restart and never restarts a runner service. Firmware (fwupd) is left to the administrator. `status` shows the plan and the last result; `doctor` checks the timer, the last result and the unattended-upgrades setting. `runyard os-update --host <host>` runs a cycle now (`--job-wait`, default `1h`).
+
+## From a freshly installed host to running runners
+
+On a host with a fresh Ubuntu Server (the release behind `ubuntu-latest`) that you can reach with `ssh <host>`, and `runyard` built on your machine (see Installing):
+
+```sh
+runyard init --host node-alpha
+runyard sync --apply          # after adding the host to your declaration file
+```
+
+`init` asks for the admin user's password at most twice: once for `ssh-copy-id` (only if key login is not set up yet) and once for sudo. The bootstrap installs packages (including avahi, so the host answers as `<name>.local`), `gh`, the runner package, hooks, cleanup and maintenance timers, time zone UTC, hardware clock in UTC, network time with an HTTPS fallback timer, `/` extended to the whole disk (LVM), console bell off, unattended upgrades, and the program itself (built with a temporary Rust toolchain that is deleted afterwards). Without a declaration file, `runyard add --host <host> <owner>/<repo> --set-runs-on` registers runners directly.
+
+To bring your machine and every host up to date later:
+
+```sh
+runyard update --all
+```
+
+## Two ways to run it
+
+**On the runner host** (as the admin user, with sudo for everything except `scratch`):
+
+```sh
+sudo runyard add example/paper-2026
+sudo runyard status --jobs 5
+sudo runyard doctor
+runyard scratch
+```
+
+The registration token is taken, in this order, from `--token-file`, from `gh` signed in as the sudo user (normally not the case: the hosts keep no GitHub credentials), or from a hidden prompt where you paste the token shown on the repository's "New self-hosted runner" page.
+
+**From your own machine with `--host`** (with `gh` signed in there):
+
+```sh
+runyard add --host node-alpha example/paper-2026 --set-runs-on
+runyard status --host node-alpha
+runyard doctor --host node-alpha
+runyard remove --host node-alpha example/paper-2026
+```
+
+Here `gh` on your machine asks GitHub for the registration (or removal) token. The token is sent over SSH into a new private file in `/dev/shm` on the host, and the program on the host reads and deletes it. It never appears on a command line, and nothing stays on the host. If `gh` cannot get a token (for example without admin rights on the repository), the host asks for it instead. `--set-runs-on` also sets the repository variable `CI_RUNS_ON` with `gh`. `remove` finds the repository from the host's record (pass `--repo` if there is none). `--host` needs the program installed on the host, and `ssh <host>` working without extra options.
+
+## Scratch sessions
+
+Running a tool directly as the admin user leaves its caches in the home directory (a single Julia session can leave a gigabyte in `~/.julia`). `runyard scratch` prevents that: everything the session writes under `HOME` or the cache variables goes into `/var/tmp/lab-runner-scratch.<random>`, which is deleted when the shell or command exits, also after Ctrl-C. If a session is killed outright, its directory is removed by the next `scratch` session of the same user, and `doctor` reports it meanwhile. An existing juliaup installation (`~/.julia/juliaup`) stays usable through `JULIAUP_DEPOT_PATH`. `doctor` warns about tool caches (`~/.julia`, `~/.cargo`, `~/.cache`, and so on) in the homes of users in the `sudo` group.
+
+Not covered: tools that ignore `HOME` and these variables (Java's `user.home` comes from the passwd database, so Maven's `~/.m2` is not redirected), and anything written outside the home directory.
+
+## Installing
+
+On your machine, with Rust (rustup): `cargo install --locked --git https://github.com/<owner>/runyard runyard`, or `cargo install --locked --path .` in a clone. runyard is not published on crates.io. `update` and the hosts use a clone at `~/runyard` (its origin is where the hosts fetch runyard from). On macOS only `--host`, `sync` and `update` are available; every other use acts on a Linux runner host and says so.
+
+On the host, `host/install-cli.sh` (run by `init` and `update`) builds the program from the host's checkout into `/opt/lab-runner/build/` (only when the source changed); the bootstrap stages it as a release and, with the runners drained, makes it `/usr/local/bin/runyard` (and `/usr/local/bin/lab-runner`) together with the hooks.
+
+**From 0.7 (`lab-runner`).** Run `lab-runner update` once in your old checkout after pulling 0.8.0: it installs `runyard` (and keeps `lab-runner` as the same program). Then `runyard update --host <host>` for each host, or `runyard update --all`. The hosts keep their paths, units and runner users; the runner units gain the seat gate.
+
+## Status of verification
+
+0.12: `cargo xtask systemd-test` adds a runner of an organization: it starts from the template, the jobs queued in the repositories of its runner group count for its seat, a group open to other or public repositories makes `status` red and `doctor` fail, and the job-started hook refuses a job of a public repository as the runner's user (25 checks in all). The runner group's planning and changes by `sync` are covered by unit tests against a stand-in of GitHub. Not covered: GitHub's real runner-group API, and registering a real runner into the group (`config.sh --runnergroup runyard`).
+
+0.11: `cargo xtask systemd-test` adds a private repository of the token's owner with queued jobs and no runner on the host: `status` names it under "repositories without runners", `doctor` warns and says to run `runyard sync`, seats do not move, and the note goes away when its jobs no longer wait (22 checks in all). Finding repositories by `serve = ["<owner>"]` (workflows and `CI_RUNS_ON`) and the hook's refusal of public repositories are covered by unit and shell tests against stand-ins of GitHub. Not covered: GitHub's real answers to `/user/repos` and to the contents API for a fine-grained token.
+
+0.10: `cargo xtask systemd-test` adds a runner of the template: `start` installs the unit of a registered runner (a stand-in registration), which then waits for a seat, runs as its own `ry-` user in its repository's slice, is shown as `owner/repo #n`, runs the job hooks, and is removed with its user, files, drop-ins and slice (20 checks in all). The registration on GitHub under the new names and the migration by `sync` on a real host are not covered.
+
+0.9: `cargo xtask systemd-test` runs the program against the real systemd 259 of Ubuntu 26.04 in a Docker container (systemd as PID 1) with stand-in runner units and a stand-in GitHub API: the seat gate, the runners' slices, seats moving to queued jobs and staying without them, a runner with a job keeping its seat, the fallback to turns with a rejected or missing token, and `status` and `doctor` on all of these. Not covered by it: GitHub's real API (its answers are modelled on the documented REST API), the real runner (`Runner.Listener`) and GitHub's routing of jobs.
+
+0.8.0, checked in a Linux container (not a host): `cargo fmt --check`, `cargo clippy -D warnings` (Linux and `aarch64-apple-darwin`), the unit tests and the end-to-end tests of the command against a fake root (`tests/cli.rs`), and the shell tests in `tests/`, which run the built program against fake `systemctl` (including `freeze`/`thaw` and unit states), `journalctl`, `systemd-run` (which expands `$` like systemd), `apt-get`, `ssh` and `gh`, with real signals and real `flock` locks.
+
+Not verified on a real host: everything that depends on the real systemd and kernel (the cgroup freezer, the transient units, the seat gate in `ExecStartPre`, the balancer, the timers), a real `apt-get full-upgrade` and reboot, and GitHub's routing of jobs to runners that come online in turn.

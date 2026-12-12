@@ -1,0 +1,376 @@
+//! `runyard config list|get|set`: the host's settings in /etc/lab-runner/lab-runner.conf.
+//! Values are checked before they are written; the file is replaced in one rename and keeps its
+//! owner and mode. The hooks read the file at the start of every job, so a change applies to the
+//! next job without restarting anything; jobs that are running are not affected.
+use crate::sys::{self, Host};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+pub struct Key {
+    pub name: &'static str,
+    pub var: &'static str,
+    pub default: &'static str,
+    pub min: u64,
+    pub max: u64,
+    pub kind: Kind,
+    pub about: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A whole number between min and max.
+    Number,
+    OnOff,
+    /// HH:MM-HH:MM (UTC).
+    Window,
+    /// daily, or days like sat,sun.
+    Days,
+    /// auto, or minutes.
+    Offset,
+    /// Comma-separated runner labels.
+    Labels,
+}
+
+pub const KEYS: &[Key] = &[
+    Key {
+        name: "max-concurrent-jobs",
+        var: "LAB_RUNNER_MAX_CONCURRENT_JOBS",
+        default: "2",
+        min: 0,
+        max: 16,
+        kind: Kind::Number,
+        about: "jobs that may run at the same time on this host, over all instances (0 = no limit)",
+    },
+    Key {
+        name: "slot-wait-seconds",
+        var: "LAB_RUNNER_SLOT_WAIT_SECONDS",
+        default: "60",
+        min: 0,
+        max: 3600,
+        kind: Kind::Number,
+        about: "how long a job waits for a free slot before it is refused (runners are online only with a free slot)",
+    },
+    Key {
+        name: "min-free-gib",
+        var: "LAB_RUNNER_MIN_FREE_GIB",
+        default: "20",
+        min: 1,
+        max: 10000,
+        kind: Kind::Number,
+        about: "free disk space (GiB) a job needs to start",
+    },
+    Key {
+        name: "pause-when-full",
+        var: "LAB_RUNNER_PAUSE_WHEN_FULL",
+        default: "on",
+        min: 0,
+        max: 0,
+        kind: Kind::OnOff,
+        about: "a runner is online on GitHub only while it has a free job slot (others wait offline and take turns), so a job never waits on this host",
+    },
+    Key {
+        name: "labels",
+        var: "LAB_RUNNER_LABELS",
+        default: "lab",
+        min: 0,
+        max: 0,
+        kind: Kind::Labels,
+        about: "labels of every runner added from now on, besides self-hosted, Linux, X64 and the repository's (runners added before keep theirs)",
+    },
+    Key {
+        name: "os-update",
+        var: "LAB_RUNNER_OS_UPDATE",
+        default: "on",
+        min: 0,
+        max: 0,
+        kind: Kind::OnOff,
+        about: "OS maintenance: apt full-upgrade with the runners drained, reboot only if required",
+    },
+    Key {
+        name: "os-update-window",
+        var: "LAB_RUNNER_OS_UPDATE_WINDOW",
+        default: crate::host::osupdate::DEFAULT_WINDOW,
+        min: 0,
+        max: 0,
+        kind: Kind::Window,
+        about: "quiet window for it, HH:MM-HH:MM in UTC (18:00-21:00 = 03:00-06:00 JST)",
+    },
+    Key {
+        name: "os-update-days",
+        var: "LAB_RUNNER_OS_UPDATE_DAYS",
+        default: "daily",
+        min: 0,
+        max: 0,
+        kind: Kind::Days,
+        about: "days it may run: daily, or a list like sat,sun (the day the window starts, UTC)",
+    },
+    Key {
+        name: "os-update-offset",
+        var: "LAB_RUNNER_OS_UPDATE_OFFSET",
+        default: "auto",
+        min: 0,
+        max: 0,
+        kind: Kind::Offset,
+        about: "this host's start in the window, minutes (auto: host-a 0, host-b 20, ...)",
+    },
+];
+
+/// Labels: comma-separated [A-Za-z0-9_.-], at least one.
+fn labels_ok(v: &str) -> bool {
+    !v.is_empty()
+        && v.split(',').all(|l| {
+            !l.is_empty()
+                && l.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })
+}
+
+pub fn key(name: &str) -> Result<&'static Key, String> {
+    KEYS.iter()
+        .find(|k| k.name == name || k.var == name)
+        .ok_or_else(|| {
+            format!(
+                "unknown setting '{name}'; settings: {}",
+                KEYS.iter().map(|k| k.name).collect::<Vec<_>>().join(", ")
+            )
+        })
+}
+
+/// The value to write, checked (and normalized).
+pub fn check(k: &Key, value: &str) -> Result<String, String> {
+    use crate::host::osupdate;
+    let v = value.trim();
+    match k.kind {
+        Kind::Number => {
+            let n: u64 = v
+                .parse()
+                .map_err(|_| format!("{} must be a whole number, not '{value}'", k.name))?;
+            if n < k.min || n > k.max {
+                return Err(format!(
+                    "{} must be between {} and {}, not {n}",
+                    k.name, k.min, k.max
+                ));
+            }
+            Ok(n.to_string())
+        }
+        Kind::OnOff => match v {
+            "on" | "off" => Ok(v.to_string()),
+            _ => Err(format!("{} must be on or off, not '{value}'", k.name)),
+        },
+        Kind::Window => osupdate::parse_window(v)
+            .map(|_| v.to_string())
+            .ok_or_else(|| {
+                format!(
+                    "{} must be HH:MM-HH:MM in UTC, at least 30 minutes long, not '{value}'",
+                    k.name
+                )
+            }),
+        Kind::Days => osupdate::parse_days(v)
+            .map(|_| v.to_ascii_lowercase())
+            .ok_or_else(|| {
+                format!(
+                    "{} must be daily or a list like sat,sun, not '{value}'",
+                    k.name
+                )
+            }),
+        Kind::Labels => {
+            if labels_ok(v) {
+                Ok(v.to_string())
+            } else {
+                Err(format!(
+                    "{} must be comma-separated labels of [A-Za-z0-9_.-], not '{value}'",
+                    k.name
+                ))
+            }
+        }
+        Kind::Offset => {
+            if v == "auto" || v.parse::<u32>().is_ok_and(|m| m < 1440) {
+                Ok(v.to_string())
+            } else {
+                Err(format!(
+                    "{} must be auto or a number of minutes, not '{value}'",
+                    k.name
+                ))
+            }
+        }
+    }
+}
+
+/// The value in effect: the file's, or the default the hooks use without it.
+pub fn effective(conf: &sys::Conf, k: &Key) -> (String, &'static str) {
+    match conf.values.get(k.var) {
+        Some(v) => (v.clone(), "set"),
+        None => (k.default.to_string(), "default"),
+    }
+}
+
+/// Replace the line `VAR=...` (or add it) and keep every other line as it is.
+pub fn edit(text: &str, var: &str, value: &str) -> String {
+    let mut out = String::new();
+    let mut done = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if !done
+            && t.strip_prefix(var)
+                .is_some_and(|r| r.trim_start().starts_with('='))
+        {
+            out.push_str(&format!("{var}={value}\n"));
+            done = true;
+        } else if done
+            && t.strip_prefix(var)
+                .is_some_and(|r| r.trim_start().starts_with('='))
+        {
+            // a second line for the same setting would win when the file is sourced: drop it
+            continue;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !done {
+        out.push_str(&format!("{var}={value}\n"));
+    }
+    out
+}
+
+/// Write `text` to `path` in one rename, with the owner and mode of the file it replaces.
+pub fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let dir = path.parent().ok_or("no directory")?;
+    let tmp = dir.join(format!(
+        ".{}.new.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("conf"),
+        std::process::id()
+    ));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+        std::os::unix::fs::fchown(&f, Some(meta.uid()), Some(meta.gid()))?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)?;
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+pub fn list(host: &Host) -> Result<i32, String> {
+    let conf = host.conf()?;
+    for k in KEYS {
+        let (v, src) = effective(&conf, k);
+        println!(
+            "{:<20} {:<12} {:<10} {}",
+            k.name,
+            v,
+            if src == "set" { "" } else { "(default)" },
+            k.about
+        );
+    }
+    println!("{:<20} {}", "runner-root", conf.runner_root());
+    Ok(0)
+}
+
+pub fn get(host: &Host, name: &str) -> Result<i32, String> {
+    let k = key(name)?;
+    let (v, _) = effective(&host.conf()?, k);
+    println!("{v}");
+    Ok(0)
+}
+
+pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
+    if !host.is_fake() && unsafe { libc::geteuid() } != 0 {
+        return Err("config set must run as root (sudo runyard config set ...)".into());
+    }
+    let k = key(name)?;
+    let n = check(k, value)?;
+    let path = host.p(sys::CONF);
+    let old_text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let (old, _) = effective(&sys::Conf::parse(&old_text), k);
+    let new_text = edit(&old_text, k.var, &n);
+    write_atomic(&path, &new_text)?;
+    // read back what the hooks will read
+    let (now, _) = effective(&host.conf()?, k);
+    if now != n {
+        return Err(format!(
+            "wrote {}={n} to {}, but reading it back gives {now}",
+            k.var,
+            path.display()
+        ));
+    }
+    println!(
+        "runyard: {} {old} -> {n} ({}={n} in {})",
+        k.name,
+        k.var,
+        sys::CONF
+    );
+    if k.kind == Kind::Labels {
+        println!(
+            "runyard: applies to runners added from now on; runners already registered keep their labels"
+        );
+    } else if k.name == "max-concurrent-jobs" {
+        println!(
+            "runyard: applies at once without restarting anything: when the limit is raised, runners waiting offline come online; when it is lowered, idle runners go offline first and runners with a job keep it until the job ends"
+        );
+    } else if k.kind == Kind::Number || k.kind == Kind::OnOff {
+        println!(
+            "runyard: applies from the next job on; nothing is restarted and running jobs are not affected"
+        );
+    } else {
+        println!(
+            "runyard: applies at the next check of lab-runner-os-update.timer (every 15 minutes)"
+        );
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_replaces_adds_and_keeps_comments() {
+        let t = "# c\nLAB_RUNNER_ROOT=/srv\nLAB_RUNNER_MAX_CONCURRENT_JOBS=2\n";
+        assert_eq!(
+            edit(t, "LAB_RUNNER_MAX_CONCURRENT_JOBS", "3"),
+            "# c\nLAB_RUNNER_ROOT=/srv\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n"
+        );
+        assert_eq!(
+            edit("A=1\n", "LAB_RUNNER_MIN_FREE_GIB", "30"),
+            "A=1\nLAB_RUNNER_MIN_FREE_GIB=30\n"
+        );
+        // a later duplicate would win when sourced: it is removed
+        assert_eq!(edit("X=1\nX=5\n", "X", "2"), "X=2\n");
+        // a longer name with the same prefix is not touched
+        assert_eq!(edit("XY=1\n", "X", "2"), "XY=1\nX=2\n");
+    }
+
+    #[test]
+    fn values_are_checked() {
+        let k = key("max-concurrent-jobs").unwrap();
+        assert_eq!(check(k, "3"), Ok("3".into()));
+        let w = key("os-update-window").unwrap();
+        assert!(check(w, "18:00-21:00").is_ok() && check(w, "18:00").is_err());
+        assert!(check(key("os-update").unwrap(), "maybe").is_err());
+        assert_eq!(
+            check(key("os-update-days").unwrap(), "Sat,Sun"),
+            Ok("sat,sun".into())
+        );
+        assert!(check(k, "17").is_err());
+        assert!(check(k, "-1").is_err());
+        assert!(check(k, "3; rm -rf /").is_err());
+        assert!(key("runner-root").is_err());
+        assert!(key("LAB_RUNNER_MIN_FREE_GIB").is_ok());
+    }
+}

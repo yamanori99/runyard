@@ -1,0 +1,100 @@
+# Checks: shellcheck, actionlint, the program (fmt, clippy, and the tests, which also drive the
+# built program against stand-ins of systemd, apt, ssh and gh), and the check before publishing
+# (cargo xtask check-public: Gitleaks with the site-specific rules, the operator's denylist, the
+# Rust rules). Tools come from PyPI, the Go module proxy and rustup at pinned versions; the same
+# steps work on self-hosted and GitHub-hosted runners.
+# A public repository's CI runs on GitHub-hosted runners: never on self-hosted ones, which would
+# run code from anyone's pull request.
+name: Lint
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: shellcheck, actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install linters
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/lint"
+          "${RUNNER_TEMP}/lint/bin/pip" install --quiet shellcheck-py==0.11.0.1 actionlint-py==1.7.12.25
+          echo "${RUNNER_TEMP}/lint/bin" >> "${GITHUB_PATH}"
+
+      - name: shellcheck
+        run: shellcheck -x host/*.sh install.sh
+
+      - name: actionlint
+        run: actionlint .github/workflows/*.yml templates/workflows/*.yml
+
+  program:
+    name: runyard (fmt, clippy, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: fmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: tests
+        run: cargo test --locked --workspace
+
+  public:
+    name: nothing that must not be published (Gitleaks, denylist, Rust rules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Gitleaks
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: check-public
+        env:
+          DENYLIST: ${{ secrets.RUNYARD_DENYLIST }}
+        run: |
+          set -euo pipefail
+          # The denylist is the repository secret RUNYARD_DENYLIST (one term per line). Without it
+          # (pull requests from forks get no secrets) that step is skipped and says so.
+          if [[ -n "${DENYLIST}" ]]; then
+            printf '%s\n' "${DENYLIST}" > "${RUNNER_TEMP}/denylist.txt"
+            export RUNYARD_DENYLIST="${RUNNER_TEMP}/denylist.txt"
+          elif [[ ! -f lab/denylist.txt ]]; then
+            export RUNYARD_DENYLIST=none
+          fi
+          cargo xtask check-public --worktree

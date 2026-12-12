@@ -1,0 +1,166 @@
+# Design decisions and unverified items
+
+This document records why runyard works the way it does. When a decision changes, rewrite the section concerned and add the date and reason of the change.
+
+## 1. Assumptions
+
+- A handful of Linux machines run self-hosted GitHub Actions runners, mainly for the CI of private repositories. Public repositories stay on GitHub-hosted runners (a public repository lets anyone run code on a self-hosted runner through a pull request).
+- Development is done on another machine (Linux or macOS); the runner hosts are Linux (Ubuntu, the release behind `ubuntu-latest`).
+- A typical CI is a test suite split into shards that run in parallel, with an aggregate job deciding the result.
+
+## 2. Decisions
+
+### 2.0 Principle: workflows are free, the host refuses explicitly (2026-12-11)
+
+A workflow is written as for GitHub-hosted runners, with nothing added for this host: no special steps, settings or variables are required of it. What the host does not allow, it refuses itself, explicitly, at the point where the rule applies, and the refusal says what was refused and why in words that need no further explanation (for example: a public repository is refused by `add` and `sync`, a job is refused when the disk is too full, a fork pull request never reaches these runners).
+
+Resources follow the same rule. When jobs compete for CPU or memory, the first remedy is a limit that the host enforces (cgroup limits on the runner units, such as CPUQuota or AllowedCPUs, MemoryMax or MemoryHigh, set from the number of jobs allowed at once), not a setting a workflow must make. Defaults the host gives the job's environment (for example JULIA_NUM_THREADS in the runner's .env) only help; a workflow may override them, and the enforced limit still holds.
+
+### 2.1 How close to GitHub-hosted runners
+
+The OS matches `ubuntu-latest`: Ubuntu 26.04 LTS. `ubuntu-latest` moved from 24.04 to 26.04 between 2026-10-19 and 2026-11-19 (GitHub Changelog, 2026-09-17). The basic tools that the main actions expect, and `gh`, are installed too. As a result, most workflows are expected to work by changing `runs-on` only.
+
+The GitHub-hosted image (actions/runner-images) is not reproduced as a whole. It is tens of GB, and keeping up with its versions and updates would be a large burden. Differences such as language toolchains are set up by each repository with `setup-*` actions. Nix is deliberately not part of the base: GitHub-hosted runners have no Nix, so relying on it would make workflows diverge between the two. `setup-*` works the same way on both.
+
+### 2.2 Keeping jobs from leaving state behind
+
+The runners are persistent, combined with a job-completed hook (`ACTIONS_RUNNER_HOOK_JOB_COMPLETED`), rather than ephemeral (unregistered after each job). Reasons:
+
+- Re-registering ephemeral runners automatically needs credentials that can issue registration tokens (a PAT or a GitHub App private key) on the machine. We want to avoid that.
+- Isolating jobs in VMs or containers (actions-runner-controller etc.) is too much management for a few small machines.
+
+The hooks remove all job state, for every language. Keeping the Julia depot's `packages` and `compiled` would be faster, but to rule out tests passing thanks to leftovers from a previous job, every job starts clean. The hooks remove: everything in the home directory except the runner itself and the shell start-up files (including the Julia depot, `~/.cache`, `~/.cargo`, `~/.rustup`, `~/.npm`, `~/.m2`); everything in the work area except the runner's bookkeeping (`_PipelineMapping`, `_temp/_runner_file_commands`), including `_tool` and `_actions`; and entries in the temporary directories owned by the runner user. Speed is recovered, as on GitHub-hosted runners, with workflow-side caches (`julia-actions/cache` etc.).
+
+Besides the job-completed hook, the job-started hook also cleans the home directory and the temporary directories, in case the completed hook did not run because of a power cut or a forced stop. The started hook does not clean the work area, because the runner downloads actions into `_actions` before the started hook runs (actions/runner, `JobExtension.cs`).
+
+Processes left running by a job are stopped by the runner itself at the end (`process.clean` is on by default; actions/runner, `JobExtension.cs`).
+
+### 2.3 Pull requests from forks
+
+Pull requests from forks never run on these runners. Three layers prevent it:
+
+1. Repository settings: private repositories do not run workflows for fork pull requests (the default).
+2. Workflow expression: for fork pull requests, `runs-on` becomes `ubuntu-latest`.
+3. Runner hook (`job-started.sh`): fails the job without running it if it is a fork pull request, or if it cannot determine whether it is one.
+
+### 2.4 No sudo
+
+GitHub-hosted runners allow passwordless `sudo`; these runners do not. If jobs could change the OS, the assumptions behind the hook cleanup would no longer hold. Workflows that need `sudo apt-get install` fail; required packages are added to `host/packages.txt` instead.
+
+### 2.5 Toolchains come from setup-*
+
+Julia comes from `julia-actions/setup-julia` with `Manifest.toml`, other languages from their `setup-*` actions. `actions/setup-python` needs the same Ubuntu release as GitHub-hosted runners, which is another reason to match the OS. juliaup is not installed: workflows use setup-julia, and juliaup keeps its state in the depot (`~/.julia/juliaup`), which is removed every time anyway.
+
+### 2.6 Choosing the runner with a repository variable
+
+`runs-on` is taken from the variable `CI_RUNS_ON`, so that jobs can go back to GitHub-hosted runners without changing the workflow while the hosts are down.
+
+### 2.7 Hooks are not a trust boundary
+
+The hooks run as the same user as the job, so they do not defend against a malicious job. A job could, for example, modify the runner itself (`~/actions-runner`) or the shell start-up files that the hooks keep, and affect later jobs. The purpose of the hooks is to keep state left by well-meaning jobs (packages, compiled output, configuration files, caches) from carrying over. Even so, so that a job cannot change the hooks' behaviour by setting environment variables through `GITHUB_ENV`:
+
+- Settings are read only from the root-owned `/etc/lab-runner/lab-runner.conf`; environment variables of the same names are discarded.
+- The home directory is taken from the passwd database, not from the `HOME` variable.
+- Test mode (`LAB_RUNNER_TESTING=1`) only takes effect when the hooks are outside the install location (`/opt/lab-runner/`).
+
+### 2.8 Divergence from GitHub-hosted runners caused by clearing the tool cache
+
+The GitHub-hosted image (Ubuntu 26.04, 2026-11-29) comes with some versions of Python (3.11 to 3.15), Node.js (22, 24, 26), Go (1.25 to 1.27), Ruby and PyPy in its tool cache. It has no Julia (actions/runner-images, `images/ubuntu/Ubuntu2604-Readme.md`). These runners clear the tool cache every time, so `setup-*` downloads even these versions every time.
+
+This divergence is accepted, because:
+
+- What is downloaded is the same distribution that the GitHub-hosted image contains (actions/python-versions etc.), so the toolchain the job sees is the same. Only the download time differs.
+- For Julia there is no difference: GitHub-hosted runners also download it every time.
+- Keeping the tool cache would carry over any changes a job made to it, which conflicts with starting every job clean.
+
+Conversely, Rust (`~/.cargo`, `~/.rustup`), Java, Docker and others that come preinstalled on GitHub-hosted runners are absent here. Workflows that use them must set them up explicitly with `dtolnay/rust-toolchain`, `actions/setup-java` and so on. The same steps work on GitHub-hosted runners, so this does not stop the two from sharing workflows.
+
+### 2.9 One command for administrators
+
+Administrators use a single program, `runyard` ([cli.md](cli.md)). On their own machine it drives the hosts over SSH (`--host`, `sync`); on a host it is also the runner hooks, the update, the timers and the admin commands. Registration and removal tokens never appear on a command line: they are passed through a private file or the environment, and `config.sh` receives them through `ACTIONS_RUNNER_INPUT_TOKEN` (actions/runner, `CommandSettings.cs`) rather than `--token`. With `--host` and `sync`, tokens come from `gh` on the administrator's own machine, so the hosts keep no GitHub credentials.
+
+### 2.10 The package holds no site's settings
+
+runyard is a general tool. Everything that belongs to one site (host names, addresses, repository and user names, labels, limits, network details, notes on installing the machines) lives in the operator's own configuration repository, normally private, and reaches the hosts through `sync` (`fleet.toml`, [sync.md](sync.md)). Examples in the code, the tests and the documentation use reserved values: `example.com`, `192.0.2.0/24`, the GitHub owner `example`. The checks in section 2.12 enforce this mechanically.
+
+### 2.11 Rust design rules
+
+- **No panics in the program.** `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` and indexing that can panic are refused by the compiler outside tests (`#![deny(...)]` in `src/lib.rs`). A failure is a value (`Result`) that says what went wrong and why, and the command reports it in those words.
+- **Strict input.** The declaration file is read with serde and unknown keys are refused (`deny_unknown_fields`), so a misspelt key is an error rather than a silently ignored line. The host's settings file is checked the same way by `doctor` (unknown or invalid settings fail), and `config set` refuses unknown keys and values out of range.
+- **Make invalid states unrepresentable.** Values are parsed once into types at the edge (`Target`, instance names, settings with their ranges) and passed on as those types.
+- **Planned (after 0.8.0):** typed errors (an error enum per module carrying the cause, instead of `String`), and side effects behind traits (systemd, apt, the GitHub API, ssh), so that tests replace them with fakes in-process instead of fake commands on `PATH`. Until then the fake commands in `tests/` stand in for them, and they must reproduce the real program's transformations (for example systemd's expansion of `$` in a transient unit's command line).
+
+### 2.12 Checks before anything is published
+
+`cargo xtask check-public` runs Gitleaks with the rules in `.gitleaks.toml` (secrets, plus rules for values that belong to one site: private addresses, `.local` host names, e-mail addresses other than reserved ones, home directories) and a denylist of the operator's own words kept outside the package (`denylist.txt` of the private configuration repository cloned to `~/.config/runyard`, or the file `RUNYARD_DENYLIST`; one term per line). It also runs clippy with the rules of section 2.11. CI runs it on every push and pull request, and the pre-commit hook runs it before every commit.
+
+### 2.13 Distribution
+
+Releases are built by `.github/workflows/release.yml` on a tag `vX.Y.Z` that equals the version in `Cargo.toml`: Linux x86-64 statically linked with musl (it runs on any host without a toolchain) and macOS aarch64, each checked to report the tagged commit, published with `SHA256SUMS` and a signed build provenance (artifact attestation). `install.sh` installs the binary for the machine only if its SHA-256 matches `SHA256SUMS` and its `--version` is the requested release (`tests/install.rs`); `RUNYARD_VERIFY_PROVENANCE=1` also verifies the provenance with `gh`. runyard is not published on crates.io.
+
+The hosts still build the program from their checkout (`host/install-cli.sh`, a temporary Rust toolchain, a few minutes per host). Plan for fetching the release binary instead (not implemented):
+
+- **Hosts follow releases.** `runyard update --host <host>` checks out the tag of the version you run (not the branch head), so the host's files and the binary come from the same commit.
+- **What is trusted.** The binary is installed only if (1) its SHA-256 matches `SHA256SUMS`, both fetched over HTTPS from the release; (2) its `--version` names the tag and the commit the host checked out, which ties it to the source the host already got with git; (3) it runs `--version` on the host. Both downloads come from the same GitHub repository as the source, so this trusts nothing the source build does not already trust. The provenance attestation needs `gh` signed in, which the hosts are not, so it is checked on your machine (`install.sh`), not on the hosts.
+- **When the download fails or does not verify:** the update stops before the drain, as a failed build does now: nothing is replaced and the runners keep working. There is no silent fallback to building; building stays available explicitly (`--build-from-source`), for commits between releases.
+- **Rollback** is the existing one: the binary is staged in a new release directory, switched with one rename while the runners are drained, and switched back if the runners do not start with it.
+- **Needs a public repository**: the assets of a private repository's release cannot be downloaded without credentials, and the hosts keep none.
+
+## 3. Verified and unverified items
+
+### 3.1 Checked against primary sources (2026-12-11)
+
+| Item | Result | Source |
+|---|---|---|
+| Billing of self-hosted runners | free, and does not reduce the included quota. The USD 0.002/minute charge announced on 2025-12-16 was postponed with no new date | GitHub Docs, "How use of GitHub Actions is measured", "Billing and usage"; update to GitHub Changelog 2025-12-16 |
+| GitHub Free included usage | worth USD 12 a month (expressed in money, not minutes). Linux 2-core is USD 0.006 per minute, so about 2,000 minutes | GitHub Docs, "How use of GitHub Actions is measured", "Actions runner pricing" |
+| Rounding | each job is rounded up to the whole minute | GitHub Docs, "Actions runner pricing" |
+| Windows and macOS prices | Windows 2-core USD 0.010, macOS USD 0.062 (about 1.7 and 10 times Linux 2-core) | same |
+| `ubuntu-latest` for private repositories | 2 CPU, 8 GB RAM, 14 GB SSD (public repositories: 4 CPU, 16 GB) | GitHub Docs, "GitHub-hosted runners" |
+| Release behind `ubuntu-latest` | Ubuntu 26.04. The runner table in GitHub Docs still says 24.04, but the actions/runner-images README (2026-12-10) and the Changelog (2026-09-17) say 26.04 | actions/runner-images README |
+| Contexts allowed in `runs-on` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` | GitHub Docs, "Contexts" |
+| `runner.environment` | set by the runner to `github-hosted` or `self-hosted`; not in the official documentation (github/docs issue 32443) | actions/runner, `JobRunner.cs` |
+| Order of the job-completed hook | post steps are kept on a stack and the hook is pushed first, so it runs after the post steps of `actions/checkout` and others | actions/runner, `JobExtension.cs`, `ExecutionContext.cs` |
+| Runner library dependencies | the runner's bundled `installdependencies.sh` tries libicu80 and older candidates in turn; `bootstrap.sh` runs it | actions/runner, `src/Misc/layoutbin/installdependencies.sh` |
+| Latest runner | 2.339.0. The SHA-256 of the linux-x64 package on the release page matched the value computed from the downloaded tarball | actions/runner release v2.339.0 |
+| GitHub-hosted tool cache | some versions of Python, Node.js, Go, Ruby and PyPy; no Julia (image 20261129.15.1) | actions/runner-images, `images/ubuntu/Ubuntu2604-Readme.md` |
+| Runner cleanup | at the end, stops processes left by the job (`process.clean` on by default); downloads actions before the job-started hook | actions/runner, `JobExtension.cs` |
+| `setup-python` support | on self-hosted runners, only on the Ubuntu releases GitHub-hosted runners use. Builds for Ubuntu 26.04 are published | actions/setup-python, `docs/advanced-usage.md`; actions/python-versions, `versions-manifest.json` |
+| Self-hosted limits | 5 days per job, 24 hours in the queue | GitHub Docs, "Actions limits" |
+
+### 3.2 Static checks and simulated tests
+
+- The shell scripts in `host/` and `tests/` produce no warnings with shellcheck 0.11.0.
+- The workflows in `.github/workflows/` and `templates/workflows/` produce no warnings with actionlint.
+- The checks in `tests/test-*.sh` and `cargo test` pass. Those of `tests/hooks.rs` (a simulation in a temporary directory, not called from a runner). Removing parts of the hooks' checks or cleanup makes the corresponding tests fail, and test mode is disabled for hooks placed in the install location.
+
+### 3.3 Verified on real hardware
+
+| Item | Result |
+|---|---|
+| The host bootstrap completes on Ubuntu 26.04.1 LTS (including `installdependencies.sh` finding a libicu version) | ran successfully on a 4-core x86-64 machine with 20 GB RAM |
+| Runners register, take jobs, and the hooks read the job's event; the job-slot holder lives until the job ends | seen in job logs of private repositories |
+
+### 3.4 Unverified items
+
+| Item | How to check |
+|---|---|
+| Seats (0.8.0): runners beyond the limit wait offline in `ExecStartPre` and take turns; lowering the limit cuts no job | run on a host with more runners than seats |
+| `sync --apply` as a transient unit on a real host | run it against a test declaration |
+| The runner passes `GITHUB_WORKSPACE`, `GITHUB_EVENT_PATH` etc. to the hooks (in the source, hooks run through the same mechanism as ordinary script steps) | run a job on the machine and read the hook log |
+| `runner-hardening.conf` (NoNewPrivileges, PrivateTmp, MemoryMax) does not break the runner or setup-* | run a job on the machine |
+| `setup-julia` and `setup-python` work on these runners | run them in a test repository |
+| `runs-on` with `fromJSON` resolves as intended | same |
+| Removing `_temp`, `_tool` and `_actions` in the job-completed hook does not break the runner's post-processing (in the source, missing files are skipped) | run a job and check the result of the `Complete runner` stage |
+| Caches such as `julia-actions/cache` are restored and saved on these runners | push to main in a test repository |
+| Codecov upload via OIDC succeeds from these runners | push to main in a test repository |
+
+## 4. References
+
+- GitHub Docs, Running scripts before or after a job (self-hosted runners)
+- GitHub Docs, Self-hosted runners reference (the 30-day limit when automatic updates are disabled)
+- GitHub Docs, How use of GitHub Actions is measured; Billing and usage; Actions runner pricing; Actions limits; Contexts; GitHub-hosted runners
+- GitHub Changelog, Update to GitHub Actions pricing (2025-12-16, postponed in an update)
+- GitHub Changelog, Ubuntu 26 generally available and latest migration (2026-09-17)
+- actions/runner (source of v2.339.0), actions/runner-images README (2026-12-10)
+- actions/setup-python `docs/advanced-usage.md`, actions/python-versions `versions-manifest.json`, actions/runner-images `Ubuntu2604-Readme.md`

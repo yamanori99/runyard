@@ -1,0 +1,9 @@
+[Unit]
+Description=Check every 15 minutes whether this host's OS maintenance is due (lab-runner config os-update-*)
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=false
+
+[Install]
+WantedBy=timers.target

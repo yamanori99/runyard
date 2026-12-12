@@ -1,0 +1,1896 @@
+//! `sync`: make the hosts match a declaration file (fleet.toml) that is kept apart from this
+//! tool, normally in a private repository of its own cloned to ~/.config/runyard.
+//!
+//! Without --apply it only shows the plan. With --apply it asks once, then changes each host in
+//! one ssh session (so sudo asks for the password once per host):
+//!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
+//!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
+//!      go offline first, a runner with a job keeps it until the job ends (host/balance.rs),
+//!   2. runners the file does not declare are removed, but only while idle (`remove --idle-only`:
+//!      a runner in the middle of a job is kept and removed by a later sync),
+//!   3. repositories whose runners differ from the declared count (`add --count`, which also
+//!      removes idle runners above the count).
+//!
+//! Then it reads the hosts again and shows what is left, and sets or deletes the repository
+//! variable CI_RUNS_ON. Hosts that are not in the file are never touched. Registrations to an
+//! organization the file does not serve as a whole are left alone; for one it does, sync also keeps
+//! the organization's runner group `runyard` (orggroup.rs).
+
+use crate::admin::RUNS_ON;
+use crate::config::{self, Key};
+use crate::names::{self, Target};
+use crate::remote::{self, TokenFile, sh_quote};
+use crate::sys::Conf;
+use crate::token::Kind;
+use crate::ui::Style;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The oldest host program that understands what sync runs there (`remove --idle-only`).
+pub const MIN_HOST_VERSION: (u64, u64, u64) = (0, 8, 0);
+/// The oldest host program that names runners after their repository (0.10): before it, the
+/// host is updated first and its runners are renamed by the next sync.
+pub const KEYS_HOST_VERSION: (u64, u64, u64) = (0, 10, 0);
+/// The oldest host program that registers organization runners into runyard's runner group.
+pub const ORG_HOST_VERSION: (u64, u64, u64) = (0, 12, 0);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileDecl {
+    /// settings for every host; a host's own [hosts.<name>] config wins
+    #[serde(default)]
+    defaults: HostDecl,
+    #[serde(default)]
+    hosts: BTreeMap<String, HostDecl>,
+    #[serde(default)]
+    repo: Vec<RepoDecl>,
+    /// repositories never served, even when an owner's look finds them
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct HostDecl {
+    #[serde(default)]
+    config: BTreeMap<String, toml::Value>,
+    /// "owner/repo", or "owner" for the owner's private repositories that want these runners;
+    /// [defaults] serve is for the hosts without their own
+    serve: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RepoDecl {
+    name: String,
+    hosts: Option<Vec<String>>,
+    count: Option<u32>,
+    instance: Option<String>,
+    labels: Option<String>,
+    runs_on: Option<bool>,
+}
+
+/// The declaration, checked.
+pub struct Fleet {
+    pub hosts: Vec<HostSpec>,
+    pub repos: Vec<RepoSpec>,
+    /// owner/repo never served (lowercase).
+    pub exclude: BTreeSet<String>,
+    /// What was accepted but deserves a change in the file.
+    pub warnings: Vec<String>,
+}
+
+pub struct HostSpec {
+    pub name: String,
+    pub config: Vec<(&'static Key, String)>,
+    pub serve: Vec<Serve>,
+}
+
+/// What a host serves, as declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Serve {
+    /// owner/repo
+    Repo(String),
+    /// an owner whose private repositories are looked through (discover.rs)
+    Owner(String),
+}
+
+pub struct RepoSpec {
+    pub target: Target,
+    pub full: String,
+    pub hosts: Vec<String>,
+    pub count: Option<u32>,
+    pub base: String,
+    pub labels: Option<String>,
+    pub runs_on: bool,
+    /// [[repo]] named its hosts (serve does not change them).
+    pub hosts_given: bool,
+    /// Why an owner's look found it, if it did.
+    pub found: Option<String>,
+    /// For an organization served as a whole: the repositories its runner group selects.
+    pub group: Vec<crate::discover::Found>,
+}
+
+fn valid_host(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(['-', '.'])
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn value_text(k: &Key, v: &toml::Value) -> Result<String, String> {
+    let s = match v {
+        toml::Value::String(s) => s.clone(),
+        toml::Value::Integer(i) => i.to_string(),
+        toml::Value::Boolean(b) => if *b { "on" } else { "off" }.to_string(),
+        _ => return Err(format!("{}: give a string, a number or true/false", k.name)),
+    };
+    config::check(k, &s)
+}
+
+/// Read and check a declaration.
+pub fn parse(text: &str) -> Result<Fleet, String> {
+    let f: FileDecl = toml::from_str(text).map_err(|e| e.to_string())?;
+    if f.hosts.is_empty() {
+        return Err("no [hosts.<name>] table: the file must name the hosts it manages".into());
+    }
+    let mut hosts = vec![];
+    for (name, h) in &f.hosts {
+        if !valid_host(name) {
+            return Err(format!(
+                "invalid host name '{name}' (letters, digits, '-', '_', '.')"
+            ));
+        }
+        let mut cfg: Vec<(&'static Key, String)> = vec![];
+        for (table, c) in [("defaults", &f.defaults.config), (name.as_str(), &h.config)] {
+            let at = if table == "defaults" {
+                "[defaults.config]".to_string()
+            } else {
+                format!("[hosts.{name}.config]")
+            };
+            for (k, v) in c {
+                let key = config::key(k).map_err(|e| format!("{at}: {e}"))?;
+                let val = value_text(key, v).map_err(|e| format!("{at}: {e}"))?;
+                cfg.retain(|(x, _)| x.name != key.name);
+                cfg.push((key, val));
+            }
+        }
+        let mut serve: Vec<Serve> = vec![];
+        let at = format!("[hosts.{name}] serve");
+        for item in h
+            .serve
+            .as_ref()
+            .or(f.defaults.serve.as_ref())
+            .into_iter()
+            .flatten()
+        {
+            let sv = if item.contains('/') {
+                match Target::parse(item, false) {
+                    Ok(Target::Repo { owner, repo }) => Serve::Repo(format!("{owner}/{repo}")),
+                    _ => return Err(format!("{at}: '{item}' is not <owner>/<repo>")),
+                }
+            } else if crate::host::demand::valid_owner(item) {
+                Serve::Owner(item.clone())
+            } else {
+                return Err(format!(
+                    "{at}: '{item}' is neither <owner>/<repo> nor a GitHub owner"
+                ));
+            };
+            let key = |x: &Serve| match x {
+                Serve::Repo(r) | Serve::Owner(r) => r.to_ascii_lowercase(),
+            };
+            if serve.iter().any(|x| key(x) == key(&sv)) {
+                return Err(format!("{at}: '{item}' is listed twice"));
+            }
+            serve.push(sv);
+        }
+        hosts.push(HostSpec {
+            name: name.clone(),
+            config: cfg,
+            serve,
+        });
+    }
+    let mut repos: Vec<RepoSpec> = vec![];
+    let mut warnings: Vec<String> = vec![];
+    for r in &f.repo {
+        let target = Target::parse(&r.name, false).map_err(|_| {
+            format!(
+                "[[repo]] name '{}': give <owner>/<repo> (sync declares repositories, not organizations)",
+                r.name
+            )
+        })?;
+        let full = match &target {
+            Target::Repo { owner, repo } => format!("{owner}/{repo}"),
+            Target::Org { org } => org.clone(),
+        };
+        if repos.iter().any(|x| x.full.eq_ignore_ascii_case(&full)) {
+            return Err(format!("{full} is declared twice"));
+        }
+        let rhosts = match &r.hosts {
+            Some(v) => {
+                for h in v {
+                    if !f.hosts.contains_key(h) {
+                        return Err(format!(
+                            "{full}: host '{h}' has no [hosts.{h}] table in the file"
+                        ));
+                    }
+                }
+                let set: BTreeSet<&String> = v.iter().collect();
+                if set.len() != v.len() {
+                    return Err(format!("{full}: a host is listed twice"));
+                }
+                v.clone()
+            }
+            None => f.hosts.keys().cloned().collect(),
+        };
+        if let Some(n) = r.count
+            && !(1..=16).contains(&n)
+        {
+            return Err(format!("{full}: count must be between 1 and 16, not {n}"));
+        }
+        // since 0.10 runners are named after their repository; `instance` is read and ignored
+        if let Some(i) = &r.instance {
+            warnings.push(format!(
+                "{full}: instance = \"{i}\" is ignored: since 0.10 runners are named after their repository; delete the line"
+            ));
+        }
+        let base = names::key_base(&target);
+        if let Some(l) = &r.labels
+            && (l.is_empty()
+                || !l
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.,-".contains(c)))
+        {
+            return Err(format!(
+                "{full}: labels must be comma-separated labels of [A-Za-z0-9_.-]"
+            ));
+        }
+        repos.push(RepoSpec {
+            target,
+            full,
+            hosts: rhosts,
+            count: r.count,
+            base,
+            labels: r.labels.clone(),
+            runs_on: r.runs_on.unwrap_or(true),
+            hosts_given: r.hosts.is_some(),
+            found: None,
+            group: vec![],
+        });
+    }
+    let mut exclude = BTreeSet::new();
+    for e in &f.exclude {
+        match Target::parse(e, false) {
+            Ok(Target::Repo { owner, repo }) => {
+                exclude.insert(format!("{owner}/{repo}").to_ascii_lowercase());
+            }
+            _ => return Err(format!("exclude: '{e}' is not <owner>/<repo>")),
+        }
+    }
+    let named: Vec<&String> = repos
+        .iter()
+        .map(|r| &r.full)
+        .chain(hosts.iter().flat_map(|h| {
+            h.serve.iter().filter_map(|s| match s {
+                Serve::Repo(r) => Some(r),
+                Serve::Owner(_) => None,
+            })
+        }))
+        .collect();
+    if let Some(r) = named
+        .iter()
+        .find(|r| exclude.contains(&r.to_ascii_lowercase()))
+    {
+        return Err(format!("{r} is both declared and excluded"));
+    }
+    Ok(Fleet {
+        hosts,
+        repos,
+        exclude,
+        warnings,
+    })
+}
+
+impl Fleet {
+    /// The owners some host serves as a whole, lowercase.
+    pub fn owners(&self) -> BTreeSet<String> {
+        self.hosts
+            .iter()
+            .flat_map(|h| h.serve.iter())
+            .filter_map(|s| match s {
+                Serve::Owner(o) => Some(o.to_ascii_lowercase()),
+                Serve::Repo(_) => None,
+            })
+            .collect()
+    }
+
+    /// Turn serve into repositories per host, with what the owners' looks found (lowercase owner
+    /// -> repositories). A [[repo]] without hosts goes to the hosts that serve it, or to every
+    /// host when none does (as before serve existed).
+    pub fn expand(
+        &mut self,
+        found: &BTreeMap<String, Vec<crate::discover::Found>>,
+        orgs: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        // organizations served as a whole: one registration per organization, its runner group
+        // selects the repositories
+        let mut org_specs: BTreeMap<String, RepoSpec> = BTreeMap::new();
+        for h in &self.hosts {
+            for s in &h.serve {
+                let Serve::Owner(o) = s else { continue };
+                let key = o.to_ascii_lowercase();
+                if !orgs.contains(&key) {
+                    continue;
+                }
+                let group: Vec<crate::discover::Found> = found
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| !self.exclude.contains(&f.full.to_ascii_lowercase()))
+                    .cloned()
+                    .collect();
+                let e = org_specs.entry(key).or_insert_with(|| {
+                    let target = Target::Org { org: o.clone() };
+                    RepoSpec {
+                        base: names::key_base(&target),
+                        target,
+                        full: o.clone(),
+                        hosts: vec![],
+                        count: None,
+                        labels: None,
+                        runs_on: true,
+                        hosts_given: false,
+                        found: Some(format!(
+                            "organization: its runner group {} selects {} repositories",
+                            crate::orggroup::GROUP,
+                            group.len()
+                        )),
+                        group,
+                    }
+                });
+                e.hosts.push(h.name.clone());
+            }
+        }
+        for spec in org_specs.values() {
+            for r in &self.repos {
+                let owner = r.full.split('/').next().unwrap_or("");
+                if owner.eq_ignore_ascii_case(&spec.full) {
+                    return Err(format!(
+                        "{} is declared by [[repo]] while the organization {} is served as a whole; keep one of them",
+                        r.full, spec.full
+                    ));
+                }
+            }
+        }
+        // owner/repo (lowercase) -> (owner/repo, hosts, why found)
+        let mut serving: BTreeMap<String, (String, Vec<String>, Option<String>)> = BTreeMap::new();
+        for h in &self.hosts {
+            for s in &h.serve {
+                let list: Vec<(String, Option<String>)> = match s {
+                    Serve::Repo(r) => vec![(r.clone(), None)],
+                    Serve::Owner(o) if orgs.contains(&o.to_ascii_lowercase()) => vec![],
+                    Serve::Owner(o) => found
+                        .get(&o.to_ascii_lowercase())
+                        .into_iter()
+                        .flatten()
+                        .filter(|f| !self.exclude.contains(&f.full.to_ascii_lowercase()))
+                        .map(|f| (f.full.clone(), Some(f.why.clone())))
+                        .collect(),
+                };
+                for (full, why) in list {
+                    let e = serving
+                        .entry(full.to_ascii_lowercase())
+                        .or_insert_with(|| (full.clone(), vec![], None));
+                    if !e.1.contains(&h.name) {
+                        e.1.push(h.name.clone());
+                    }
+                    if e.2.is_none() {
+                        e.2 = why;
+                    }
+                }
+            }
+        }
+        for r in &mut self.repos {
+            if let Some((_, hosts, why)) = serving.remove(&r.full.to_ascii_lowercase()) {
+                if !r.hosts_given {
+                    r.hosts = hosts;
+                }
+                r.found = why;
+            }
+        }
+        for (_, (full, hosts, why)) in serving {
+            let Ok(target) = Target::parse(&full, false) else {
+                continue;
+            };
+            let base = names::key_base(&target);
+            self.repos.push(RepoSpec {
+                target,
+                full,
+                hosts,
+                count: None,
+                base,
+                labels: None,
+                runs_on: true,
+                hosts_given: false,
+                found: why,
+                group: vec![],
+            });
+        }
+        self.repos.extend(org_specs.into_values());
+        Ok(())
+    }
+}
+
+/// A runner the host recorded when it was added (/etc/lab-runner/instances/<name>.json).
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HostState {
+    /// The output of `--version` of the host's program, if it has one.
+    pub version: Option<String>,
+    pub records: Vec<Record>,
+    pub conf: Conf,
+    /// Registrations removed on the host that are still to be deleted on GitHub.
+    pub pending: Vec<Pending>,
+    /// What a sync that is running there is doing.
+    pub sync_running: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub instance: String,
+    pub url: String,
+    pub runner_name: String,
+}
+
+impl HostState {
+    /// The program to run on the host: the new name once installed, the old one before.
+    pub fn program(&self) -> &'static str {
+        match &self.version {
+            Some(v) if v.starts_with("runyard ") => "runyard",
+            _ => "lab-runner",
+        }
+    }
+    pub fn version_triple(&self) -> Option<(u64, u64, u64)> {
+        let v = self.version.as_deref()?;
+        v.split_whitespace().find_map(|w| {
+            let mut it = w.split('.').map(|x| x.parse::<u64>().ok());
+            match (it.next(), it.next(), it.next(), it.next()) {
+                (Some(Some(a)), Some(Some(b)), Some(Some(c)), None) => Some((a, b, c)),
+                _ => None,
+            }
+        })
+    }
+    pub fn new_enough(&self) -> bool {
+        self.version_triple().is_some_and(|v| v >= MIN_HOST_VERSION)
+    }
+}
+
+/// Run on the host as the login user (no sudo): the records and the settings are readable by
+/// everyone (the hooks read the settings as the runner users).
+pub const STATE_SCRIPT: &str = r#"v=$(runyard --version 2>/dev/null || lab-runner --version 2>/dev/null || echo none)
+echo "LABRUNNER-VERSION $v"
+for f in /etc/lab-runner/instances/*.json; do
+  [ -f "$f" ] || continue
+  n=${f##*/}
+  echo "LABRUNNER-RECORD ${n%.json}"
+  tr -d '\n' < "$f"
+  echo
+done
+for f in /var/lib/lab-runner/deregister/*.json; do
+  [ -f "$f" ] || continue
+  echo "LABRUNNER-DEREG $(tr -d '\n' < "$f")"
+done
+if systemctl is-active -q lab-runner-sync.service 2>/dev/null; then
+  echo "LABRUNNER-SYNC $(head -c 300 /var/lib/lab-runner/sync/state 2>/dev/null | tr -d '\n')"
+fi
+echo LABRUNNER-CONF
+cat /etc/lab-runner/lab-runner.conf 2>/dev/null
+true"#;
+
+pub fn parse_state(text: &str) -> HostState {
+    let mut st = HostState::default();
+    let mut lines = text.lines();
+    let mut conf = String::new();
+    while let Some(line) = lines.next() {
+        let line = line.trim_end_matches('\r');
+        if let Some(v) = line.strip_prefix("LABRUNNER-VERSION ") {
+            let v = v.trim();
+            st.version = (v != "none" && !v.is_empty()).then(|| v.to_string());
+        } else if let Some(name) = line.strip_prefix("LABRUNNER-RECORD ") {
+            let json = lines.next().unwrap_or("");
+            let url = serde_json::from_str::<serde_json::Value>(json)
+                .ok()
+                .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(String::from))
+                .unwrap_or_default();
+            st.records.push(Record {
+                name: name.trim().to_string(),
+                url,
+            });
+        } else if let Some(j) = line.strip_prefix("LABRUNNER-DEREG ") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) {
+                let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                st.pending.push(Pending {
+                    instance: g("instance"),
+                    url: g("url"),
+                    runner_name: g("runner_name"),
+                });
+            }
+        } else if let Some(t) = line.strip_prefix("LABRUNNER-SYNC") {
+            st.sync_running = Some(t.trim().to_string());
+        } else if line == "LABRUNNER-CONF" {
+            for l in lines.by_ref() {
+                conf.push_str(l);
+                conf.push('\n');
+            }
+        }
+    }
+    st.conf = Conf::parse(&conf);
+    st
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Config {
+        key: &'static str,
+        from: String,
+        to: String,
+    },
+    Remove {
+        instance: String,
+        repo: Option<String>,
+        why: String,
+    },
+    Add {
+        repo: String,
+        base: String,
+        count: u32,
+        have: Vec<u32>,
+    },
+    /// The host's program is older than this one: update it (last, after the other steps).
+    Update { from: String },
+}
+
+pub struct HostPlan {
+    pub steps: Vec<Step>,
+    /// Repositories already as declared: (repo, count, base).
+    pub in_sync: Vec<(String, u32, String)>,
+    /// Records left alone, with the reason.
+    pub notes: Vec<String>,
+}
+
+/// The number of runners `add` gives a repository without --count.
+fn default_count(conf: &Conf) -> u32 {
+    match crate::slots::limit(conf) {
+        Ok(0) | Err(_) => 2,
+        Ok(n) => n.min(16),
+    }
+}
+
+/// owner/repo of a registration's URL, or the organization's name.
+fn repo_of_url(url: &str) -> Option<String> {
+    match Target::from_url(url)? {
+        Target::Repo { owner, repo } => Some(format!("{owner}/{repo}")),
+        Target::Org { org } => Some(org),
+    }
+}
+
+/// Parse a plan's repository: owner/repo, or an organization.
+fn target_of(r: &str) -> Result<Target, String> {
+    Target::parse(r, !r.contains('/'))
+}
+
+/// This program's version.
+pub fn own_version() -> (u64, u64, u64) {
+    let mut v = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|x| x.parse().unwrap_or(0));
+    let mut next = || v.next().unwrap_or(0);
+    (next(), next(), next())
+}
+
+/// What has to change on one host. A pure function of the declaration, the host's state and the
+/// version of this program.
+pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u64)) -> HostPlan {
+    let mut steps = vec![];
+    let mut notes = vec![];
+    let mut desired = st.conf.clone();
+    for (k, v) in &h.config {
+        let (cur, _) = config::effective(&st.conf, k);
+        if &cur != v {
+            steps.push(Step::Config {
+                key: k.name,
+                from: cur,
+                to: v.clone(),
+            });
+        }
+        desired.values.insert(k.var.to_string(), v.clone());
+    }
+    let mine: Vec<&RepoSpec> = fleet
+        .repos
+        .iter()
+        .filter(|r| r.hosts.contains(&h.name))
+        .collect();
+    let mut have: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut records = st.records.clone();
+    records.sort_by(|a, b| a.name.cmp(&b.name));
+    for rec in &records {
+        let Some(repo) = repo_of_url(&rec.url) else {
+            notes.push(if rec.url.is_empty() {
+                format!("{}: no repository in its record; left alone", rec.name)
+            } else {
+                format!(
+                    "{}: registered to {} (not a repository); left alone",
+                    rec.name, rec.url
+                )
+            });
+            continue;
+        };
+        // an organization the file does not serve as a whole: as before serve, left alone
+        if !repo.contains('/')
+            && !fleet
+                .repos
+                .iter()
+                .any(|r| r.full.eq_ignore_ascii_case(&repo))
+        {
+            notes.push(format!(
+                "{}: registered to the organization {repo}, which the file does not serve; left alone",
+                rec.name
+            ));
+            continue;
+        }
+        match mine.iter().find(|r| r.full.eq_ignore_ascii_case(&repo)) {
+            Some(r) => match names::member_number(&r.base, &rec.name) {
+                Some(n) => have.entry(r.full.clone()).or_default().push(n),
+                None => steps.push(Step::Remove {
+                    instance: rec.name.clone(),
+                    repo: Some(repo),
+                    why:
+                        "named the way of runyard before 0.10; replaced by the runners added above"
+                            .into(),
+                }),
+            },
+            None => steps.push(Step::Remove {
+                instance: rec.name.clone(),
+                repo: Some(repo),
+                why: "not declared for this host".into(),
+            }),
+        }
+    }
+    let mut in_sync = vec![];
+    for r in &mine {
+        let count = r.count.unwrap_or_else(|| default_count(&desired));
+        let mut nums = have.get(&r.full).cloned().unwrap_or_default();
+        nums.sort_unstable();
+        let want: Vec<u32> = (1..=count).collect();
+        if nums == want {
+            in_sync.push((r.full.clone(), count, r.base.clone()));
+        } else {
+            steps.push(Step::Add {
+                repo: r.full.clone(),
+                base: r.base.clone(),
+                count,
+                have: nums,
+            });
+        }
+    }
+    if st.version_triple().is_some_and(|v| v < own) {
+        steps.push(Step::Update {
+            from: st.version.clone().unwrap_or_default(),
+        });
+    }
+    // A host that names runners the old way cannot add runners under their new names: update it
+    // first; the next sync (update --all runs one) renames its runners.
+    // Runners of an organization need the runner group (0.12): an older host is updated first.
+    if st.version_triple().is_some_and(|v| v < ORG_HOST_VERSION) {
+        let before = steps.len();
+        steps.retain(|s| !matches!(s, Step::Add { repo, .. } if !repo.contains('/')));
+        if steps.len() < before {
+            notes.push(
+                "its organization runners are added after the update, by the next sync (runyard update --all runs one)".into(),
+            );
+        }
+    }
+    if st.version_triple().is_some_and(|v| v < KEYS_HOST_VERSION) {
+        let before = steps.len();
+        steps.retain(|s| !matches!(s, Step::Add { .. } | Step::Remove { .. }));
+        if steps.len() < before {
+            notes.push(
+                "its runners are renamed after the update, by the next sync (runyard update --all runs one)".into(),
+            );
+        }
+    }
+    // config first (the count can depend on it), then the additions (their tokens are fresh),
+    // then removals (they may wait for a job), and the update last (it waits for every job)
+    steps.sort_by_key(|s| match s {
+        Step::Config { .. } => 0,
+        Step::Add { .. } => 1,
+        Step::Remove { .. } => 2,
+        Step::Update { .. } => 3,
+    });
+    HostPlan {
+        steps,
+        in_sync,
+        notes,
+    }
+}
+
+fn range(n: u32) -> String {
+    match n {
+        0 => "none".into(),
+        1 => "#1".into(),
+        _ => format!("#1..{n}"),
+    }
+}
+
+pub fn describe(s: &Step) -> String {
+    match s {
+        Step::Config { key, from, to } => format!("config  {key}: {from} -> {to}"),
+        Step::Update { from } => format!(
+            "update  {from} -> {} {} (runners drained first)",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        ),
+        Step::Remove {
+            instance,
+            repo,
+            why,
+        } => format!(
+            "remove  {} ({}{why}; after its job if it has one)",
+            crate::instance::display_of(instance),
+            repo.as_deref()
+                .map(|r| format!("{r}, "))
+                .unwrap_or_default()
+        ),
+        Step::Add {
+            repo, count, have, ..
+        } => format!(
+            "add     {repo}: {count} runner(s) {} (has {})",
+            range(*count),
+            if have.is_empty() {
+                "none".to_string()
+            } else {
+                have.iter()
+                    .map(|n| format!("#{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ),
+    }
+}
+
+/// Where the declaration is: --file, else $RUNYARD_FLEET, else ~/.config/runyard/fleet.toml
+/// ($XDG_CONFIG_HOME is honoured).
+pub fn default_file() -> Option<PathBuf> {
+    if let Some(f) = std::env::var_os("RUNYARD_FLEET") {
+        return Some(PathBuf::from(f));
+    }
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(cfg.join("runyard/fleet.toml"))
+}
+
+/// The hosts the declaration names, for `update --all`: None when there is no declaration file.
+pub fn declared_hosts() -> Result<Option<(PathBuf, Vec<String>)>, String> {
+    let Some(file) = default_file().filter(|f| f.exists()) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let hosts = fleet.hosts.into_iter().map(|h| h.name).collect();
+    Ok(Some((file, hosts)))
+}
+
+fn read_state(host: &str) -> Result<HostState, String> {
+    let o = Command::new("ssh")
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "-T",
+            "--",
+            host,
+            STATE_SCRIPT,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    if !o.status.success() || !text.contains("LABRUNNER-VERSION") {
+        let err = String::from_utf8_lossy(&o.stderr);
+        return Err(format!(
+            "cannot read the host's state over ssh ({})",
+            err.lines().last().unwrap_or("no output").trim()
+        ));
+    }
+    Ok(parse_state(&text))
+}
+
+fn gh_out(args: &[&str]) -> Result<String, String> {
+    let o = Command::new("gh")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run gh: {e}"))?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&o.stderr)
+            .lines()
+            .next()
+            .unwrap_or("no output")
+            .trim()
+            .to_string())
+    }
+}
+
+/// CI_RUNS_ON of a repository: Ok(None) when it is not set.
+fn runs_on_value(full: &str) -> Result<Option<String>, String> {
+    match gh_out(&["variable", "get", "CI_RUNS_ON", "--repo", full]) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.to_ascii_lowercase().contains("not found") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn same_json(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    n(a) == n(b)
+}
+
+/// Is the declaration file committed? A warning only: the file is what counts.
+fn uncommitted(file: &Path) -> bool {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return false;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--"])
+        .arg(name)
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| !o.stdout.is_empty())
+}
+
+pub struct Opts {
+    pub file: Option<PathBuf>,
+    pub only_host: Option<String>,
+    pub apply: bool,
+    pub yes: bool,
+    pub follow: bool,
+    pub cancel: bool,
+    pub wait_timeout: u64,
+}
+
+struct Live<'a> {
+    spec: &'a HostSpec,
+    state: HostState,
+    plan: HostPlan,
+}
+
+fn load(o: &Opts) -> Result<(PathBuf, Fleet), String> {
+    let file = o
+        .file
+        .clone()
+        .or_else(default_file)
+        .ok_or("cannot tell where the declaration is; pass --file")?;
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        format!(
+            "cannot read {}: {e}. Clone your private configuration repository to ~/.config/runyard (or pass --file); docs/sync.md shows the format.",
+            file.display()
+        )
+    })?;
+    let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(h) = &o.only_host
+        && !fleet.hosts.iter().any(|x| &x.name == h)
+    {
+        return Err(format!("{h} is not one of the hosts in {}", file.display()));
+    }
+    Ok((file, fleet))
+}
+
+fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
+    fleet
+        .hosts
+        .iter()
+        .filter(|h| o.only_host.as_ref().is_none_or(|x| x == &h.name))
+        .collect()
+}
+
+/// `sync --follow` / `sync --cancel`: on each host of the file (or --host).
+fn control(o: &Opts) -> Result<i32, String> {
+    let (_, fleet) = load(o)?;
+    let mut code = 0;
+    for h in chosen(&fleet, o) {
+        let prog = read_state(&h.name)
+            .map(|s| s.program())
+            .unwrap_or("lab-runner");
+        let cmd = if o.cancel {
+            format!("sudo {prog} host sync-cancel")
+        } else {
+            format!("{prog} host sync-follow")
+        };
+        println!();
+        println!("{}", Style::detect().bold(&h.name));
+        let st = Command::new("ssh")
+            .args(["-t", "--", &h.name, &cmd])
+            .status()
+            .map_err(|e| format!("cannot run ssh: {e}"))?;
+        if !st.success() {
+            code = 1;
+        }
+    }
+    Ok(code)
+}
+
+/// Look through each owner served as a whole (discover.rs). Err lists what went wrong.
+type Looked = (
+    BTreeMap<String, Vec<crate::discover::Found>>,
+    BTreeSet<String>,
+);
+
+fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
+    use crate::discover::{self, OwnerKind};
+    let mut found = BTreeMap::new();
+    let mut orgs = BTreeSet::new();
+    let mut bad = vec![];
+    if owners.is_empty() {
+        return Ok((found, orgs));
+    }
+    let have: BTreeSet<String> = serde_json::from_str::<Vec<String>>(RUNS_ON)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| l.to_ascii_lowercase())
+        .collect();
+    let ours: BTreeSet<String> = have
+        .iter()
+        .filter(|l| !["self-hosted", "linux", "x64"].contains(&l.as_str()))
+        .cloned()
+        .collect();
+    let gh = discover::GhCli;
+    for o in owners {
+        match discover::owner_kind(&gh, o) {
+            Ok(kind @ (OwnerKind::Me | OwnerKind::Organization)) => {
+                match discover::look(&gh, o, kind, &have, &ours) {
+                    Ok(l) => {
+                        println!(
+                            "looked through {} private repositories of {o}{}: {} want these runners",
+                            l.looked,
+                            if kind == OwnerKind::Organization {
+                                " (organization)"
+                            } else {
+                                ""
+                            },
+                            l.found.len()
+                        );
+                        for f in &l.found {
+                            println!("  {} ({})", f.full, f.why);
+                        }
+                        found.insert(o.clone(), l.found);
+                        if kind == OwnerKind::Organization {
+                            orgs.insert(o.clone());
+                        }
+                    }
+                    Err(e) => {
+                        bad.push(format!("cannot look through the repositories of {o}: {e}"))
+                    }
+                }
+            }
+            Ok(OwnerKind::OtherUser) => bad.push(format!(
+                "{o} is not the account gh is signed in as: only your own private repositories can be looked through; list its repositories as {o}/<repo>"
+            )),
+            Err(e) => bad.push(format!("cannot tell what {o} is: {e}")),
+        }
+    }
+    if bad.is_empty() {
+        Ok((found, orgs))
+    } else {
+        Err(bad)
+    }
+}
+
+pub fn run(o: &Opts) -> Result<i32, String> {
+    if o.follow || o.cancel {
+        return control(o);
+    }
+    let st = Style::detect();
+    let (file, mut fleet) = load(o)?;
+    println!("{}", st.bold(&format!("sync from {}", file.display())));
+    if uncommitted(&file) {
+        st.warn("the file has changes that are not committed (they are used anyway)");
+    }
+    for w in &fleet.warnings {
+        st.warn(w);
+    }
+    // Owners served as a whole: look through their private repositories (gh, read only). If a
+    // look fails, nothing changes: a missing answer must not remove a repository's runners.
+    let (found, orgs) = match look_owners(&fleet.owners()) {
+        Ok(f) => f,
+        Err(bad) => {
+            for b in &bad {
+                st.fail(b);
+            }
+            println!("nothing was changed");
+            return Ok(1);
+        }
+    };
+    if let Err(e) = fleet.expand(&found, &orgs) {
+        st.fail(&format!("{}: {e}", file.display()));
+        println!("nothing was changed");
+        return Ok(1);
+    }
+
+    // Every declared repository must be private (or internal) and visible to gh: a typo must not
+    // turn into the removal of the runners of the real repository.
+    let mut bad = vec![];
+    // (an organization's repositories come from its list of private repositories)
+    for r in fleet.repos.iter().filter(|r| r.full.contains('/')) {
+        match gh_out(&["api", &format!("repos/{}", r.full), "--jq", ".visibility"]) {
+            Ok(v) if v == "public" => bad.push(format!(
+                "{} is public; lab runners are for private repositories (anyone could run jobs on them from a fork)",
+                r.full
+            )),
+            Ok(_) => {}
+            Err(e) => bad.push(format!(
+                "cannot see {} with gh ({e}); a typo, or no access?",
+                r.full
+            )),
+        }
+    }
+    if !bad.is_empty() {
+        for b in &bad {
+            st.fail(b);
+        }
+        println!("nothing was changed");
+        return Ok(1);
+    }
+
+    let own = own_version();
+    let mut code = 0;
+    let mut live: Vec<Live> = vec![];
+    for h in chosen(&fleet, o) {
+        println!();
+        match read_state(&h.name) {
+            Ok(state) => {
+                let plan = plan_host(&fleet, h, &state, own);
+                print_host(st, h, &state, &plan);
+                live.push(Live {
+                    spec: h,
+                    state,
+                    plan,
+                });
+            }
+            Err(e) => {
+                println!("{}", st.bold(&h.name));
+                st.fail(&format!("{e}; this host is skipped"));
+                code = 1;
+            }
+        }
+    }
+
+    // GitHub: the runner groups of organizations (settings of the organization: listed first),
+    // CI_RUNS_ON of the declared repositories, and registrations to delete.
+    let mut vars = vec![];
+    println!();
+    println!("{}", st.bold("GitHub"));
+    let gh = crate::discover::GhCli;
+    let mut group_changes: Vec<(String, Vec<crate::orggroup::Change>)> = vec![];
+    for r in fleet.repos.iter().filter(|r| !r.full.contains('/')) {
+        match crate::orggroup::read(&gh, &r.full) {
+            Ok(g) => {
+                let ch = crate::orggroup::plan(g.as_ref(), &r.group);
+                if ch.is_empty() {
+                    st.ok(&format!(
+                        "{}: runner group {} selects only its private repositories that want these runners",
+                        r.full,
+                        crate::orggroup::GROUP
+                    ));
+                }
+                for c in &ch {
+                    println!("  org     {}", c.describe(&r.full));
+                }
+                if !ch.is_empty() {
+                    group_changes.push((r.full.clone(), ch));
+                }
+            }
+            Err(e) => {
+                st.fail(&format!("{}: {e}", r.full));
+                println!("nothing was changed");
+                return Ok(1);
+            }
+        }
+    }
+    for r in fleet.repos.iter().filter(|r| r.runs_on) {
+        if o.only_host.as_ref().is_some_and(|h| !r.hosts.contains(h)) {
+            continue;
+        }
+        // an organization's variable goes to each repository its group selects
+        let targets: Vec<String> = if r.full.contains('/') {
+            vec![r.full.clone()]
+        } else {
+            r.group.iter().map(|f| f.full.clone()).collect()
+        };
+        for full in targets {
+            match runs_on_value(&full) {
+                Ok(Some(v)) if same_json(&v, RUNS_ON) => {
+                    st.ok(&format!("{full}: CI_RUNS_ON is set"))
+                }
+                Ok(cur) => {
+                    println!(
+                        "  set     {full}: CI_RUNS_ON={RUNS_ON} (now {})",
+                        cur.as_deref().unwrap_or("unset")
+                    );
+                    vars.push(full);
+                }
+                Err(e) => {
+                    println!("  set     {full}: CI_RUNS_ON={RUNS_ON} (could not read it: {e})");
+                    vars.push(full);
+                }
+            }
+        }
+    }
+    // Repositories that lose their runners on every host: CI_RUNS_ON goes first, so that new jobs
+    // go to GitHub-hosted runners while the old runners finish theirs.
+    let undeclared: BTreeSet<String> = live
+        .iter()
+        .flat_map(|l| l.plan.steps.iter())
+        .filter_map(|s| match s {
+            Step::Remove { repo: Some(r), .. }
+                if r.contains('/')
+                    && !fleet.repos.iter().any(|x| x.full.eq_ignore_ascii_case(r)) =>
+            {
+                Some(r.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for r in &undeclared {
+        println!(
+            "  delete  {r}: CI_RUNS_ON (not declared any more; before its runners are removed)"
+        );
+    }
+    let pending: usize = live.iter().map(|l| l.state.pending.len()).sum();
+    for l in &live {
+        for p in &l.state.pending {
+            println!(
+                "  delete  runner {} of {} on GitHub (removed on {} after its token had expired)",
+                p.runner_name,
+                repo_of_url(&p.url).unwrap_or_else(|| p.url.clone()),
+                l.spec.name
+            );
+        }
+    }
+
+    let host_steps: usize = live.iter().map(|l| l.plan.steps.len()).sum();
+    let n = host_steps
+        + vars.len()
+        + undeclared.len()
+        + pending
+        + group_changes.iter().map(|(_, c)| c.len()).sum::<usize>();
+    println!();
+    if n == 0 {
+        println!("{}", st.green("everything is as declared"));
+        return Ok(code);
+    }
+    if !o.apply {
+        println!(
+            "{n} change(s) planned; nothing was changed. Run again with --apply to make them."
+        );
+        return Ok(code);
+    }
+    for l in &live {
+        if l.plan.steps.is_empty() && l.state.pending.is_empty() {
+            continue;
+        }
+        if !l.state.new_enough() {
+            st.fail(&format!(
+                "{} has {}; sync needs {}.{}.{} or newer there. Update it first: runyard update --host {}",
+                l.spec.name,
+                l.state.version.as_deref().unwrap_or("no runyard"),
+                MIN_HOST_VERSION.0,
+                MIN_HOST_VERSION.1,
+                MIN_HOST_VERSION.2,
+                l.spec.name
+            ));
+            println!("nothing was changed");
+            return Ok(1);
+        }
+        if let Some(s) = &l.state.sync_running {
+            st.fail(&format!(
+                "a sync is running on {} ({s}); watch it with sync --follow --host {}",
+                l.spec.name, l.spec.name
+            ));
+            println!("nothing was changed");
+            return Ok(1);
+        }
+    }
+    if !o.yes && !crate::admin::confirm(&format!("Make these {n} change(s)?"))? {
+        println!("cancelled; nothing was changed");
+        return Ok(1);
+    }
+
+    println!();
+    // the groups first: an organization runner registers into its group
+    for (org, ch) in &group_changes {
+        match crate::orggroup::apply(&gh, org, ch) {
+            Ok(()) => {
+                for c in ch {
+                    st.ok(&c.describe(org));
+                }
+            }
+            Err(e) => {
+                st.fail(&format!(
+                    "{org}: could not change the runner group {} ({e}); nothing else was changed",
+                    crate::orggroup::GROUP
+                ));
+                return Ok(1);
+            }
+        }
+    }
+    for r in &undeclared {
+        match gh_out(&["variable", "delete", "CI_RUNS_ON", "--repo", r]) {
+            Ok(_) => st.ok(&format!("{r}: deleted CI_RUNS_ON")),
+            Err(e) if e.to_ascii_lowercase().contains("not found") => {
+                st.ok(&format!("{r}: has no CI_RUNS_ON"))
+            }
+            Err(e) => {
+                st.fail(&format!(
+                    "{r}: could not delete CI_RUNS_ON ({e}); its runners are kept for now"
+                ));
+                return Ok(1);
+            }
+        }
+    }
+    for full in &vars {
+        match gh_out(&[
+            "variable",
+            "set",
+            "CI_RUNS_ON",
+            "--repo",
+            full,
+            "--body",
+            RUNS_ON,
+        ]) {
+            Ok(_) => st.ok(&format!("{full}: set CI_RUNS_ON={RUNS_ON}")),
+            Err(e) => {
+                st.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
+                code = 1;
+            }
+        }
+    }
+
+    // Start a job on every host first, then show them: closing the view stops nothing.
+    let mut started = vec![];
+    for l in &live {
+        let mut forget = vec![];
+        for p in &l.state.pending {
+            match delete_on_github(p) {
+                Ok(()) => {
+                    st.ok(&format!("deleted runner {} on GitHub", p.runner_name));
+                    forget.push(p.instance.clone());
+                }
+                Err(e) => {
+                    st.fail(&format!(
+                        "could not delete runner {} on GitHub: {e}",
+                        p.runner_name
+                    ));
+                    code = 1;
+                }
+            }
+        }
+        if l.plan.steps.is_empty() && forget.is_empty() {
+            continue;
+        }
+        println!();
+        println!(
+            "{}",
+            st.bold(&format!("{}: starting the sync", l.spec.name))
+        );
+        match start_host(&fleet, l, &forget, o.wait_timeout, st) {
+            Ok(()) => started.push(l),
+            Err(e) => {
+                st.fail(&format!("{}: {e}", l.spec.name));
+                code = 1;
+            }
+        }
+    }
+    for l in &started {
+        println!();
+        println!("{}", st.bold(&format!("{}: sync", l.spec.name)));
+        let cmd = format!("{} host sync-follow", l.state.program());
+        let s = Command::new("ssh")
+            .args(["-t", "--", &l.spec.name, &cmd])
+            .status()
+            .map_err(|e| format!("cannot run ssh: {e}"))?;
+        match s.code() {
+            Some(0) => {}
+            // the view was closed; the sync goes on
+            Some(130) => {}
+            _ => code = 1,
+        }
+    }
+    println!();
+    println!(
+        "The sync runs on the host to its end, also if you close this terminal. Check with: runyard sync (shows what is left) or runyard status --host <host>"
+    );
+    Ok(code)
+}
+
+/// Delete a runner registration on GitHub by its name (gh on this machine).
+fn delete_on_github(p: &Pending) -> Result<(), String> {
+    let repo = repo_of_url(&p.url).ok_or_else(|| format!("not a repository: {}", p.url))?;
+    if p.runner_name.is_empty()
+        || !p
+            .runner_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        return Err(format!("unexpected runner name '{}'", p.runner_name));
+    }
+    for page in 1..=10 {
+        let ids = gh_out(&[
+            "api",
+            &format!("repos/{repo}/actions/runners?per_page=100&page={page}"),
+            "--jq",
+            &format!(".runners[] | select(.name == \"{}\") | .id", p.runner_name),
+        ])?;
+        if let Some(id) = ids.lines().next().map(str::trim).filter(|x| !x.is_empty()) {
+            if !id.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("unexpected runner id '{id}'"));
+            }
+            gh_out(&[
+                "api",
+                "-X",
+                "DELETE",
+                &format!("repos/{repo}/actions/runners/{id}"),
+            ])?;
+            return Ok(());
+        }
+        let count = gh_out(&[
+            "api",
+            &format!("repos/{repo}/actions/runners?per_page=100&page={page}"),
+            "--jq",
+            ".runners | length",
+        ])?;
+        if count.trim().parse::<u32>().unwrap_or(0) < 100 {
+            break;
+        }
+    }
+    // not there: already deleted (by hand, or by GitHub after 14 days offline)
+    Ok(())
+}
+
+/// Upload one host's job (and a token file per step that needs one) and start it.
+fn start_host(
+    fleet: &Fleet,
+    l: &Live,
+    forget: &[String],
+    wait_timeout: u64,
+    st: Style,
+) -> Result<(), String> {
+    use crate::host::sync_job::{Job, JobStep};
+    let host = &l.spec.name;
+    let mut files: Vec<TokenFile> = vec![];
+    let mut steps: Vec<JobStep> = forget
+        .iter()
+        .map(|i| JobStep::Forget {
+            instance: i.clone(),
+        })
+        .collect();
+    let mut update = false;
+    for s in &l.plan.steps {
+        match s {
+            Step::Config { key, to, .. } => steps.push(JobStep::Config {
+                key: key.to_string(),
+                value: to.clone(),
+            }),
+            Step::Add {
+                repo, base, count, ..
+            } => {
+                let spec = fleet
+                    .repos
+                    .iter()
+                    .find(|r| &r.full == repo)
+                    .ok_or("internal: repository not in the plan")?;
+                let a = remote::token_file(host, &spec.target, Kind::Registration)?;
+                let b = remote::token_file(host, &spec.target, Kind::Removal)?;
+                steps.push(JobStep::Add {
+                    repo: repo.clone(),
+                    instance: base.clone(),
+                    count: *count,
+                    labels: spec.labels.clone(),
+                    token: a.path().to_string(),
+                    removal_token: b.path().to_string(),
+                });
+                files.extend([a, b]);
+            }
+            Step::Remove { instance, repo, .. } => {
+                let token = match repo {
+                    Some(r) => {
+                        let f = remote::token_file(host, &target_of(r)?, Kind::Removal)?;
+                        let p = f.path().to_string();
+                        files.push(f);
+                        Some(p)
+                    }
+                    None => None,
+                };
+                steps.push(JobStep::Remove {
+                    instance: instance.clone(),
+                    token,
+                });
+            }
+            Step::Update { .. } => update = true,
+        }
+    }
+    if update {
+        // the checkout the update builds from (your ssh-agent, forwarded for this call only)
+        let agent = Command::new("ssh-add")
+            .arg("-l")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !agent.map(|s| s.success()).unwrap_or(false) {
+            return Err(
+                "your ssh-agent holds no key, so the host cannot fetch lab-runners for the update; add one (macOS: /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
+                    .into(),
+            );
+        }
+        remote::fetch(host, &remote::source_url(None, None)?, st)?;
+        steps.push(JobStep::Update);
+    }
+    let job = Job {
+        steps,
+        wait_timeout,
+        received: 0,
+    };
+    let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
+    let path = remote::upload_private(host, &text)?;
+    files.push(TokenFile::new(host, path.clone()));
+    let cmd = format!(
+        "sudo {} host sync-start {} --no-follow",
+        l.state.program(),
+        sh_quote(&path)
+    );
+    let status = Command::new("ssh")
+        .args(["-t", "--", host, &cmd])
+        .status()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    drop(files);
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the sync could not be started there (see above); nothing was changed".into())
+    }
+}
+
+fn print_host(st: Style, h: &HostSpec, s: &HostState, p: &HostPlan) {
+    println!(
+        "{}",
+        st.bold(&format!(
+            "{}{}{}",
+            h.name,
+            st.sep(),
+            s.version.as_deref().unwrap_or("no runyard installed")
+        ))
+    );
+    if let Some(r) = &s.sync_running {
+        st.warn(&format!("a sync is running: {r}"));
+    }
+    for (r, n, _) in &p.in_sync {
+        st.ok(&format!("{r}: {n} runner(s) {}", range(*n)));
+    }
+    for s in &p.steps {
+        println!("  {}", describe(s));
+    }
+    for n in &p.notes {
+        println!("  {}", st.dim(n));
+    }
+    if p.steps.is_empty() && p.in_sync.is_empty() {
+        println!("  {}", st.dim("no runners, none declared"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+[hosts.host-a]
+config = { max-concurrent-jobs = 3, pause-when-full = true }
+
+[hosts.host-b]
+
+[[repo]]
+name = "acme/BetaRun-dev"
+hosts = ["host-a"]
+
+[[repo]]
+name = "acme/paper-2026"
+instance = "paper"
+count = 1
+runs-on = false
+"#;
+
+    fn state(records: &[(&str, &str)], conf: &str) -> HostState {
+        HostState {
+            version: Some("runyard 0.10.0 (abcdef1)".into()),
+            records: records
+                .iter()
+                .map(|(n, r)| Record {
+                    name: n.to_string(),
+                    url: format!("https://github.com/{r}"),
+                })
+                .collect(),
+            conf: Conf::parse(conf),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn parses_and_checks() {
+        let f = parse(FILE).unwrap();
+        assert_eq!(f.hosts.len(), 2);
+        assert_eq!(f.repos[0].base, "acme.BetaRun-dev");
+        assert_eq!(f.warnings.len(), 1, "{:?}", f.warnings);
+        assert!(f.warnings[0].contains("instance = \"paper\" is ignored"));
+        assert_eq!(f.repos[0].hosts, vec!["host-a"]);
+        assert_eq!(f.repos[1].hosts, vec!["host-a", "host-b"]);
+        assert!(!f.repos[1].runs_on);
+        assert_eq!(f.hosts[0].config.len(), 2);
+        for (bad, why) in [
+            ("[[repo]]\nname = \"acme/x\"\n", "no [hosts"),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme\"\n",
+                "not organizations",
+            ),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\nhosts = [\"b\"]\n",
+                "no [hosts.b]",
+            ),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\ncount = 0\n",
+                "between 1 and 16",
+            ),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\n[[repo]]\nname = \"ACME/X\"\n",
+                "twice",
+            ),
+            (
+                "[hosts.a]\nconfig = { max-concurrent-jobs = 99 }\n",
+                "between",
+            ),
+            ("[hosts.a]\nconfig = { nope = 1 }\n", "unknown setting"),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\ncolour = 1\n",
+                "unknown field",
+            ),
+            ("[hosts.\"-x\"]\n", "invalid host"),
+        ] {
+            let e = parse(bad).err().unwrap_or_default();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn serve_names_repositories_and_owners_per_host() {
+        use crate::discover::Found;
+        let text = r#"
+exclude = ["acme/skip"]
+[defaults]
+serve = ["acme"]
+[hosts.host-a]
+[hosts.host-b]
+serve = ["acme", "beta/tool"]
+[hosts.host-c]
+serve = ["beta/tool"]
+[[repo]]
+name = "acme/paper"
+count = 2
+[[repo]]
+name = "acme/pinned"
+hosts = ["host-c"]
+[[repo]]
+name = "other/old"
+"#;
+        let mut f = parse(text).unwrap();
+        assert_eq!(f.owners(), ["acme".to_string()].into_iter().collect());
+        assert_eq!(f.hosts[0].serve, vec![Serve::Owner("acme".into())]);
+        let mut found = BTreeMap::new();
+        found.insert(
+            "acme".to_string(),
+            ["acme/paper", "acme/new", "acme/skip", "acme/pinned"]
+                .iter()
+                .map(|r| Found {
+                    full: r.to_string(),
+                    why: "ci.yml".into(),
+                    id: 1,
+                })
+                .collect::<Vec<_>>(),
+        );
+        f.expand(&found, &BTreeSet::new()).unwrap();
+        let hosts = |r: &str| {
+            f.repos
+                .iter()
+                .find(|x| x.full == r)
+                .map(|x| x.hosts.clone())
+                .unwrap_or_default()
+        };
+        // a [[repo]] keeps its settings and goes where it is served
+        assert_eq!(hosts("acme/paper"), vec!["host-a", "host-b"]);
+        assert_eq!(f.repos[0].count, Some(2));
+        assert_eq!(f.repos[0].found.as_deref(), Some("ci.yml"));
+        // hosts named in [[repo]] stay
+        assert_eq!(hosts("acme/pinned"), vec!["host-c"]);
+        // a [[repo]] that nothing serves goes everywhere, as before
+        assert_eq!(hosts("other/old"), vec!["host-a", "host-b", "host-c"]);
+        assert_eq!(hosts("acme/new"), vec!["host-a", "host-b"]);
+        assert_eq!(hosts("beta/tool"), vec!["host-b", "host-c"]);
+        assert!(f.repos.iter().all(|r| r.full != "acme/skip"));
+        for (bad, why) in [
+            ("[hosts.a]\nserve = [\"a/b/c\"]\n", "not <owner>/<repo>"),
+            ("[hosts.a]\nserve = [\"bad--owner\"]\n", "neither"),
+            ("[hosts.a]\nserve = [\"acme\", \"ACME\"]\n", "twice"),
+            ("exclude = [\"acme\"]\n[hosts.a]\n", "exclude"),
+            (
+                "exclude = [\"acme/x\"]\n[hosts.a]\nserve = [\"acme/x\"]\n",
+                "both declared and excluded",
+            ),
+        ] {
+            let e = parse(bad).err().unwrap_or_default();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn defaults_apply_to_every_host_and_a_host_overrides_them() {
+        let f = parse(
+            "[defaults]\nconfig = { max-concurrent-jobs = 2, slot-wait-seconds = 30 }\n\
+             [hosts.a]\nconfig = { max-concurrent-jobs = 4 }\n[hosts.b]\n",
+        )
+        .unwrap();
+        let get = |h: usize, k: &str| {
+            f.hosts[h]
+                .config
+                .iter()
+                .find(|(x, _)| x.name == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get(0, "max-concurrent-jobs").as_deref(), Some("4"));
+        assert_eq!(get(0, "slot-wait-seconds").as_deref(), Some("30"));
+        assert_eq!(get(1, "max-concurrent-jobs").as_deref(), Some("2"));
+        assert_eq!(f.hosts[0].config.len(), 2);
+        let e = parse("[defaults]\nconfig = { max-concurrent-jobs = 99 }\n[hosts.a]\n")
+            .err()
+            .unwrap();
+        assert!(e.contains("[defaults.config]"), "{e}");
+    }
+
+    #[test]
+    fn plans_config_removals_and_adds_in_order() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[
+                ("acme.BetaRun-dev.1", "acme/BetaRun-dev"),
+                ("old-alpha", "acme/BetaRun-dev"),
+                ("gone-1", "acme/gone"),
+                ("acme.paper-2026.1", "acme/paper-2026"),
+            ],
+            "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
+        );
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 10, 0));
+        assert_eq!(
+            p.steps,
+            vec![
+                Step::Config {
+                    key: "max-concurrent-jobs",
+                    from: "2".into(),
+                    to: "3".into()
+                },
+                Step::Config {
+                    key: "pause-when-full",
+                    from: "on".into(),
+                    to: "on".into()
+                },
+            ]
+            .into_iter()
+            .filter(|s| !matches!(s, Step::Config { from, to, .. } if from == to))
+            .chain([
+                // the default count follows the new limit (3), not the old one (2)
+                Step::Add {
+                    repo: "acme/BetaRun-dev".into(),
+                    base: "acme.BetaRun-dev".into(),
+                    count: 3,
+                    have: vec![1]
+                },
+                Step::Remove {
+                    instance: "gone-1".into(),
+                    repo: Some("acme/gone".into()),
+                    why: "not declared for this host".into()
+                },
+                Step::Remove {
+                    instance: "old-alpha".into(),
+                    repo: Some("acme/BetaRun-dev".into()),
+                    why:
+                        "named the way of runyard before 0.10; replaced by the runners added above"
+                            .into()
+                },
+            ])
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            p.in_sync,
+            vec![("acme/paper-2026".into(), 1, "acme.paper-2026".into())]
+        );
+    }
+
+    #[test]
+    fn a_host_as_declared_has_no_steps_and_org_records_are_left_alone() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026"), ("shared", "acme")],
+            "",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        assert_eq!(p.notes.len(), 1);
+        assert!(p.notes[0].contains("left alone"));
+    }
+
+    #[test]
+    fn an_organization_served_as_a_whole_is_one_registration() {
+        use crate::discover::Found;
+        let text =
+            "[hosts.host-a]\nserve = [\"lab\", \"acme/x\"]\n[hosts.host-b]\nserve = [\"acme/x\"]\n";
+        let mut f = parse(text).unwrap();
+        let mut found = BTreeMap::new();
+        found.insert(
+            "lab".to_string(),
+            vec![Found {
+                full: "lab/model".into(),
+                why: "ci.yml".into(),
+                id: 5,
+            }],
+        );
+        let orgs: BTreeSet<String> = ["lab".to_string()].into_iter().collect();
+        f.expand(&found, &orgs).unwrap();
+        let org = f.repos.iter().find(|r| r.full == "lab").unwrap();
+        assert_eq!(org.hosts, vec!["host-a"]);
+        assert_eq!(org.base, "lab");
+        assert_eq!(org.group.len(), 1);
+        assert!(f.repos.iter().all(|r| r.full != "lab/model"));
+        // a runner of the organization is kept, one of an organization not served is left alone
+        let s = state(
+            &[("lab.1", "lab"), ("other.1", "other-org")],
+            "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
+        );
+        let mut s12 = s.clone();
+        s12.version = Some("runyard 0.12.0 (abcdef1)".into());
+        let p = plan_host(&f, &f.hosts[0], &s12, (0, 12, 0));
+        assert!(
+            p.steps.iter().any(|x| matches!(x, Step::Add { repo, have, count: 2, .. } if repo == "lab" && have == &vec![1])),
+            "{:?}",
+            p.steps
+        );
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("other-org") && n.contains("left alone"))
+        );
+        // the organization is no longer served here: its runner goes
+        let p = plan_host(&f, &f.hosts[1], &s12, (0, 12, 0));
+        assert!(
+            p.steps
+                .iter()
+                .any(|x| matches!(x, Step::Remove { instance, .. } if instance == "lab.1"))
+        );
+        // an older host: the organization's runners wait for its update
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 12, 0));
+        assert!(
+            !p.steps
+                .iter()
+                .any(|x| matches!(x, Step::Add { repo, .. } if repo == "lab"))
+        );
+        assert!(p.notes.iter().any(|n| n.contains("organization runners")));
+        // [[repo]] of a repository of an organization served as a whole: refused
+        let mut f =
+            parse("[hosts.a]\nserve = [\"lab\"]\n[[repo]]\nname = \"lab/model\"\n").unwrap();
+        let e = f.expand(&found, &orgs).err().unwrap_or_default();
+        assert!(e.contains("keep one of them"), "{e}");
+    }
+
+    #[test]
+    fn extra_members_are_scaled_down_by_add() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[
+                ("acme.paper-2026.1", "acme/paper-2026"),
+                ("acme.paper-2026.2", "acme/paper-2026"),
+            ],
+            "",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert_eq!(
+            p.steps,
+            vec![Step::Add {
+                repo: "acme/paper-2026".into(),
+                base: "acme.paper-2026".into(),
+                count: 1,
+                have: vec![1, 2]
+            }]
+        );
+    }
+
+    #[test]
+    fn an_older_host_is_updated_last() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(&[("gone-1", "acme/gone")], "");
+        s.version = Some("runyard 0.10.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 1));
+        assert!(
+            matches!(p.steps.last(), Some(Step::Update { .. })),
+            "{:?}",
+            p.steps
+        );
+        assert!(
+            matches!(p.steps.first(), Some(Step::Add { .. })),
+            "{:?}",
+            p.steps
+        );
+        let q = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert!(!q.steps.iter().any(|x| matches!(x, Step::Update { .. })));
+        // a host that names runners the old way is only updated; the next sync renames them
+        s.version = Some("runyard 0.9.0 (abc)".into());
+        let r = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert_eq!(r.steps.len(), 1, "{:?}", r.steps);
+        assert!(matches!(r.steps.first(), Some(Step::Update { .. })));
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("renamed after the update"))
+        );
+    }
+
+    #[test]
+    fn state_parsing_and_versions() {
+        let s = parse_state(
+            "LABRUNNER-VERSION lab-runner 0.7.2 (8b1a454)\nLABRUNNER-RECORD a-1\n{  \"instance\": \"a-1\",  \"url\": \"https://github.com/o/r\"}\nLABRUNNER-CONF\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n",
+        );
+        assert_eq!(s.records.len(), 1);
+        assert_eq!(s.records[0].url, "https://github.com/o/r");
+        assert_eq!(s.conf.values["LAB_RUNNER_MAX_CONCURRENT_JOBS"], "3");
+        assert_eq!(s.version_triple(), Some((0, 7, 2)));
+        assert!(!s.new_enough());
+        assert_eq!(s.program(), "lab-runner");
+        let t = parse_state("LABRUNNER-VERSION runyard 0.8.0 (abc)\nLABRUNNER-CONF\n");
+        assert!(t.new_enough());
+        assert_eq!(t.program(), "runyard");
+        assert!(parse_state("LABRUNNER-VERSION none\n").version.is_none());
+        let u = parse_state(
+            "LABRUNNER-VERSION runyard 0.8.0 (abc)\nLABRUNNER-DEREG {\"instance\":\"x-1\",\"url\":\"https://github.com/o/r\",\"runner_name\":\"h-r-1\"}\nLABRUNNER-SYNC step 2/3: waiting for x-1\nLABRUNNER-CONF\n",
+        );
+        assert_eq!(u.pending.len(), 1);
+        assert_eq!(u.pending[0].runner_name, "h-r-1");
+        assert_eq!(
+            u.sync_running.as_deref(),
+            Some(": step 2/3: waiting for x-1").map(|s| &s[2..])
+        );
+    }
+}

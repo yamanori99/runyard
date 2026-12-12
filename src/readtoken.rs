@@ -1,0 +1,154 @@
+//! `runyard token`: the read tokens with which the host asks GitHub which jobs are queued
+//! (host/demand.rs). One fine-grained personal access token per owner (user or organization),
+//! with read access to Actions and Metadata of the owner's repositories, nothing else.
+
+use crate::host::demand::{self, Api};
+use std::fs;
+use std::path::Path;
+
+pub const HOW: &str = "Create it at https://github.com/settings/personal-access-tokens/new: resource owner OWNER; repository access: All repositories (then the host also notices private repositories whose jobs wait for runners it does not have yet), or only the repositories this host serves; permissions: Actions: Read-only (Metadata: Read-only is added by itself), and for an organization served as a whole also the organization permission Self-hosted runners: Read-only; nothing else. Choose an expiry; runyard doctor warns when GitHub stops accepting it.";
+
+fn require_root() -> Result<(), String> {
+    if crate::host::testing() || crate::sys::is_root() {
+        Ok(())
+    } else {
+        Err(
+            "must run as root: sudo runyard token ... (or pass --host <name> from your machine)"
+                .into(),
+        )
+    }
+}
+
+/// Ask for a token without echoing it.
+pub fn prompt(owner: &str) -> Result<String, String> {
+    eprintln!("runyard: {}", HOW.replace("OWNER", owner));
+    let t = rpassword::prompt_password(format!("Paste the read token for {owner}: "))
+        .map_err(|e| format!("cannot read the token from the terminal: {e}"))?;
+    let t = t.trim().to_string();
+    if demand::looks_like_pat(&t) {
+        Ok(t)
+    } else {
+        Err("that does not look like a personal access token (github_pat_... or ghp_...)".into())
+    }
+}
+
+/// Store the owner's token on this host and check it against the repositories it serves.
+pub fn set(owner: &str, token_file: Option<&Path>) -> Result<i32, String> {
+    if !demand::valid_owner(owner) {
+        return Err(format!("not a GitHub user or organization name: {owner}"));
+    }
+    require_root()?;
+    let token = match token_file {
+        Some(f) => crate::token::read_private_file(f, "token file")?
+            .trim()
+            .to_string(),
+        None => prompt(owner)?,
+    };
+    if !demand::looks_like_pat(&token) {
+        return Err("that does not look like a personal access token".into());
+    }
+    let dir = demand::tokens_dir();
+    crate::host::mkdir_mode(&dir, 0o700)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    crate::host::write_atomic(&dir.join(owner), format!("{token}\n").as_bytes(), 0o600)
+        .map_err(|e| format!("cannot write the token: {e}"))?;
+    println!(
+        "runyard: stored the read token for {owner} in {}/{owner} (root only)",
+        dir.display()
+    );
+    let bad = check(owner)?;
+    println!("runyard: the balancer uses it at its next look (within a minute)");
+    Ok(if bad { 1 } else { 0 })
+}
+
+/// Try the owner's token on each repository of the owner served here; true if any failed.
+fn check(owner: &str) -> Result<bool, String> {
+    let p = crate::host::Paths::get();
+    let conf = crate::sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+    let served = demand::served(&p.records, &conf);
+    let api = demand::Curl {
+        dir: demand::tokens_dir(),
+    };
+    let mut bad = false;
+    let mut any = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for s in served
+        .values()
+        .filter(|s| s.owner.eq_ignore_ascii_case(owner))
+    {
+        if !seen.insert(s.repo.clone()) {
+            continue;
+        }
+        any = true;
+        let path = format!("/repos/{}/{}/actions/runs?per_page=1", s.owner, s.repo);
+        match api.get(owner, &path) {
+            Ok(_) => println!(
+                "  ok  {}/{}: the token can read its workflow runs",
+                s.owner, s.repo
+            ),
+            Err(e) => {
+                bad = true;
+                println!("  XX  {}/{}: {e}", s.owner, s.repo);
+            }
+        }
+    }
+    if !any {
+        println!(
+            "  no repository of {owner} has runners on this host yet; the token is kept for when one does"
+        );
+    }
+    Ok(bad)
+}
+
+pub fn remove(owner: &str) -> Result<i32, String> {
+    if !demand::valid_owner(owner) {
+        return Err(format!("not a GitHub user or organization name: {owner}"));
+    }
+    require_root()?;
+    let f = demand::tokens_dir().join(owner);
+    match fs::remove_file(&f) {
+        Ok(()) => {
+            println!(
+                "runyard: removed the read token for {owner}; seats go by turns for its repositories' runners"
+            );
+            Ok(0)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("runyard: there is no read token for {owner}");
+            Ok(0)
+        }
+        Err(e) => Err(format!("cannot remove {}: {e}", f.display())),
+    }
+}
+
+/// The owners with runners here, whether each has a token, and whether it works.
+pub fn list() -> Result<i32, String> {
+    require_root()?;
+    let p = crate::host::Paths::get();
+    let conf = crate::sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+    let served = demand::served(&p.records, &conf);
+    let mut owners: std::collections::BTreeSet<String> =
+        served.values().map(|s| s.owner.clone()).collect();
+    if let Ok(rd) = fs::read_dir(demand::tokens_dir()) {
+        owners.extend(
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|o| demand::valid_owner(o)),
+        );
+    }
+    if owners.is_empty() {
+        println!("no runners and no read tokens on this host");
+        return Ok(0);
+    }
+    let mut bad = false;
+    for o in owners {
+        match demand::read_token(&demand::tokens_dir(), &o) {
+            Ok(_) => {
+                println!("{o}: read token stored");
+                bad |= check(&o)?;
+            }
+            Err(e) => println!("{o}: {e}"),
+        }
+    }
+    Ok(if bad { 1 } else { 0 })
+}

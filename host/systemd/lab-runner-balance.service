@@ -1,0 +1,16 @@
+[Unit]
+Description=Give the runner seats of this host to the repositories whose jobs are queued (else in turns)
+After=network-online.target lab-runner-clock.service
+
+[Service]
+Slice=runyard-system.slice
+Type=simple
+ExecStart=/opt/lab-runner/maintenance/lab-runner-balance.sh
+Restart=always
+RestartSec=5
+# On stop it starts the runners it paused (unless an update runs), then ends.
+KillMode=mixed
+TimeoutStopSec=2min
+
+[Install]
+WantedBy=multi-user.target

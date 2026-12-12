@@ -1,0 +1,1337 @@
+//! `runyard doctor`: checks of the host and its runners. Every check says what it found;
+//! a check that cannot decide says "could not determine" instead of guessing.
+
+use crate::instance::{self, Instance};
+use crate::sys::{self, Host};
+use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    Skip,
+    Unknown,
+    Warn,
+    Fail,
+}
+
+impl Level {
+    fn tag(self) -> &'static str {
+        match self {
+            Level::Ok => "OK",
+            Level::Skip => "SKIP",
+            Level::Unknown => "UNKNOWN",
+            Level::Warn => "WARN",
+            Level::Fail => "FAIL",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Check {
+    pub level: Level,
+    pub name: String,
+    pub detail: String,
+}
+
+fn c(level: Level, name: &str, detail: impl Into<String>) -> Check {
+    Check {
+        level,
+        name: name.to_string(),
+        detail: detail.into(),
+    }
+}
+
+pub struct Options {
+    pub plain: bool,
+    pub verbose: bool,
+    pub offline: bool,
+    pub expected_os: String,
+}
+
+pub fn run(host: &Host, opts: &Options) -> Result<i32, String> {
+    let checks = collect(host, opts);
+    if opts.plain {
+        print_plain(&checks);
+    } else {
+        print_pretty(host, &checks, crate::ui::Style::detect(), opts.verbose);
+    }
+    Ok(if checks.iter().any(|x| x.level == Level::Fail) {
+        1
+    } else {
+        0
+    })
+}
+
+/// One line per check in a fixed format, for scripts and logs.
+pub fn print_plain(checks: &[Check]) {
+    let width = checks.iter().map(|x| x.name.len()).max().unwrap_or(0);
+    for x in checks {
+        println!(
+            "[{:<7}] {:<width$}  {}",
+            x.level.tag(),
+            x.name,
+            x.detail,
+            width = width
+        );
+    }
+    let count = |l: Level| checks.iter().filter(|x| x.level == l).count();
+    println!();
+    println!(
+        "summary: {} ok, {} warning(s), {} failure(s), {} could not be determined, {} skipped",
+        count(Level::Ok),
+        count(Level::Warn),
+        count(Level::Fail),
+        count(Level::Unknown),
+        count(Level::Skip)
+    );
+}
+
+fn section_of(name: &str) -> (&'static str, String) {
+    if let Some(i) = name.strip_prefix("runner ") {
+        return ("Runners", i.to_string());
+    }
+    if let Some(h) = name.strip_prefix("network ") {
+        return ("Network", h.to_string());
+    }
+    match name {
+        "time" | "hardware clock" | "clock vs GitHub" | "clock timer" => ("Time", name.to_string()),
+        "disk" | "memory" | "temperature" | "scratch" => ("Resources", name.to_string()),
+        n if n.starts_with("admin home") => ("Resources", n.to_string()),
+        "network" => ("Network", "network".to_string()),
+        "job slots" | "seats" | "instances" | "maintenance" => ("Runners", name.to_string()),
+        n => ("System", n.to_string()),
+    }
+}
+
+fn mark(st: crate::ui::Style, l: Level) -> String {
+    let (u, a) = match l {
+        Level::Ok => ("✓", "ok"),
+        Level::Warn => ("!", "!!"),
+        Level::Fail => ("✗", "XX"),
+        Level::Unknown => ("?", "??"),
+        Level::Skip => ("-", "--"),
+    };
+    let m = if st.unicode { u } else { a };
+    match l {
+        Level::Ok => st.green(m),
+        Level::Warn | Level::Unknown => st.yellow(m),
+        Level::Fail => st.red(m),
+        Level::Skip => st.dim(m),
+    }
+}
+
+/// Grouped by section, one line per check (instances collapsed to one line when all is well),
+/// with guidance on an indented second line.
+pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose: bool) {
+    let host_name = crate::status::hostname(host);
+    println!(
+        "{}",
+        st.bold(&format!("{host_name}{}runyard doctor", st.sep()))
+    );
+    // (section, label, level, detail)
+    let mut rows: Vec<(&str, String, Level, String)> = vec![];
+    let mut rest = checks;
+    while let Some(first) = rest.first() {
+        let (sec, label) = section_of(&first.name);
+        if sec == "Runners" && !verbose {
+            let n = rest.iter().take_while(|c| c.name == first.name).count();
+            let (group, tail) = rest.split_at(n);
+            rest = tail;
+            if group.iter().all(|c| c.level == Level::Ok) {
+                let reg = first
+                    .detail
+                    .strip_prefix("registered to ")
+                    .unwrap_or(&first.detail);
+                let reg = reg.split(" as ").next().unwrap_or(reg);
+                let svc = group
+                    .iter()
+                    .find_map(|c| {
+                        c.detail
+                            .split_once(" active (")
+                            .map(|(_, after)| format!("active ({after}"))
+                    })
+                    .unwrap_or_else(|| "active".into());
+                rows.push((sec, label, Level::Ok, format!("{reg}{}{svc}", st.sep())));
+            } else {
+                for c in group.iter().filter(|c| c.level != Level::Ok) {
+                    rows.push((sec, label.clone(), c.level, c.detail.clone()));
+                }
+            }
+            continue;
+        }
+        rows.push((sec, label, first.level, first.detail.clone()));
+        rest = rest.get(1..).unwrap_or_default();
+    }
+    let width = rows
+        .iter()
+        .map(|r| r.1.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(26);
+    for sec in ["System", "Resources", "Network", "Time", "Runners"] {
+        let in_sec: Vec<_> = rows.iter().filter(|r| r.0 == sec).collect();
+        if in_sec.is_empty() {
+            continue;
+        }
+        println!();
+        println!("{}", st.bold(sec));
+        for (_, label, level, detail) in in_sec {
+            let (first, rest) = if *level == Level::Ok {
+                (detail.as_str(), None)
+            } else {
+                match detail.split_once("; ") {
+                    Some((a, b)) => (a, Some(b)),
+                    None => (detail.as_str(), None),
+                }
+            };
+            let first = if *level == Level::Ok {
+                st.dim(first)
+            } else {
+                first.to_string()
+            };
+            println!(
+                "  {} {:<width$}  {}",
+                mark(st, *level),
+                label,
+                first,
+                width = width
+            );
+            if let Some(rest) = rest {
+                let indent = 2 + if st.unicode { 1 } else { 2 } + 1 + width + 2;
+                for part in rest.split("; ") {
+                    println!("{:indent$}{}", "", st.dim(part), indent = indent);
+                }
+            }
+        }
+    }
+    let count = |l: Level| checks.iter().filter(|x| x.level == l).count();
+    let (ok, warn, fail, unk) = (
+        count(Level::Ok),
+        count(Level::Warn),
+        count(Level::Fail),
+        count(Level::Unknown),
+    );
+    let plural = |n: usize, w: &str| {
+        if n == 1 {
+            format!("{n} {w}")
+        } else {
+            format!("{n} {w}s")
+        }
+    };
+    let mut parts = vec![st.green(&format!("{ok} ok"))];
+    let w = plural(warn, "warning");
+    parts.push(if warn > 0 { st.yellow(&w) } else { w });
+    let f = plural(fail, "failure");
+    parts.push(if fail > 0 { st.red(&f) } else { f });
+    if unk > 0 {
+        parts.push(st.yellow(&format!("{unk} undetermined")));
+    }
+    println!();
+    println!("{}", parts.join(st.sep()));
+}
+
+pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
+    let mut out = vec![check_os(host, &opts.expected_os)];
+    let conf = match host.conf() {
+        Ok(conf) => {
+            out.push(check_root_owned(host, sys::CONF, "config"));
+            out.push(check_settings(&conf));
+            conf
+        }
+        Err(e) => {
+            out.push(c(Level::Fail, "config", e));
+            sys::Conf::default()
+        }
+    };
+    for f in ["job-started.sh", "job-completed.sh"] {
+        out.push(check_hook(host, f));
+    }
+    out.push(check_release(host));
+    out.push(check_runner_package(host));
+    out.push(check_disk(host, &conf));
+    out.push(check_memory(host));
+    out.push(check_temperature(host));
+    if opts.offline {
+        out.push(c(Level::Skip, "network", "skipped (--offline)"));
+    } else {
+        out.extend(check_network());
+    }
+    out.extend(check_time_sync(opts.offline));
+    out.push(check_reboot(host));
+    out.extend(check_os_update(host, &conf));
+    out.push(check_balance(host, &conf));
+    out.push(check_auto_upgrades(host));
+    out.push(check_unit_active(
+        "lab-runner-cleanup.timer",
+        "cleanup timer",
+    ));
+    out.push(check_unit_active("lab-runner-clock.timer", "clock timer"));
+    let maint = crate::status::maintenance(host);
+    if maint.leftover() {
+        out.push(c(
+            Level::Fail,
+            "maintenance",
+            format!(
+                "an update ({}) ended without starting its runners again ({}); {}",
+                maint.text.as_deref().unwrap_or("state unknown"),
+                if maint.drained.is_empty() {
+                    "none recorded".to_string()
+                } else {
+                    maint.drained.join(", ")
+                },
+                crate::status::recovery_hint()
+            ),
+        ));
+    } else if let Some(m) = &maint.text {
+        out.push(c(
+            Level::Warn,
+            "maintenance",
+            format!("an update is running ({m}); runners it stopped come back when it ends"),
+        ));
+    }
+    out.push(check_unit_active(
+        "lab-runner-recover.timer",
+        "recover timer",
+    ));
+    let slots = crate::slots::doctor(host, &conf);
+    out.push(c(slots.level, "job slots", slots.detail));
+    out.extend(check_admin_homes(host));
+    out.push(check_stale_scratch(host));
+    match instance::discover(host) {
+        Ok(list) if list.is_empty() => {
+            out.push(c(Level::Warn, "instances", "no runner instances yet"))
+        }
+        Ok(list) => {
+            for i in &list {
+                out.extend(check_instance(host, i, opts.offline));
+            }
+        }
+        Err(e) => out.push(c(
+            Level::Unknown,
+            "instances",
+            format!("could not determine: {e}"),
+        )),
+    }
+    out
+}
+
+pub fn check_os(host: &Host, expected: &str) -> Check {
+    let Ok(text) = fs::read_to_string(host.p("/etc/os-release")) else {
+        return c(
+            Level::Unknown,
+            "os",
+            "could not determine: /etc/os-release is not readable",
+        );
+    };
+    let kv = sys::parse_kv(&text);
+    let id = kv.get("ID").map(String::as_str).unwrap_or("?");
+    let ver = kv.get("VERSION_ID").map(String::as_str).unwrap_or("?");
+    let pretty = kv
+        .get("PRETTY_NAME")
+        .cloned()
+        .unwrap_or_else(|| format!("{id} {ver}"));
+    if id == "ubuntu" && ver == expected {
+        c(
+            Level::Ok,
+            "os",
+            format!("{pretty} (same release as ubuntu-latest)"),
+        )
+    } else {
+        c(
+            Level::Fail,
+            "os",
+            format!("{pretty}; expected Ubuntu {expected}, the release behind ubuntu-latest"),
+        )
+    }
+}
+
+/// A file that jobs must not be able to change: root-owned and not writable by group or others.
+fn check_root_owned(host: &Host, abs: &str, name: &str) -> Check {
+    let path = host.p(abs);
+    match fs::metadata(&path) {
+        Err(e) => c(Level::Fail, name, format!("{abs}: {e}")),
+        Ok(m) => {
+            let owner_ok = m.uid() == 0 || host.is_fake();
+            let writable_by_others = m.mode() & 0o022 != 0;
+            if !owner_ok {
+                c(
+                    Level::Fail,
+                    name,
+                    format!("{abs} is owned by uid {}, not root", m.uid()),
+                )
+            } else if writable_by_others {
+                c(
+                    Level::Fail,
+                    name,
+                    format!(
+                        "{abs} is writable by group or others (mode {:o})",
+                        m.mode() & 0o777
+                    ),
+                )
+            } else {
+                c(
+                    Level::Ok,
+                    name,
+                    format!("{abs} present, root-owned, not writable by others"),
+                )
+            }
+        }
+    }
+}
+
+fn check_hook(host: &Host, file: &str) -> Check {
+    let abs = format!("{}/{file}", sys::HOOKS);
+    let name = format!("hook {file}");
+    let base = check_root_owned(host, &abs, &name);
+    if base.level != Level::Ok {
+        return base;
+    }
+    let args = if file == "job-started.sh" {
+        "hook job-started"
+    } else {
+        "hook job-completed"
+    };
+    let want = crate::host::release::entry_point(&crate::host::Paths::get(), args);
+    match fs::read_to_string(host.p(&abs)) {
+        Ok(t) if t == want => c(Level::Ok, &name, format!("{abs} runs lab-runner {args}")),
+        Ok(t) if t.contains("common.sh") => c(
+            Level::Warn,
+            &name,
+            format!(
+                "{abs} is the bash hook of a version before 0.7.0; update the host (runyard update --host <host>)"
+            ),
+        ),
+        Ok(_) => c(
+            Level::Warn,
+            &name,
+            format!(
+                "{abs} is not the entry point this lab-runner installs; update the host (runyard update --host <host> --full)"
+            ),
+        ),
+        Err(e) => c(Level::Fail, &name, format!("cannot read {abs}: {e}")),
+    }
+}
+
+/// The release in use and the command: the same program.
+fn check_release(host: &Host) -> Check {
+    let cur = host.p("/opt/lab-runner/current");
+    let id = fs::read_link(&cur)
+        .ok()
+        .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let Some(id) = id else {
+        return c(
+            Level::Warn,
+            "release",
+            "no release in use (/opt/lab-runner/current); update the host",
+        );
+    };
+    let bin = cur.join("bin/lab-runner");
+    let Ok(a) = fs::read(&bin) else {
+        return c(
+            Level::Warn,
+            "release",
+            format!(
+                "release {id} is from a version before 0.7.0 (no bin/lab-runner); update the host"
+            ),
+        );
+    };
+    match fs::read(host.p("/usr/local/bin/lab-runner")) {
+        Ok(b) if a == b => c(
+            Level::Ok,
+            "release",
+            format!("{id} in use; /usr/local/bin/lab-runner is its program"),
+        ),
+        _ => c(
+            Level::Warn,
+            "release",
+            format!(
+                "/usr/local/bin/lab-runner differs from the program of release {id}; update the host (runyard update --host <host> --full)"
+            ),
+        ),
+    }
+}
+
+/// Every line of the settings file is a known setting with a valid value: a misspelt key would
+/// otherwise be ignored without a word and its default used.
+fn check_settings(conf: &sys::Conf) -> Check {
+    let name = "settings";
+    let mut bad = vec![];
+    for (var, value) in &conf.values {
+        if var == "LAB_RUNNER_ROOT" {
+            if !value.starts_with('/') {
+                bad.push(format!(
+                    "LAB_RUNNER_ROOT must be an absolute path, not '{value}'"
+                ));
+            }
+            continue;
+        }
+        match crate::config::key(var) {
+            Err(_) => bad.push(format!(
+                "unknown setting {var} (misspelt? it is ignored); known: LAB_RUNNER_ROOT, {}",
+                crate::config::KEYS
+                    .iter()
+                    .map(|k| k.var)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Ok(k) => {
+                if let Err(e) = crate::config::check(k, value) {
+                    bad.push(format!("{var}: {e}"));
+                }
+            }
+        }
+    }
+    if bad.is_empty() {
+        c(
+            Level::Ok,
+            name,
+            format!(
+                "{} setting(s) in {}, all known and valid",
+                conf.values.len(),
+                sys::CONF
+            ),
+        )
+    } else {
+        c(
+            Level::Fail,
+            name,
+            format!(
+                "{}: {}. Fix with runyard config set <setting> <value>, or remove the line",
+                sys::CONF,
+                bad.join("; ")
+            ),
+        )
+    }
+}
+
+/// Seats: runners beyond the job limit wait offline (ExecStartPre `host seat-wait`), and the
+/// balancer gives idle runners' seats to waiting ones in turn.
+fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
+    let name = "seats";
+    let Some(limit) = crate::host::balance::enabled(conf) else {
+        return c(
+            Level::Ok,
+            name,
+            "off (pause-when-full off, or no limit on concurrent jobs): every runner stays online; jobs beyond the limit wait for a slot in the job",
+        );
+    };
+    let old: Vec<String> = std::fs::read_dir(host.p("/etc/systemd/system"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let unit = n.strip_suffix(".d")?;
+            (unit.starts_with("actions.runner.") && unit.ends_with(".service")).then_some(())?;
+            // the runners of 0.10 on get the seat gate from their template
+            let d = std::fs::read_to_string(e.path().join("lab-runner.conf")).unwrap_or_default();
+            (!d.contains("host seat-wait")).then(|| unit.to_string())
+        })
+        .collect();
+    if !old.is_empty() {
+        return c(
+            Level::Warn,
+            name,
+            format!(
+                "{} do not wait for a seat (their drop-in predates 0.8.0): more runners than the limit stay online and jobs may wait for a slot. Update the host: runyard update --host <host>",
+                old.join(", ")
+            ),
+        );
+    }
+    let mut chk = check_unit_active("lab-runner-balance.service", name);
+    if chk.level == Level::Ok {
+        let d = crate::host::demand::load(&host.p("/run/lab-runner-seats/demand.json"));
+        let (how, problem) =
+            crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
+        chk.detail = format!(
+            "at most {limit} runners online (one per job that may run); lab-runner-balance.service active; seats go {how}"
+        );
+        if problem {
+            chk.level = Level::Warn;
+        }
+        if let Some(u) =
+            crate::host::demand::unserved_summary(d.as_ref(), crate::host::demand::now_epoch())
+        {
+            chk.level = Level::Warn;
+            chk.detail = format!("{}; {u}", chk.detail);
+        }
+        if let Some(o) =
+            crate::host::demand::org_summary(d.as_ref(), crate::host::demand::now_epoch())
+        {
+            chk.level = Level::Fail;
+            chk.detail = format!("{}; {o}", chk.detail);
+        }
+    } else if chk.level == Level::Warn {
+        chk.detail = format!(
+            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. lab-runner-recover.timer starts it within 2 minutes; or update the host (runyard update --host <host>)",
+            chk.detail
+        );
+    }
+    chk
+}
+
+/// OS maintenance: its timer, its last result, and that nothing else reboots the host.
+fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
+    let mut out = vec![];
+    let name = "OS maintenance";
+    let plan = match crate::host::osupdate::plan(conf, &crate::status::hostname(host)) {
+        Ok(p) => p,
+        Err(e) => return vec![c(Level::Fail, name, format!("invalid setting: {e}"))],
+    };
+    if !plan.enabled {
+        out.push(c(Level::Warn, name, "off: packages are upgraded only by unattended-upgrades (security), reboots never happen; runyard config set os-update on"));
+    } else {
+        out.push(check_unit_active(
+            "lab-runner-os-update.timer",
+            "OS maintenance timer",
+        ));
+        let line = crate::status::os_update_line(host, conf).unwrap_or_default();
+        let last = if host.is_fake() {
+            None
+        } else {
+            crate::host::osupdate::last(&crate::host::Paths::get())
+        };
+        let level = match &last {
+            Some((_, r, _)) if r == "failed" => Level::Warn,
+            _ => Level::Ok,
+        };
+        out.push(c(level, name, line));
+    }
+    // An automatic reboot by unattended-upgrades would not wait for running jobs.
+    let o = sys::capture(
+        "apt-config",
+        &["dump", "Unattended-Upgrade::Automatic-Reboot"],
+    );
+    if o.ok {
+        if o.stdout.contains("\"true\"") || o.stdout.contains("\"1\"") {
+            out.push(c(Level::Fail, "automatic reboot", "unattended-upgrades may reboot the host by itself (Unattended-Upgrade::Automatic-Reboot is on), in the middle of jobs; update the host, which turns it off"));
+        } else {
+            out.push(c(
+                Level::Ok,
+                "automatic reboot",
+                "unattended-upgrades never reboots; reboots happen drained, in OS maintenance",
+            ));
+        }
+    }
+    out
+}
+
+fn check_runner_package(host: &Host) -> Check {
+    let dir = host.p(sys::DIST);
+    let found: Vec<String> = std::fs::read_dir(&dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("actions-runner-linux-x64-") && n.ends_with(".tar.gz"))
+                .collect()
+        })
+        .unwrap_or_default();
+    if found.is_empty() {
+        c(
+            Level::Fail,
+            "runner package",
+            format!(
+                "no actions-runner tarball in {}; run sudo ./host/bootstrap.sh",
+                sys::DIST
+            ),
+        )
+    } else {
+        c(
+            Level::Ok,
+            "runner package",
+            format!(
+                "{} in {} (new instances unpack it)",
+                found.join(", "),
+                sys::DIST
+            ),
+        )
+    }
+}
+
+/// Things that tools create in a home directory when run without a scratch setup.
+pub const LEFTOVERS: &[&str] = &[
+    ".julia",
+    ".juliaup",
+    ".cargo",
+    ".rustup",
+    ".cache",
+    ".npm",
+    ".m2",
+    ".gradle",
+    "go",
+    ".conda",
+    ".pyenv",
+    ".local/lib",
+    ".local/share/virtualenvs",
+    ".nuget",
+    ".dotnet",
+];
+
+/// Entries smaller than this are not reported.
+pub const LEFTOVER_MIN_BYTES: u64 = 1 << 20;
+
+/// Users in the sudo or admin group, with their home directories (from the files under the root).
+pub fn admin_users(host: &Host) -> Vec<(String, PathBuf)> {
+    let group = fs::read_to_string(host.p("/etc/group")).unwrap_or_default();
+    let mut names: Vec<String> = group
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            match f.as_slice() {
+                [g, _, _, members] if *g == "sudo" || *g == "admin" => Some(members.to_string()),
+                _ => None,
+            }
+        })
+        .flat_map(|m| m.split(',').map(str::to_string).collect::<Vec<_>>())
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    let passwd = fs::read_to_string(host.p("/etc/passwd")).unwrap_or_default();
+    names
+        .into_iter()
+        .filter_map(|n| {
+            passwd.lines().find_map(|l| {
+                let f: Vec<&str> = l.split(':').collect();
+                match f.as_slice() {
+                    [user, _, _, _, _, home, ..] if *user == n => {
+                        Some((n.clone(), PathBuf::from(home)))
+                    }
+                    _ => None,
+                }
+            })
+        })
+        .collect()
+}
+
+fn mib(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GiB", sys::gib(bytes))
+    } else {
+        format!("{:.0} MiB", bytes as f64 / 1048576.0)
+    }
+}
+
+fn check_admin_homes(host: &Host) -> Vec<Check> {
+    let users = admin_users(host);
+    if users.is_empty() {
+        return vec![c(
+            Level::Unknown,
+            "admin home",
+            "could not determine the admin users (no members of sudo or admin in /etc/group)",
+        )];
+    }
+    users
+        .into_iter()
+        .map(|(user, home)| {
+            let name = format!("admin home {user}");
+            let dir = host.p(&home);
+            if fs::read_dir(&dir).is_err() {
+                return c(Level::Unknown, &name, format!("could not determine: cannot read {} (run with sudo)", home.display()));
+            }
+            // Ignore near-empty entries: the system itself creates e.g. ~/.cache/motd.legal-displayed.
+            let found: Vec<String> = LEFTOVERS
+                .iter()
+                .filter(|l| fs::symlink_metadata(dir.join(l)).is_ok())
+                .map(|l| (l, crate::scratch::tree_size(&dir.join(l))))
+                .filter(|(_, size)| *size >= LEFTOVER_MIN_BYTES)
+                .map(|(l, size)| format!("~/{l} ({})", mib(size)))
+                .collect();
+            if found.is_empty() {
+                c(Level::Ok, &name, format!("no tool caches of 1 MiB or more in {}", home.display()))
+            } else {
+                c(Level::Warn, &name, format!(
+                    "left in {}: {}; delete them if they were not meant to stay, and use `runyard scratch` for experiments",
+                    home.display(), found.join(", ")
+                ))
+            }
+        })
+        .collect()
+}
+
+fn check_stale_scratch(host: &Host) -> Check {
+    let mut found = vec![];
+    for base in ["/var/tmp", "/tmp"] {
+        for d in crate::scratch::stale_dirs(&host.p(base), None) {
+            found.push(format!(
+                "{} ({})",
+                d.display(),
+                mib(crate::scratch::tree_size(&d))
+            ));
+        }
+    }
+    if found.is_empty() {
+        c(Level::Ok, "scratch", "no leftover scratch directories")
+    } else {
+        c(
+            Level::Warn,
+            "scratch",
+            format!(
+                "left by ended sessions: {}; the next `runyard scratch` of their owner removes them",
+                found.join(", ")
+            ),
+        )
+    }
+}
+
+pub fn disk_level(free: u64, min_gib: u64) -> Level {
+    let min = min_gib << 30;
+    if free < min {
+        Level::Fail
+    } else if free < 2 * min {
+        Level::Warn
+    } else {
+        Level::Ok
+    }
+}
+
+fn check_disk(host: &Host, conf: &sys::Conf) -> Check {
+    let root = conf.runner_root();
+    let mut path = host.p(&root);
+    if !path.exists() {
+        path = host.root.clone();
+    }
+    match sys::disk_space(&path) {
+        None => c(
+            Level::Unknown,
+            "disk",
+            format!("could not determine free space under {root}"),
+        ),
+        Some((free, total)) => {
+            let level = disk_level(free, conf.min_free_gib());
+            let note = match level {
+                Level::Fail => "; jobs will refuse to start",
+                Level::Warn => "; less than twice the minimum",
+                _ => "",
+            };
+            c(
+                level,
+                "disk",
+                format!(
+                    "{:.1} GiB free of {:.1} GiB under {root} (minimum for jobs: {} GiB){note}",
+                    sys::gib(free),
+                    sys::gib(total),
+                    conf.min_free_gib()
+                ),
+            )
+        }
+    }
+}
+
+fn check_memory(host: &Host) -> Check {
+    match fs::read_to_string(host.p("/proc/meminfo"))
+        .ok()
+        .and_then(|t| sys::parse_meminfo(&t))
+    {
+        None => c(
+            Level::Unknown,
+            "memory",
+            "could not determine (cannot read /proc/meminfo)",
+        ),
+        Some((avail, total)) => {
+            let level = if avail * 10 < total {
+                Level::Warn
+            } else {
+                Level::Ok
+            };
+            c(
+                level,
+                "memory",
+                format!(
+                    "{:.1} GiB available of {:.1} GiB",
+                    sys::gib(avail),
+                    sys::gib(total)
+                ),
+            )
+        }
+    }
+}
+
+/// Highest CPU temperature in degrees Celsius, from hwmon (coretemp) or thermal zones (x86_pkg_temp).
+pub fn cpu_temperature(host: &Host) -> Option<(f64, String)> {
+    let mut best: Option<(f64, String)> = None;
+    let mut consider = |milli: Option<i64>, src: String| {
+        if let Some(m) = milli {
+            let t = m as f64 / 1000.0;
+            if best.as_ref().is_none_or(|(b, _)| t > *b) {
+                best = Some((t, src));
+            }
+        }
+    };
+    let read_i64 = |p: &Path| {
+        fs::read_to_string(p)
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+    };
+    if let Ok(dirs) = fs::read_dir(host.p("/sys/class/hwmon")) {
+        for d in dirs.flatten() {
+            let name = fs::read_to_string(d.path().join("name")).unwrap_or_default();
+            if name.trim() != "coretemp" {
+                continue;
+            }
+            if let Ok(files) = fs::read_dir(d.path()) {
+                for f in files.flatten() {
+                    let fname = f.file_name().to_string_lossy().into_owned();
+                    if fname.starts_with("temp") && fname.ends_with("_input") {
+                        consider(read_i64(&f.path()), "coretemp".into());
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(zones) = fs::read_dir(host.p("/sys/class/thermal")) {
+        for z in zones.flatten() {
+            let ty = fs::read_to_string(z.path().join("type")).unwrap_or_default();
+            if ty.trim() == "x86_pkg_temp" {
+                consider(read_i64(&z.path().join("temp")), "x86_pkg_temp".into());
+            }
+        }
+    }
+    best
+}
+
+pub fn temperature_level(t: f64) -> Level {
+    if t >= 95.0 {
+        Level::Fail
+    } else if t >= 85.0 {
+        Level::Warn
+    } else {
+        Level::Ok
+    }
+}
+
+fn check_temperature(host: &Host) -> Check {
+    match cpu_temperature(host) {
+        None => c(
+            Level::Unknown,
+            "temperature",
+            "could not determine (no coretemp or x86_pkg_temp sensor found)",
+        ),
+        Some((t, src)) => {
+            let level = temperature_level(t);
+            let note = match level {
+                Level::Fail => "; check cooling now",
+                Level::Warn => "; high, check airflow",
+                _ => "",
+            };
+            c(level, "temperature", format!("CPU {t:.0} C ({src}){note}"))
+        }
+    }
+}
+
+fn check_network() -> Vec<Check> {
+    let mut out = vec![];
+    for host in [
+        "github.com",
+        "api.github.com",
+        "pipelines.actions.githubusercontent.com",
+    ] {
+        let name = format!("network {host}");
+        let addrs = match (host, 443).to_socket_addrs() {
+            Ok(a) => a.collect::<Vec<_>>(),
+            Err(e) => {
+                out.push(c(Level::Fail, &name, format!("DNS lookup failed: {e}")));
+                continue;
+            }
+        };
+        let ok = addrs
+            .iter()
+            .any(|a| TcpStream::connect_timeout(a, Duration::from_secs(5)).is_ok());
+        out.push(if ok {
+            c(Level::Ok, &name, "resolved and TCP port 443 reachable")
+        } else {
+            c(
+                Level::Fail,
+                &name,
+                "resolved, but TCP port 443 not reachable within 5 s",
+            )
+        });
+    }
+    if sys::have("curl") {
+        let o = sys::capture(
+            "curl",
+            &[
+                "-sS",
+                "-o",
+                "/dev/null",
+                "-m",
+                "10",
+                "-w",
+                "%{http_code}",
+                "https://api.github.com/",
+            ],
+        );
+        let code = o.stdout.trim().to_string();
+        out.push(if o.ok && code == "200" {
+            c(
+                Level::Ok,
+                "network https",
+                "https://api.github.com/ answered 200",
+            )
+        } else {
+            c(
+                Level::Fail,
+                "network https",
+                format!(
+                    "https://api.github.com/ failed (status '{code}', {})",
+                    o.stderr.trim()
+                ),
+            )
+        });
+    } else {
+        out.push(c(
+            Level::Unknown,
+            "network https",
+            "could not determine: curl is not installed",
+        ));
+    }
+    out
+}
+
+fn check_time_sync(offline: bool) -> Vec<Check> {
+    let mut out = vec![];
+    match crate::clock::state() {
+        Err(e) => out.push(c(
+            Level::Unknown,
+            "time",
+            format!("could not determine: {e}"),
+        )),
+        Ok(st) => {
+            let tz = &st.timezone;
+            out.push(match (st.synchronized, st.ntp_on) {
+                (Some(true), _) => c(Level::Ok, "time", format!("clock synchronized; time zone {tz}")),
+                (Some(false), Some(false)) => c(
+                    Level::Fail,
+                    "time",
+                    format!("clock not synchronized and network time is off (time zone {tz}); {}", crate::clock::FIX),
+                ),
+                (Some(false), _) => c(
+                    Level::Fail,
+                    "time",
+                    format!(
+                        "clock not synchronized although network time is on (time zone {tz}); the network may block NTP or NTS, see docs/troubleshooting.md section 4"
+                    ),
+                ),
+                (None, _) => c(Level::Unknown, "time", "could not determine NTP state"),
+            });
+            if st.local_rtc == Some(true) {
+                out.push(c(
+                    Level::Warn,
+                    "hardware clock",
+                    "kept in local time (left over from Windows); every boot starts hours off until NTP corrects it; run: sudo timedatectl set-local-rtc 0",
+                ));
+            }
+        }
+    }
+    let unsynced_idx = out
+        .iter()
+        .position(|x| x.name == "time" && x.level == Level::Fail);
+    if offline {
+        out.push(c(Level::Skip, "clock vs GitHub", "skipped (--offline)"));
+    } else {
+        out.push(match crate::clock::skew_against_github() {
+            Ok(s) if s.abs() <= crate::clock::MAX_SKEW_SECS => {
+                c(Level::Ok, "clock vs GitHub", crate::clock::describe_skew(s))
+            }
+            Ok(s) => c(
+                Level::Fail,
+                "clock vs GitHub",
+                format!(
+                    "{}; GitHub rejects the runners' sign-in with such a clock; {}",
+                    crate::clock::describe_skew(s),
+                    crate::clock::FIX
+                ),
+            ),
+            Err(e) => c(
+                Level::Unknown,
+                "clock vs GitHub",
+                format!("could not determine: {e}"),
+            ),
+        });
+        // NTP blocked but the clock is right (kept by lab-runner-clock.timer): a known state, not a failure.
+        let skew_ok = out.last().is_some_and(|x| x.level == Level::Ok);
+        if let (Some(x), true) = (unsynced_idx.and_then(|i| out.get_mut(i)), skew_ok) {
+            x.level = Level::Warn;
+            x.detail.push_str(
+                "; the clock itself is right (see clock vs GitHub), kept by the HTTPS fallback of lab-runner-clock.timer",
+            );
+        }
+    }
+    out
+}
+
+fn check_reboot(host: &Host) -> Check {
+    let p = host.p("/var/run/reboot-required");
+    if p.exists() {
+        let pkgs = fs::read_to_string(host.p("/var/run/reboot-required.pkgs")).unwrap_or_default();
+        let pkgs: Vec<&str> = pkgs.split_whitespace().collect();
+        c(
+            Level::Warn,
+            "updates",
+            format!(
+                "a reboot is required to finish updates ({}); OS maintenance does it in its next window, drained (or now: sudo runyard os-update)",
+                if pkgs.is_empty() {
+                    "packages unknown".to_string()
+                } else {
+                    pkgs.join(", ")
+                }
+            ),
+        )
+    } else {
+        c(Level::Ok, "updates", "no reboot required")
+    }
+}
+
+fn check_auto_upgrades(host: &Host) -> Check {
+    match fs::read_to_string(host.p("/etc/apt/apt.conf.d/20auto-upgrades")) {
+        Err(_) => c(
+            Level::Warn,
+            "unattended-upgrades",
+            "/etc/apt/apt.conf.d/20auto-upgrades missing; security updates may not be applied",
+        ),
+        Ok(t)
+            if t.lines()
+                .any(|l| l.contains("Unattended-Upgrade") && l.contains("\"1\"")) =>
+        {
+            c(Level::Ok, "unattended-upgrades", "enabled")
+        }
+        Ok(_) => c(
+            Level::Warn,
+            "unattended-upgrades",
+            "not enabled in 20auto-upgrades",
+        ),
+    }
+}
+
+fn check_unit_active(unit: &str, name: &str) -> Check {
+    let o = sys::capture("systemctl", &["is-active", unit]);
+    let state = o.stdout.trim();
+    if state == "active" {
+        c(Level::Ok, name, format!("{unit} active"))
+    } else if state.is_empty() {
+        c(
+            Level::Unknown,
+            name,
+            format!(
+                "could not determine the state of {unit}: {}",
+                o.stderr.trim()
+            ),
+        )
+    } else {
+        c(Level::Warn, name, format!("{unit} is {state}"))
+    }
+}
+
+/// The runner's sign-in files. A power cut or a full disk can leave one empty or cut short; the
+/// runner then cannot sign in, and only registering it again repairs that.
+fn check_credentials(i: &Instance, name: &str) -> Check {
+    for f in [".credentials", ".credentials_rsaparams"] {
+        let p = i.home.join("actions-runner").join(f);
+        match crate::instance::read_untrusted(&p, 1 << 20).map(String::into_bytes) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return c(
+                    Level::Unknown,
+                    name,
+                    format!("could not read {f} ({e}); run doctor with sudo"),
+                );
+            }
+            Err(e) => {
+                return c(
+                    Level::Fail,
+                    name,
+                    format!(
+                        "sign-in file {f} is missing ({e}); register again: runyard add {} --reregister",
+                        i.target_display()
+                    ),
+                );
+            }
+            Ok(b) => {
+                let text = String::from_utf8_lossy(&b);
+                let text = text.trim_start_matches('\u{feff}');
+                if serde_json::from_str::<serde_json::Value>(text).is_err() {
+                    return c(
+                        Level::Fail,
+                        name,
+                        format!(
+                            "sign-in file {f} is damaged ({} bytes, not valid JSON); register again: runyard add {} --reregister",
+                            b.len(),
+                            i.target_display()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    c(Level::Ok, name, "sign-in files present and well-formed")
+}
+
+fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
+    let name = format!("runner {}", i.display_name());
+    let mut out = vec![];
+    if crate::status::is_removed(i) {
+        // What `remove` without --purge leaves: not a fault, but disk space and a user to delete.
+        out.push(c(
+            Level::Warn,
+            &name,
+            format!(
+                "removed (not registered, no service); its user {} and its files remain. Delete them with: sudo runyard remove {} --purge",
+                i.user(), i.name
+            ),
+        ));
+        return out;
+    }
+    match &i.registration {
+        Ok(r) => out.push(c(
+            Level::Ok,
+            &name,
+            format!("registered to {} as {}", i.target_display(), r.runner_name),
+        )),
+        Err(e) if e.contains("permission") => {
+            out.push(c(
+                Level::Unknown,
+                &name,
+                format!("could not determine registration: {e}"),
+            ));
+            return out;
+        }
+        Err(e) => out.push(c(Level::Fail, &name, e.clone())),
+    }
+    match &i.unit {
+        None => out.push(c(
+            Level::Fail,
+            &name,
+            format!("service not installed; {}", crate::admin::no_service_hint(i)),
+        )),
+        Some(unit) => match instance::service_state(unit) {
+            Ok(s) if s.frozen() => out.push(c(
+                Level::Fail,
+                &name,
+                format!(
+                    "service {unit} is {} ({}) but {}: the runner looks online to GitHub and takes no job, and a job sent to it waits; thaw it with: sudo runyard start {}",
+                    s.active, s.sub, s.freezer, i.name
+                ),
+            )),
+            Ok(s) if s.active == "active" => out.push(c(
+                Level::Ok,
+                &name,
+                format!("service {unit} active ({})", s.sub),
+            )),
+            Ok(s) if crate::status::waiting_for_seat(host, unit, &s.active) => out.push(c(
+                Level::Ok,
+                &name,
+                format!(
+                    "service {unit} is {} ({}): offline on purpose, waiting for one of this host's seats (as many runners are online as jobs may run at once); it comes online when a seat is free",
+                    s.active, s.sub
+                ),
+            )),
+            Ok(s) if instance::rejected_by_github(unit) => out.push(c(
+                Level::Fail,
+                &name,
+                format!(
+                    "service {unit} is {} ({}): the runner stopped because GitHub rejected its sign-in \
+                     (\"registration has been deleted\"). A wrong clock causes this too: fix the clock first \
+                     (see the time checks), then run sudo runyard start {}; if it fails the same way, \
+                     re-register with runyard add {} --reregister",
+                    s.active, s.sub, i.name, i.target_display()
+                ),
+            )),
+            Ok(s) => out.push(c(
+                Level::Fail,
+                &name,
+                format!(
+                    "service {unit} is {} ({}); start it with: sudo runyard start {}",
+                    s.active, s.sub, i.name
+                ),
+            )),
+            Err(e) => out.push(c(
+                Level::Unknown,
+                &name,
+                format!("could not determine service state: {e}"),
+            )),
+        },
+    }
+    if i.registration.is_ok() {
+        out.push(check_credentials(i, &name));
+    }
+    if !offline
+        && let Ok(r) = &i.registration
+        && let Some((owner, repo)) = crate::visibility::repo_of_url(&r.url)
+    {
+        use crate::visibility::Visibility;
+        let name = format!("runner {}: repository", i.name);
+        out.push(match crate::visibility::of_repo(&owner, &repo) {
+            Visibility::NotPublic => c(Level::Ok, &name, format!("{owner}/{repo} is not public")),
+            Visibility::Public => c(
+                Level::Fail,
+                &name,
+                format!(
+                    "{owner}/{repo} is public: a pull request from anyone's fork could run code on this host. Remove the runner (runyard remove {}) and delete the repository variable CI_RUNS_ON; public repositories use GitHub-hosted runners for free",
+                    i.name
+                ),
+            ),
+            Visibility::Unknown(why) => c(
+                Level::Unknown,
+                &name,
+                format!("could not check whether {owner}/{repo} is public: {why}"),
+            ),
+        });
+    }
+    let env = crate::instance::read_untrusted(&i.home.join("actions-runner/.env"), 1 << 20)
+        .unwrap_or_default();
+    let hooks_set = env
+        .contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/lab-runner/hooks/job-started.sh")
+        && env.contains("ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/lab-runner/hooks/job-completed.sh");
+    out.push(if hooks_set {
+        c(Level::Ok, &name, "cleanup hooks configured in .env")
+    } else {
+        c(
+            Level::Fail,
+            &name,
+            "cleanup hooks missing from actions-runner/.env; jobs would not be cleaned up",
+        )
+    });
+    if !host.is_fake() {
+        let o = sys::capture("id", &["-nG", &i.user()]);
+        if o.ok {
+            let groups: Vec<&str> = o.stdout.split_whitespace().collect();
+            out.push(
+                if groups
+                    .iter()
+                    .any(|g| ["sudo", "admin", "wheel", "docker"].contains(g))
+                {
+                    c(
+                        Level::Fail,
+                        &name,
+                        format!(
+                            "{} is in a privileged group ({})",
+                            i.user(),
+                            groups.join(" ")
+                        ),
+                    )
+                } else {
+                    c(Level::Ok, &name, format!("{} has no sudo", i.user()))
+                },
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels() {
+        assert_eq!(disk_level(10 << 30, 20), Level::Fail);
+        assert_eq!(disk_level(30 << 30, 20), Level::Warn);
+        assert_eq!(disk_level(40 << 30, 20), Level::Ok);
+        assert_eq!(temperature_level(50.0), Level::Ok);
+        assert_eq!(temperature_level(85.0), Level::Warn);
+        assert_eq!(temperature_level(99.0), Level::Fail);
+    }
+}

@@ -1,0 +1,37 @@
+# Example of installing a non-Julia language with a setup-* action (Python). Same syntax as on GitHub-hosted runners.
+# actions/python-versions ships builds for Ubuntu 26.04 (checked in versions-manifest.json on 2026-12-11).
+# Not yet run on a lab runner (checked with actionlint only).
+# Rust, Java, Node.js, Go etc. work the same way with their setup actions (dtolnay/rust-toolchain,
+# actions/setup-java, actions/setup-node, actions/setup-go).
+name: Python
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          # ~/.cache/pip is deleted after every job, so use the cache for speed, as on GitHub-hosted runners.
+          cache: pip
+
+      - name: Install
+        run: python -m pip install -r requirements.txt
+
+      - name: Test
+        run: python -m pytest

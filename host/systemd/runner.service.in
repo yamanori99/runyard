@@ -1,0 +1,17 @@
+# Unit of one runner instance, written by root (lab-runner, cli/src/host/instances.rs). Same as actions/runner's
+# bin/actions.runner.service.template (v2.339.0), but taken from this root-owned copy: the copy in
+# the runner's directory can be changed by any job.
+[Unit]
+Description={{Description}}
+After=network-online.target
+
+[Service]
+ExecStart={{RunnerRoot}}/runsvc.sh
+User={{User}}
+WorkingDirectory={{RunnerRoot}}
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+
+[Install]
+WantedBy=multi-user.target
