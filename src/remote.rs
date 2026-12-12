@@ -175,7 +175,7 @@ if [ -d "$d/.git" ]; then
     keep="before-$(date -u +%Y%m%dT%H%M%SZ)"
     git -C "$d" branch -f "$keep" HEAD
     git -C "$d" remote set-url origin {url}
-    git -C "$d" fetch -q origin
+    git -C "$d" fetch -q --prune origin
     git -C "$d" remote set-head origin -a >/dev/null
     br=$(git -C "$d" symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')
     git -C "$d" checkout -q -f -B "$br" "origin/$br"
@@ -190,7 +190,7 @@ if [ -d "$d/.git" ]; then
     echo "turned off sparse checkout of $d (bootstrap needs the whole tree)"
   fi
   old=$(git -C "$d" rev-parse --short HEAD)
-  git -C "$d" pull -q --ff-only
+  git -C "$d" pull -q --ff-only --prune
   new=$(git -C "$d" rev-parse --short HEAD)
   if [ "$old" = "$new" ]; then what="already at"; else what="updated $old ->"; fi
 else

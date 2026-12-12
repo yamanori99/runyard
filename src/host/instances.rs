@@ -146,7 +146,11 @@ pub fn uninstall_unit(p: &Paths, root: &Path, inst: &str, out: &mut dyn super::O
     }
     let _ = fs::remove_dir_all(p.systemd_dir.join(format!("{u}.d")));
     let _ = fs::remove_file(rec);
+    // the slice of its repository, once no runner is in it (also a slice of a name before 0.10)
+    super::slices::prune(p);
     let _ = sys::capture("systemctl", &["daemon-reload"]);
+    // a unit that ended in "failed" stays listed (not-found failed) until this
+    let _ = sys::capture("systemctl", &["reset-failed", &u]);
 }
 
 /// Install the unit of a registered runner with the drop-in of the release in use, and start it.

@@ -444,6 +444,13 @@ fn sync_step(a: &[String]) -> u8 {
         a.first().map(String::as_str).unwrap_or(""),
         a.get(1).map(String::as_str).unwrap_or("")
     );
+    // $FAKE/fail-add names a repository whose `add` fails
+    if a.first().map(String::as_str) == Some("add")
+        && fs::read_to_string(fake("fail-add"))
+            .is_ok_and(|r| Some(r.trim()) == a.get(1).map(String::as_str))
+    {
+        return 1;
+    }
     if a.first().map(String::as_str) == Some("remove") {
         let name = a.get(1).cloned().unwrap_or_default();
         let b = fake(&format!("busy-{name}"));

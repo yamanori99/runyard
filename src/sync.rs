@@ -36,6 +36,9 @@ pub const MIN_HOST_VERSION: (u64, u64, u64) = (0, 8, 0);
 pub const KEYS_HOST_VERSION: (u64, u64, u64) = (0, 10, 0);
 /// The oldest host program that registers organization runners into runyard's runner group.
 pub const ORG_HOST_VERSION: (u64, u64, u64) = (0, 12, 0);
+/// The oldest host program that keeps a repository's old runners when its new ones could not be
+/// added (the `after-add` of a removal). An older host is sent no such removal.
+pub const GUARDED_REMOVAL_HOST_VERSION: (u64, u64, u64) = (0, 14, 1);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -547,6 +550,9 @@ pub enum Step {
         instance: String,
         repo: Option<String>,
         why: String,
+        /// The repository whose runners added in the same sync replace this one: it is removed
+        /// only if they were added.
+        after_add: Option<String>,
     },
     Add {
         repo: String,
@@ -655,12 +661,14 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
                     why:
                         "named the way of runyard before 0.10; replaced by the runners added above"
                             .into(),
+                    after_add: Some(r.full.clone()),
                 }),
             },
             None => steps.push(Step::Remove {
                 instance: rec.name.clone(),
                 repo: Some(repo),
                 why: "not declared for this host".into(),
+                after_add: None,
             }),
         }
     }
@@ -707,6 +715,28 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
             );
         }
     }
+    // An older host would remove the old runners of a repository even when its new ones could
+    // not be added: it gets no replacing removal; the next sync, after its update, removes them.
+    if st
+        .version_triple()
+        .is_some_and(|v| v < GUARDED_REMOVAL_HOST_VERSION)
+    {
+        let before = steps.len();
+        steps.retain(|s| {
+            !matches!(
+                s,
+                Step::Remove {
+                    after_add: Some(_),
+                    ..
+                }
+            )
+        });
+        if steps.len() < before {
+            notes.push(
+                "its runners named the old way are removed after the update, by the next sync, once their replacements run".into(),
+            );
+        }
+    }
     // config first (the count can depend on it), then the additions (their tokens are fresh),
     // then removals (they may wait for a job), and the update last (it waits for every job)
     steps.sort_by_key(|s| match s {
@@ -742,12 +772,18 @@ pub fn describe(s: &Step) -> String {
             instance,
             repo,
             why,
+            after_add,
         } => format!(
-            "remove  {} ({}{why}; after its job if it has one)",
+            "remove  {} ({}{why}{}; after its job if it has one)",
             crate::instance::display_of(instance),
             repo.as_deref()
                 .map(|r| format!("{r}, "))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if after_add.is_some() {
+                "; kept if they cannot be added"
+            } else {
+                ""
+            }
         ),
         Step::Add {
             repo, count, have, ..
@@ -1400,7 +1436,12 @@ fn start_host(
                 });
                 files.extend([a, b]);
             }
-            Step::Remove { instance, repo, .. } => {
+            Step::Remove {
+                instance,
+                repo,
+                after_add,
+                ..
+            } => {
                 let token = match repo {
                     Some(r) => {
                         let f = remote::token_file(host, &target_of(r)?, Kind::Removal)?;
@@ -1413,6 +1454,7 @@ fn start_host(
                 steps.push(JobStep::Remove {
                     instance: instance.clone(),
                     token,
+                    after_add: after_add.clone(),
                 });
             }
             Step::Update { .. } => update = true,
@@ -1650,7 +1692,7 @@ name = "other/old"
     #[test]
     fn plans_config_removals_and_adds_in_order() {
         let f = parse(FILE).unwrap();
-        let s = state(
+        let mut s = state(
             &[
                 ("acme.BetaRun-dev.1", "acme/BetaRun-dev"),
                 ("old-alpha", "acme/BetaRun-dev"),
@@ -1659,6 +1701,8 @@ name = "other/old"
             ],
             "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
         );
+        // a host that keeps old runners whose replacements could not be added
+        s.version = Some("runyard 0.14.1 (abcdef1)".into());
         let p = plan_host(&f, &f.hosts[0], &s, (0, 10, 0));
         assert_eq!(
             p.steps,
@@ -1687,14 +1731,16 @@ name = "other/old"
                 Step::Remove {
                     instance: "gone-1".into(),
                     repo: Some("acme/gone".into()),
-                    why: "not declared for this host".into()
+                    why: "not declared for this host".into(),
+                    after_add: None
                 },
                 Step::Remove {
                     instance: "old-alpha".into(),
                     repo: Some("acme/BetaRun-dev".into()),
                     why:
                         "named the way of runyard before 0.10; replaced by the runners added above"
-                            .into()
+                            .into(),
+                    after_add: Some("acme/BetaRun-dev".into())
                 },
             ])
             .collect::<Vec<_>>()
@@ -1703,6 +1749,42 @@ name = "other/old"
             p.in_sync,
             vec![("acme/paper-2026".into(), 1, "acme.paper-2026".into())]
         );
+    }
+
+    #[test]
+    fn a_host_too_old_to_keep_unreplaced_runners_gets_no_replacing_removal() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(
+            &[("old-alpha", "acme/BetaRun-dev"), ("gone-1", "acme/gone")],
+            "LAB_RUNNER_MAX_CONCURRENT_JOBS=3\n",
+        );
+        let replacing = |p: &HostPlan| {
+            p.steps.iter().any(|x| {
+                matches!(
+                    x,
+                    Step::Remove {
+                        after_add: Some(_),
+                        ..
+                    }
+                )
+            })
+        };
+        s.version = Some("runyard 0.14.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 14, 1));
+        assert!(!replacing(&p), "{:?}", p.steps);
+        assert!(
+            p.steps
+                .iter()
+                .any(|x| matches!(x, Step::Remove { instance, .. } if instance == "gone-1"))
+        );
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("once their replacements run"))
+        );
+        s.version = Some("runyard 0.14.1 (abc)".into());
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 14, 1));
+        assert!(replacing(&p), "{:?}", p.steps);
     }
 
     #[test]

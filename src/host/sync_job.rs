@@ -15,6 +15,7 @@
 use super::{Paths, say};
 use crate::sys;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,6 +48,10 @@ pub enum JobStep {
     Remove {
         instance: String,
         token: Option<String>,
+        /// The repository whose runners an earlier step of this job adds in place of this one:
+        /// if that step failed, this runner is kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_add: Option<String>,
     },
     /// Delete the record of a registration that sync has deleted on GitHub.
     Forget {
@@ -123,7 +128,17 @@ impl JobStep {
                 }
                 Ok(())
             }
-            JobStep::Remove { instance, .. } | JobStep::Forget { instance } => inst_ok(instance),
+            JobStep::Remove {
+                instance,
+                after_add,
+                ..
+            } => {
+                if let Some(r) = after_add {
+                    crate::names::Target::parse(r, !r.contains('/'))?;
+                }
+                inst_ok(instance)
+            }
+            JobStep::Forget { instance } => inst_ok(instance),
             JobStep::Update => Ok(()),
         }
     }
@@ -444,6 +459,8 @@ pub fn run(file: &Path) -> i32 {
     ));
     let total = job.steps.len();
     let mut failed: Vec<String> = vec![];
+    // repositories whose runners could not be added: their old runners are kept
+    let mut not_added: BTreeSet<String> = BTreeSet::new();
     let mut cancelled = false;
     for (i, step) in job.steps.iter().enumerate() {
         if super::interrupted().is_some() {
@@ -483,18 +500,32 @@ pub fn run(file: &Path) -> i32 {
                 if !repo.contains('/') {
                     a.push("--org");
                 }
-                run_step(&a) == Some(0)
-            }
-            JobStep::Remove { instance, token } => {
-                match remove(&p, &sp, &job, instance, token.as_deref(), i + 1, total) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        say(&e);
-                        cancelled |= super::interrupted().is_some();
-                        false
-                    }
+                let ok = run_step(&a) == Some(0);
+                if !ok {
+                    not_added.insert(repo.to_ascii_lowercase());
                 }
+                ok
             }
+            JobStep::Remove {
+                after_add: Some(r),
+                instance,
+                ..
+            } if not_added.contains(&r.to_ascii_lowercase()) => {
+                say(&format!(
+                    "{instance} is kept: the runners that replace it ({r}) could not be added (see above); the next sync removes it once they run"
+                ));
+                false
+            }
+            JobStep::Remove {
+                instance, token, ..
+            } => match remove(&p, &sp, &job, instance, token.as_deref(), i + 1, total) {
+                Ok(()) => true,
+                Err(e) => {
+                    say(&e);
+                    cancelled |= super::interrupted().is_some();
+                    false
+                }
+            },
             JobStep::Forget { instance } => {
                 let f = crate::admin::deregister_dir().join(format!("{instance}.json"));
                 let _ = fs::remove_file(&f);
@@ -626,10 +657,13 @@ mod tests {
     fn job_round_trip_and_checks() {
         let j = r#"{"steps":[{"do":"config","key":"max-concurrent-jobs","value":"3"},
             {"do":"add","repo":"o/r","instance":"r","count":2,"labels":null,"token":"/dev/shm/lab-runner-token.A","removal-token":"/dev/shm/lab-runner-token.B"},
-            {"do":"remove","instance":"old-1","token":null},{"do":"forget","instance":"x-1"},{"do":"update"}],
+            {"do":"remove","instance":"old-1","token":null},{"do":"remove","instance":"old-2","token":null,"after-add":"o/r"},{"do":"forget","instance":"x-1"},{"do":"update"}],
             "wait_timeout":3600}"#;
         let job: Job = serde_json::from_str(j).unwrap();
-        assert_eq!(job.steps.len(), 5);
+        assert_eq!(job.steps.len(), 6);
+        // a removal without after-add is written as before (an older host reads it)
+        let plain = serde_json::to_string(&job.steps[2]).unwrap();
+        assert!(!plain.contains("after"), "{plain}");
         for s in &job.steps {
             s.check().unwrap();
         }
@@ -641,6 +675,7 @@ mod tests {
             JobStep::Remove {
                 instance: "../etc".into(),
                 token: None,
+                after_add: None,
             },
             JobStep::Add {
                 repo: "o/r".into(),

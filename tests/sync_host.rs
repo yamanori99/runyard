@@ -173,6 +173,45 @@ fn a_full_job_runs_detached_and_in_order() {
 }
 
 #[test]
+fn old_runners_are_kept_when_their_replacements_could_not_be_added() {
+    let mut h = H::new("keep");
+    for (i, url) in [("old-a", "o/r"), ("old-b", "o/gone")] {
+        h.s.set(
+            &format!("records/{i}.json"),
+            &format!(r#"{{"url":"https://github.com/{url}"}}"#),
+        );
+    }
+    h.s.set("fail-add", "o/r");
+    let a = h.tok("ka", "REGTOKENAAAAAAAAAAAAAAAA");
+    let b = h.tok("kb", "RMTOKENBBBBBBBBBBBBBBBBBB");
+    let job = h.tok(
+        "kjob",
+        &format!(
+            r#"{{"steps":[{{"do":"add","repo":"o/r","instance":"o.r","count":2,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"old-a","token":null,"after-add":"o/r"}},{{"do":"remove","instance":"old-b","token":null}}],"wait_timeout":60}}"#
+        ),
+    );
+    h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    h.wait_unit();
+    let steps = h.steps();
+    assert!(
+        !steps.lines().any(|l| l.starts_with("remove old-a")),
+        "the runner whose replacement failed was not touched: {steps}"
+    );
+    assert!(h.s.exists("records/old-a.json"));
+    assert!(
+        steps.lines().any(|l| l.starts_with("remove old-b")),
+        "an unrelated removal still runs: {steps}"
+    );
+    assert!(!h.s.exists("records/old-b.json"));
+    assert_eq!(h.result_rc(), "1");
+    let out = h.s.get("log/sync.out");
+    assert!(
+        out.contains("old-a is kept: the runners that replace it (o/r) could not be added"),
+        "{out}"
+    );
+}
+
+#[test]
 fn an_expired_removal_token_is_not_used() {
     let mut h = H::new("expired");
     h.s.set(
