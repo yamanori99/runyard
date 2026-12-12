@@ -4,6 +4,20 @@ All notable changes to runyard, as a user sees them. The format follows [Keep a 
 
 To upgrade to any release: `runyard update`, then `runyard update --host <host>`. Extra steps are listed under the release.
 
+## [0.20.0] - 2026-12-13
+
+### Added
+
+- `status` lists the running jobs with their GitHub address, the job's page once GitHub confirms which job it is (else the run's, said so); `--json` adds a `job` field. runyard-master's journal and the note a stopped job gets name the job and its address too, and M3 says when it slows a job.
+
+### Fixed
+
+- While an update or OS maintenance drained the runners, runyard-master stopped sharing memory between the jobs still running: a job slowed beside others stayed slowed after they ended. Now only the seats wait for the drain.
+- The drain looks every 2 s instead of 15 s, so a runner whose job ended is less likely to take the next one first.
+- Tidier output: runners started again after `--cancel` are listed by repository, `status` says "on standby" and wraps its table to the terminal, the clock line is shorter.
+
+Pull requests: [#41](https://github.com/yamanori99/runyard/pull/41), [#44](https://github.com/yamanori99/runyard/pull/44).
+
 ## [0.19.2] - 2026-12-13
 
 ### Fixed
@@ -109,6 +123,7 @@ The first release. runyard is experimental.
 
 Pull requests: [#15](https://github.com/yamanori99/runyard/pull/15), [#16](https://github.com/yamanori99/runyard/pull/16).
 
+[0.20.0]: https://github.com/yamanori99/runyard/releases/tag/v0.20.0
 [0.19.2]: https://github.com/yamanori99/runyard/releases/tag/v0.19.2
 [0.19.1]: https://github.com/yamanori99/runyard/releases/tag/v0.19.1
 [0.19.0]: https://github.com/yamanori99/runyard/releases/tag/v0.19.0
