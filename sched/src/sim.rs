@@ -10,7 +10,7 @@
 //! limit, never a job cut, every job eventually run.
 //!
 //! A seat that a decision frees goes to the runner the decision names (`Decision::to`), as the
-//! single allocator of 0.18 does; a seat freed otherwise goes to the first waiter in
+//! single runyard-master of 0.18 does; a seat freed otherwise goes to the first waiter in
 //! [`seats::ranked`] order.
 
 use crate::seats::{self, Decision, Look, Need, Seat};
@@ -65,7 +65,7 @@ pub struct Policy {
     pub limit: usize,
     /// Seconds an idle runner keeps its seat before giving it up by turns.
     pub dwell: f64,
-    /// Seconds between the balancer's looks.
+    /// Seconds between runyard-master's looks.
     pub look_every: u64,
     /// Seconds between questions to GitHub; None: no demand (turns only).
     pub poll: Option<u64>,
@@ -252,7 +252,7 @@ pub fn run(sc: &Scenario) -> Report {
                 }
             }
         }
-        // the balancer
+        // runyard-master
         if t.is_multiple_of(sc.policy.look_every.max(1)) {
             let holders = seats_of(&runners, true);
             let waiters = seats_of(&runners, false);

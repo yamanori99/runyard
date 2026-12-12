@@ -109,7 +109,7 @@ pub const PAUSED: &str = "offline, waiting for a seat";
 pub const FROZEN: &str = "FROZEN";
 
 /// The runner is on standby (host/seats.rs): its unit is stopped on purpose while as many
-/// runners as the job limit are online, and the allocator starts it when a seat is for it. Not a
+/// runners as the job limit are online, and runyard-master starts it when a seat is for it. Not a
 /// fault.
 pub fn waiting_for_seat(host: &Host, unit: &str, service: &str) -> bool {
     service.starts_with("inactive") && host.p(format!("/run/runyard-seats/wait.{unit}")).exists()
@@ -355,7 +355,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     let (warn, share) = crate::host::share::report(&conf);
     let line = format!("per job: {share}");
     println!("{}", if warn { st.yellow(&line) } else { line });
-    if crate::host::balance::enabled(&conf).is_some() {
+    if crate::host::master::enabled(&conf).is_some() {
         let d = crate::host::demand::load(&host.p("/run/runyard-seats/demand.json"));
         let (line, problem) =
             crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
@@ -597,15 +597,14 @@ pub fn clear_leftover(host: &Host) {
 }
 
 /// What brings back runners an interrupted update left stopped, as one sentence. Hosts that last
-/// ran an update older than 0.3.0 do not have runyard-recover.timer, so it is named only when
+/// ran an update older than 0.3.0 do not have runyard-wreck.timer, so it is named only when
 /// it is active.
 pub fn recovery_hint() -> String {
-    let o = crate::sys::capture("systemctl", &["is-active", "runyard-recover.timer"]);
+    let o = crate::sys::capture("systemctl", &["is-active", "runyard-wreck.timer"]);
     if o.stdout.trim() == "active" {
-        "runyard-recover.timer starts them within 2 minutes; to do it now: sudo runyard start"
-            .into()
+        "runyard-wreck.timer starts them within 2 minutes; to do it now: sudo runyard start".into()
     } else {
-        "nothing starts them automatically here (runyard-recover.timer is not active on this host). \
+        "nothing starts them automatically here (runyard-wreck.timer is not active on this host). \
          Update the host, which starts every enabled runner when it ends (runyard update --host <host>), \
          or start them now: sudo runyard start"
             .into()

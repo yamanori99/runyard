@@ -22,6 +22,7 @@ mod admin;
 pub mod app;
 mod clock;
 mod config;
+mod confrepo;
 mod discover;
 mod dist;
 mod doctor;

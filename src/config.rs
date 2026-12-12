@@ -410,7 +410,7 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
         if host.is_fake() {
             return Ok(0);
         }
-        // the allocator would pick the lists up within 10 minutes; a change to what jobs may
+        // runyard-master would pick the lists up within 10 minutes; a change to what jobs may
         // reach is tried out now, and runners stay offline if it does not hold
         let p = crate::host::Paths::get();
         return Ok(

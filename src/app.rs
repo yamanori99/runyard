@@ -96,6 +96,11 @@ struct SyncArgs {
     /// sync): 90, 90s, 30m, 6h, 1h30m.
     #[arg(long = "job-wait", alias = "wait-timeout", value_name = "DURATION", default_value = "6h", value_parser = duration)]
     wait_timeout: u64,
+    /// Do not fetch the configuration repository first. Sync still stops if the checkout is
+    /// behind what was fetched before, has changes that are not committed, or is on another
+    /// branch than origin's default.
+    #[arg(long)]
+    no_fetch: bool,
 }
 
 /// A duration in seconds from 90, 90s, 30m, 6h or 1h30m (a bare number is seconds, as the
@@ -192,14 +197,19 @@ enum HostCmd {
         force: bool,
     },
     Restore,
-    Recover,
+    /// runyard-wreck.timer: start runners an interrupted update or a dead runyard-master left
+    /// stopped. Also run as runyard-wreck.
+    #[command(alias = "recover")]
+    Wreck,
     /// Back to the previous release with the runners drained.
     Rollback {
         #[arg(long = "job-wait", alias = "drain-timeout", default_value = "1h", value_parser = duration)]
         drain_timeout: u64,
     },
-    /// runyard-balance.service: pause idle runners while every job slot is in use.
-    Balance {
+    /// runyard-master.service: give the seats to the runners, check the job network, share
+    /// memory. Also run as runyard-master.
+    #[command(alias = "balance")]
+    Master {
         #[arg(long)]
         once: bool,
     },
@@ -537,7 +547,7 @@ struct RemoveArgs {
 
 /// The program (both names, runyard and runyard): parse the arguments and run.
 pub fn main() -> ! {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(entry_args(std::env::args_os().collect()));
     let code = match run(cli) {
         Ok(c) => c,
         Err(e) => {
@@ -546,6 +556,30 @@ pub fn main() -> ! {
         }
     };
     std::process::exit(code);
+}
+
+/// The names the program runs under on a host (links to bin/runyard in each release), so that
+/// ps, top and the journal tell its roles apart. Each name stands for the arguments it puts first.
+pub const ROLES: &[(&str, &[&str])] = &[
+    ("runyard-master", &["host", "master"]),
+    ("runyard-wreck", &["host", "wreck"]),
+    ("runyard-clerk", &["hook"]),
+];
+
+/// The arguments as runyard reads them: run as one of ROLES, the role's arguments come first.
+fn entry_args(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let name = args
+        .first()
+        .and_then(|a| std::path::Path::new(a).file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    if let Some((_, first)) = ROLES.iter().find(|(r, _)| Some(*r) == name.as_deref()) {
+        let rest = args.split_off(1.min(args.len()));
+        args = std::iter::once("runyard".into())
+            .chain(first.iter().map(|a| (*a).into()))
+            .chain(rest)
+            .collect();
+    }
+    args
 }
 
 fn run(cli: Cli) -> Result<i32, String> {
@@ -564,6 +598,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             follow: a.follow,
             cancel: a.cancel,
             wait_timeout: a.wait_timeout,
+            no_fetch: a.no_fetch,
         });
     }
     if let Some(h) = &cli.host {
@@ -727,8 +762,8 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             Ok(()) => 0,
             Err(_) => 1,
         },
-        HostCmd::Recover => host::maint::recover(),
-        HostCmd::Balance { once } => host::balance::main(once),
+        HostCmd::Wreck => host::maint::wreck(),
+        HostCmd::Master { once } => host::master::main(once),
         HostCmd::Rollback { drain_timeout } => host::bootstrap::rollback(drain_timeout),
         HostCmd::Clock => host::maint::clock(),
         HostCmd::Cleanup => host::maint::cleanup(),
@@ -1180,6 +1215,7 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
             follow: false,
             cancel: false,
             wait_timeout: 6 * 3600,
+            no_fetch: false,
         })?;
         if c != 0 {
             code = c;

@@ -74,7 +74,7 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
         return Report {
             level: Level::Fail,
             detail: format!(
-                "{detail}; more seats than the limit ({}): the allocator should not allow this. Admin: sudo systemctl restart runyard-balance.service, then runyard doctor",
+                "{detail}; more seats than the limit ({}): runyard-master should not allow this. Admin: sudo systemctl restart runyard-master.service, then runyard doctor",
                 held.join(" ")
             ),
         };

@@ -5,7 +5,7 @@
 //! one ssh session (so sudo asks for the password once per host):
 //!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
 //!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
-//!      go offline first, a runner with a job keeps it until the job ends (host/balance.rs),
+//!      go offline first, a runner with a job keeps it until the job ends (host/master.rs),
 //!   2. runners the file does not declare are removed, but only while idle (`remove --idle-only`:
 //!      a runner in the middle of a job is kept and removed by a later sync),
 //!   3. repositories whose runners differ from the declared count (`add --count`, which also
@@ -945,6 +945,8 @@ pub struct Opts {
     pub follow: bool,
     pub cancel: bool,
     pub wait_timeout: u64,
+    /// Do not fetch the configuration repository first (the checks use what was fetched before).
+    pub no_fetch: bool,
 }
 
 struct Live<'a> {
@@ -1078,8 +1080,31 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let st = Style::detect();
     let (file, mut fleet) = load(o)?;
     println!("{}", st.bold(&format!("sync from {}", file.display())));
-    if uncommitted(&file) {
-        st.warn("the file has changes that are not committed (they are used anyway)");
+    match crate::confrepo::look(&file, !o.no_fetch) {
+        Some(facts) => {
+            let (stop, note) = crate::confrepo::verdict(&facts);
+            if o.no_fetch {
+                st.warn("not fetched (--no-fetch): the checks below use what was fetched before");
+            }
+            for n in &note {
+                st.warn(n);
+            }
+            if !stop.is_empty() {
+                for s in &stop {
+                    st.fail(s);
+                }
+                println!("nothing was changed");
+                return Ok(1);
+            }
+        }
+        None => {
+            if uncommitted(&file) {
+                st.warn("the file has changes that are not committed (they are used anyway)");
+            }
+            st.warn(
+                "the declaration is not in a git repository with a remote named origin, so whether it is up to date was not checked",
+            );
+        }
     }
     for w in &fleet.warnings {
         st.warn(w);

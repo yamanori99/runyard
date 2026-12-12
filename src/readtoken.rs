@@ -57,7 +57,7 @@ pub fn set(owner: &str, token_file: Option<&Path>) -> Result<i32, String> {
         dir.display()
     );
     let bad = check(owner)?;
-    println!("runyard: the balancer uses it at its next look (within a minute)");
+    println!("runyard: runyard-master uses it at its next look (within a minute)");
     Ok(if bad { 1 } else { 0 })
 }
 

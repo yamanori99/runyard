@@ -5,7 +5,7 @@
 //! Guarantee: every runner service that is enabled is running again when the update ends,
 //! however it ends: normally or on a failed step (the last step, or `finish`); on SIGINT, SIGHUP,
 //! SIGTERM or SIGPIPE (the program stops its step and then restores); on SIGKILL, power loss or a
-//! crash the state below stays on disk, and runyard-recover.timer (at boot and every 2 minutes)
+//! crash the state below stays on disk, and runyard-wreck.timer (at boot and every 2 minutes)
 //! and the next update bring the runners back.
 //!
 //! State in /var/lib/runyard/maintenance/: `state` says what is happening and which process
@@ -134,7 +134,7 @@ pub fn frozen_runners() -> Vec<String> {
 }
 
 /// Thaw every frozen runner unit, whatever froze it. Only for callers that know no safe stop is
-/// between its freeze and its stop: they hold the balance lock and no drain is under way.
+/// between its freeze and its stop: they hold the lock of runyard-master and no drain is under way.
 pub fn thaw_stray(out: &mut dyn Out) {
     for u in frozen_runners() {
         let o = sys::capture("systemctl", &["thaw", &u]);
@@ -256,7 +256,7 @@ pub fn adopt_leftover(p: &Paths, out: &mut dyn Out) {
     if !leftover(p) {
         return;
     }
-    // Claim the state first, so that runyard-recover.timer leaves it to this update.
+    // Claim the state first, so that runyard-wreck.timer leaves it to this update.
     set_state(p, "updating (taking over from an interrupted update)");
     thaw_all(p, out);
     let drained = p.drain_dir.join("drained");
@@ -372,7 +372,7 @@ pub fn single_frozen(p: &Paths) -> std::path::PathBuf {
 }
 
 /// Thaw units left frozen by a single stop that was killed between its freeze and its stop.
-/// The caller holds the balance lock.
+/// The caller holds the lock of runyard-master.
 pub fn thaw_single(p: &Paths, out: &mut dyn Out) {
     let f = single_frozen(p);
     for u in lines(&f) {
@@ -384,12 +384,12 @@ pub fn thaw_single(p: &Paths, out: &mut dyn Out) {
 
 /// For removing a runner for good: stop it the same safe way, if it is idle, without recording it
 /// for a restore. False if it is busy (nothing is changed then).
-/// Takes the balance lock, so that the balancer does not pause or resume the unit meanwhile.
+/// Takes the lock of runyard-master, so that runyard-master does not pause or resume the unit meanwhile.
 pub fn stop_for_removal(p: &Paths, unit: &str, out: &mut dyn Out) -> bool {
-    let _l = super::balance::lock(p, true);
+    let _l = super::master::lock(p, true);
     let stopped = stop_idle_single(p, unit, out);
     if stopped {
-        super::balance::forget(p, unit);
+        super::master::forget(p, unit);
     }
     stopped
 }
@@ -478,9 +478,9 @@ fn stop_if_idle_as(
 /// Err on timeout (nothing is forced) or on a signal.
 pub fn drain_all(p: &Paths, timeout: u64, force: bool, out: &mut dyn Out) -> Result<(), String> {
     set_state(p, "draining");
-    // A pause or resume by the balancer that is under way ends first; after it, the balancer sees
+    // A pause or resume by runyard-master that is under way ends first; after it, runyard-master sees
     // the state above and leaves the runners alone until the restore.
-    drop(super::balance::lock(p, true));
+    drop(super::master::lock(p, true));
     let _ = fs::File::options()
         .create(true)
         .append(true)
@@ -611,9 +611,9 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
         }
         let _ = fs::remove_file(p.legacy_dir.join("drained"));
         let _ = fs::remove_file(p.legacy_dir.join("maintenance"));
-        // Paused runners are enabled, so they were started above; the balancer pauses them again
+        // Paused runners are enabled, so they were started above; runyard-master pauses them again
         // if the host is still full.
-        let _ = fs::remove_file(super::balance::paused_file(p));
+        let _ = fs::remove_file(super::master::paused_file(p));
     };
     if units.is_empty() {
         clear();
@@ -654,7 +654,7 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
     if bad.is_empty() { Ok(()) } else { Err(bad) }
 }
 
-/// For runyard-recover.timer: bring back runners left stopped by an update that died.
+/// For runyard-wreck.timer: bring back runners left stopped by an update that died.
 pub fn recover(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
     if !leftover(p) {
         return Ok(());

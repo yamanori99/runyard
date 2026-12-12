@@ -262,5 +262,5 @@ fn a_host_left_by_an_interrupted_old_update() {
     );
     u.0.set("timer-installed", "");
     let r = u.update(&[], &[("SILENT", "1")]);
-    assert!(r.out.contains("runyard-recover.timer starts"), "{}", r.out);
+    assert!(r.out.contains("runyard-wreck.timer starts"), "{}", r.out);
 }

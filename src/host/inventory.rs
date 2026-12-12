@@ -1,7 +1,7 @@
 //! What runs on this host, against what is expected (runyard_sched::inventory), and a record of
 //! each look so that doctor also sees what changes over time.
 //!
-//! The record: /var/lib/runyard/inventory/<unix seconds>.json, written by runyard-recover.timer
+//! The record: /var/lib/runyard/inventory/<unix seconds>.json, written by runyard-wreck.timer
 //! at most once an hour, kept 7 days.
 
 use runyard_sched::inventory::{self, Class, Finding, Proc, Summary};
@@ -311,7 +311,7 @@ pub fn records(d: &Path) -> Vec<Summary> {
     v
 }
 
-/// For runyard-recover.timer: a look an hour, kept for 7 days.
+/// For runyard-wreck.timer: a look an hour, kept for 7 days.
 pub fn record_hourly(p: &super::Paths, out: &mut dyn super::Out) {
     let d = dir(&p.var_lib);
     let now = super::demand::now_epoch();

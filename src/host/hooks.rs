@@ -330,7 +330,7 @@ fn own_unit() -> Option<String> {
 
 /// Ok when this job may run: there is no limit, or this runner holds a seat.
 pub fn seat_held(conf: &Conf) -> Result<(), String> {
-    let Some(limit) = super::balance::enabled(conf) else {
+    let Some(limit) = super::master::enabled(conf) else {
         log("no limit on concurrent jobs (max-concurrent-jobs 0)");
         return Ok(());
     };
@@ -477,6 +477,32 @@ fn report_oom(me: &Me) {
             now - before
         ));
     }
+}
+
+/// The Runner.Worker this hook runs under: the first ancestor of that name.
+fn worker_pid() -> Option<u32> {
+    if let Some(w) = test_env("RUNYARD_TEST_WORKER_PID") {
+        return w.parse().ok();
+    }
+    let stat = |pid: u32| -> Option<(String, u32)> {
+        let t = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // pid (comm) state ppid ...; comm may hold spaces and parentheses
+        let (head, rest) = t.rsplit_once(')')?;
+        let comm = head.split_once('(')?.1.to_string();
+        Some((comm, rest.split_whitespace().nth(1)?.parse().ok()?))
+    };
+    let mut pid = stat(std::process::id())?.1;
+    for _ in 0..8 {
+        if pid <= 1 {
+            return None;
+        }
+        let (comm, ppid) = stat(pid)?;
+        if comm == "Runner.Worker" {
+            return Some(pid);
+        }
+        pid = ppid;
+    }
+    None
 }
 
 /// If runyard-master stopped this job's steps for lack of memory, say so in the job's log, as an

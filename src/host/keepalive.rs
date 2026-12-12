@@ -2,7 +2,7 @@
 //!
 //! GitHub removes a self-hosted runner that has not connected for 14 days. Seats keep runners
 //! offline while others take the jobs, so a runner of a quiet repository could stay on standby
-//! that long. The allocator records, for every runner online, the time it was seen (unix
+//! that long. runyard-master records, for every runner online, the time it was seen (unix
 //! seconds, at most once an hour, in /var/lib/runyard/seen/<unit>; dropped after 60 days; one
 //! never seen counts from the first record, `.since`); a runner on standby for
 //! runyard_sched::seats::KEEPALIVE (7 days) gets a seat for a while (the decision `Keepalive`).

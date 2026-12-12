@@ -1027,10 +1027,14 @@ fn doctor_and_status_show_job_slots() {
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(out.contains("job slots: limit 2"), "{out}");
-    // more seats than the limit: the allocator went wrong
+    // more seats than the limit: runyard-master went wrong
     for n in [2, 3] {
         f.write(
-            &format!("run/runyard-seats/seat.runyard-runner@example.paper-2026.{n}.service"),
+            &[
+                "run/runyard-seats/seat.",
+                &format!("runyard-runner@example.paper-2026.{n}.service"),
+            ]
+            .concat(),
             "12.000\n",
         );
     }
@@ -1107,11 +1111,11 @@ esac"#,
             "systemctl",
             r#"case "$1" in
   show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
-  is-active) case "$2" in runyard-recover.timer) echo active ;; *) echo inactive ;; esac ;;
+  is-active) case "$2" in runyard-wreck.timer) echo active ;; *) echo inactive ;; esac ;;
 esac"#,
         );
         let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
-        assert!(out.contains("runyard-recover.timer starts them"), "{out}");
+        assert!(out.contains("runyard-wreck.timer starts them"), "{out}");
     }
 }
 
@@ -1439,8 +1443,8 @@ fn a_runner_waiting_for_a_seat_is_shown_and_not_a_failure() {
     f.tool(
         "systemctl",
         r#"case "$1" in
-  show) if [ "$2" = runyard-balance.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=inactive\nSubState=dead\n'; fi ;;
-  is-active) if [ "$2" = -q ]; then [ "$3" = runyard-balance.service ]; exit; fi; if [ "$2" = runyard-balance.service ]; then echo active; exit 0; fi; echo inactive; exit 3 ;;
+  show) if [ "$2" = runyard-master.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=inactive\nSubState=dead\n'; fi ;;
+  is-active) if [ "$2" = -q ]; then [ "$3" = runyard-master.service ]; exit; fi; if [ "$2" = runyard-master.service ]; then echo active; exit 0; fi; echo inactive; exit 3 ;;
 esac"#,
     );
     f.tool("pgrep", "exit 1");
@@ -1463,7 +1467,7 @@ esac"#,
             && l.contains("an idle runner gives its seat up after 30 s")),
         "{out}"
     );
-    // the balancer's look at queued jobs is shown; a token GitHub refuses is a warning
+    // runyard-master's look at queued jobs is shown; a token GitHub refuses is a warning
     let demand = f.root().join("run/runyard-seats/demand.json");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1510,7 +1514,7 @@ esac"#,
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(!out.contains("waiting for a seat"), "{out}");
     assert_eq!(code, 1, "{out}");
-    // without the balancer, runners still wait, but do not take turns: a warning
+    // without runyard-master, runners still wait, but do not take turns: a warning
     f.write(&format!("run/runyard-seats/wait.{unit}"), "12.5\n");
     f.tool(
         "systemctl",
@@ -1754,5 +1758,167 @@ fn doctor_refuses_unknown_and_invalid_settings() {
     assert!(
         line.contains("RUNYARD_SLOT_WAIT_SECONDS (slot-wait-seconds is retired in 0.19"),
         "{line}"
+    );
+}
+
+/// On a host the program also runs as runyard-master, runyard-wreck and runyard-clerk (links in
+/// each release): the name stands for the arguments of its role.
+#[test]
+fn the_role_names_run_their_subcommands() {
+    let t = testkit::TempDir::new("roles");
+    for (name, want) in [
+        ("runyard-master", "Usage: runyard host master"),
+        ("runyard-wreck", "Usage: runyard host wreck"),
+        ("runyard-clerk", "Usage: runyard hook"),
+    ] {
+        let l = t.path().join(name);
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_runyard"), &l)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let o = std::process::Command::new(&l)
+            .arg("--help")
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains(want), "{name} --help: {out}");
+    }
+}
+
+/// git in `dir`, with an author of its own and nothing from the user's configuration.
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// A configuration repository: origin (bare), the checkout sync reads, and a second checkout
+/// that stands for another machine.
+fn config_repo(f: &Fake) -> (PathBuf, PathBuf) {
+    let origin = f.dir.join("origin.git");
+    let mine = f.dir.join("mine");
+    let other = f.dir.join("other");
+    git_in(
+        &f.dir,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    git_in(
+        &f.dir,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            mine.to_str().unwrap(),
+        ],
+    );
+    fs::copy(f.root().join("fleet.toml"), mine.join("fleet.toml")).unwrap();
+    git_in(&mine, &["add", "fleet.toml"]);
+    git_in(&mine, &["commit", "-q", "-m", "fleet"]);
+    git_in(&mine, &["push", "-q", "-u", "origin", "main"]);
+    git_in(
+        &f.dir,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    (mine, other)
+}
+
+fn change_and_push(other: &std::path::Path, branch: &str) {
+    let text = fs::read_to_string(other.join("fleet.toml")).unwrap();
+    fs::write(other.join("fleet.toml"), format!("{text}\n# changed\n")).unwrap();
+    git_in(other, &["commit", "-q", "-am", "change"]);
+    git_in(other, &["push", "-q", "origin", &format!("HEAD:{branch}")]);
+}
+
+#[test]
+fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin_has() {
+    let f = Fake::new("sync-confrepo");
+    fake_sync(&f, &sync_state());
+    let (mine, other) = config_repo(&f);
+    let file = mine.join("fleet.toml");
+    let sync = || f.run(&["sync", "--file", file.to_str().unwrap()]);
+
+    // up to date: the plan is shown
+    let (code, out, err) = sync();
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("add     acme/BetaRun-dev"), "{out}");
+
+    // another machine pushed a change to the default branch: fetched, and sync stops
+    change_and_push(&other, "main");
+    let (code, out, _) = sync();
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("1 commit(s) behind origin/main") && out.contains("nothing was changed"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("add     acme/BetaRun-dev"),
+        "no plan from an old declaration: {out}"
+    );
+    git_in(&mine, &["pull", "-q", "--ff-only"]);
+    assert_eq!(sync().0, 0);
+
+    // a change to the declaration on another branch only
+    change_and_push(&other, "config");
+    let (code, out, _) = sync();
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "origin/config has 1 commit(s) that change the declaration and are not on origin/main"
+        ),
+        "{out}"
+    );
+    git_in(&mine, &["merge", "-q", "--ff-only", "origin/config"]);
+    git_in(&mine, &["push", "-q", "origin", "main"]);
+    assert_eq!(sync().0, 0);
+
+    // the checkout follows another branch
+    git_in(
+        &mine,
+        &["switch", "-q", "-c", "config", "--track", "origin/config"],
+    );
+    let (code, out, _) = sync();
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("on config, which follows origin/config"),
+        "{out}"
+    );
+    git_in(&mine, &["switch", "-q", "main"]);
+
+    // changes that are not committed
+    fs::write(&file, fs::read_to_string(&file).unwrap() + "\n").unwrap();
+    let (code, out, _) = sync();
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("not committed (fleet.toml)"), "{out}");
+
+    // sync changed nothing in the checkout: no pull, merge, commit or push of its own
+    assert!(git_in(&mine, &["status", "--porcelain"]).contains("fleet.toml"));
+    assert_eq!(
+        git_in(&mine, &["rev-parse", "HEAD"]),
+        git_in(&mine, &["rev-parse", "origin/main"])
     );
 }

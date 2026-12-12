@@ -11,14 +11,14 @@
 //!   unit inactive, nothing running). GitHub keeps the repository's jobs queued meanwhile, or sends
 //!   them to another host. Each path that starts a runner (boot, add, start, an update's restore,
 //!   a plain `systemctl start`) goes through it.
-//! - The allocator (runyard-balance.service, balance.rs) is the only process that waits: it starts
+//! - runyard-master (runyard-master.service, master.rs) is the only process that waits: it starts
 //!   a runner on standby when a seat is free for it, and moves a seat from an idle runner to one
 //!   on standby when another repository needs it. The decisions are runyard_sched::seats.
 //! - A runner holding a seat has a job slot whenever it takes a job, because every online runner
 //!   holds a seat and there are as many seats as slots.
 //!
 //! State in /run/runyard-seats (tmpfs, empty after a reboot): `seat.<unit>` (claimed, uptime),
-//! `wait.<unit>` (on standby since, uptime), `grant.<unit>` (a seat the allocator keeps for a unit
+//! `wait.<unit>` (on standby since, uptime), `grant.<unit>` (a seat runyard-master keeps for a unit
 //! it is starting, since), `.lock`. A seat whose unit is no longer starting or running is stale
 //! and dropped; so is a standby whose unit is gone or failed, and a grant older than GRANT_TTL.
 
@@ -177,7 +177,7 @@ fn running_with_seat(d: &Path, u: &str, states: &BTreeMap<String, String>) -> bo
     d.join(format!("seat.{u}")).exists() && running(states.get(u))
 }
 
-/// Seats the allocator keeps for units it is starting: (unit, since).
+/// Seats runyard-master keeps for units it is starting: (unit, since).
 pub fn grants(d: &Path) -> Vec<(String, f64)> {
     let now = super::uptime();
     read_list(d, "grant.")
@@ -186,7 +186,7 @@ pub fn grants(d: &Path) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// Keep a seat for `unit`, which the allocator starts next.
+/// Keep a seat for `unit`, which runyard-master starts next.
 pub fn grant(d: &Path, unit: &str) {
     let _ = super::write_atomic(
         &d.join(format!("grant.{unit}")),
@@ -195,7 +195,7 @@ pub fn grant(d: &Path, unit: &str) {
     );
 }
 
-/// Put `unit` on standby (it was stopped to give its seat up): the allocator starts it again when
+/// Put `unit` on standby (it was stopped to give its seat up): runyard-master starts it again when
 /// a seat is for it.
 pub fn standby(d: &Path, unit: &str) {
     let f = d.join(format!("wait.{unit}"));
@@ -251,14 +251,14 @@ pub fn check(unit: &str) -> i32 {
     drop_stale(&d, &states, unit);
     // a seat left from this unit's previous run (a restart after a crash) is taken again below
     let _ = fs::remove_file(&mine_seat);
-    let take = match (super::network::state(), super::balance::enabled(&conf)) {
+    let take = match (super::network::state(), super::master::enabled(&conf)) {
         // fail-closed: a job must not run where it could reach the LAN (network.rs)
         (super::network::State::Fail(e), _) => Err(format!("network: {e}")),
         (super::network::State::Unknown, _) => Err(
-            "network: what jobs may reach has not been checked since boot; the allocator checks it and starts the runners".into(),
+            "network: what jobs may reach has not been checked since boot; runyard-master checks it and starts the runners".into(),
         ),
         (_, None) => Ok(()),
-        (_, Some(_)) if super::balance::maintenance(&p) => {
+        (_, Some(_)) if super::master::maintenance(&p) => {
             Err("an update or OS maintenance runs; the runners start again when it ends".into())
         }
         (_, Some(limit)) => {
@@ -276,12 +276,12 @@ pub fn check(unit: &str) -> i32 {
                     .filter(|u| u != unit)
                     .collect();
                 super::share::admission(&conf, &online)
-                    .map_err(|e| format!("{e}; the allocator starts this runner when it is"))
+                    .map_err(|e| format!("{e}; runyard-master starts this runner when it is"))
             } else {
                 let mut taken: Vec<&str> = h.iter().map(|x| x.0.as_str()).collect();
                 taken.extend(others.iter().map(String::as_str));
                 Err(format!(
-                    "all {limit} job slots of this host are taken ({}); the allocator starts this runner when a slot is for it",
+                    "all {limit} job slots of this host are taken ({}); runyard-master starts this runner when a slot is for it",
                     taken.join(" ")
                 ))
             }
@@ -299,7 +299,7 @@ pub fn check(unit: &str) -> i32 {
             // the default thread count of its jobs' tools, read by systemd when it starts the
             // listener (EnvironmentFile of the template); a workflow's env: still wins
             let online = holders(&d, &states).iter().filter(|x| x.0 != unit).count() as u32 + 1;
-            let slots = super::balance::enabled(&conf).unwrap_or(0);
+            let slots = super::master::enabled(&conf).unwrap_or(0);
             let n = runyard_sched::threads::threads(cpus(), online, slots);
             let env: String = runyard_sched::threads::environment(n)
                 .into_iter()

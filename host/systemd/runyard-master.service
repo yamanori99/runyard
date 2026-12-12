@@ -1,0 +1,20 @@
+[Unit]
+Description=runyard-master: give the runner seats of this host to the repositories whose jobs are queued (else in turns)
+After=network-online.target runyard-clock.service
+
+# A release before 0.19 has no runyard-master.sh: after a downgrade by an older update this unit is
+# skipped, not restarted in a loop (host rollback puts the units of that release back).
+ConditionPathExists=/opt/runyard/maintenance/runyard-master.sh
+
+[Service]
+Slice=runyard-system.slice
+Type=simple
+ExecStart=/opt/runyard/maintenance/runyard-master.sh
+Restart=always
+RestartSec=5
+# On stop it starts the runners it paused (unless an update runs), then ends.
+KillMode=mixed
+TimeoutStopSec=2min
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 //! `cargo xtask systemd-test`: runyard against the real systemd of the runner hosts (Ubuntu
 //! 26.04, systemd 259) in a Docker container with systemd as PID 1. Stand-in runner units
 //! (`sleep infinity` as their own users) take the place of GitHub's runner, and a stand-in GitHub
-//! API served from here answers the balancer. What this covers and what it does not is listed in
+//! API served from here answers runyard-master. What this covers and what it does not is listed in
 //! docs/testing.md.
 //!
 //! Needs Docker with privileged containers. The image is built from tests/systemd/Dockerfile.
@@ -463,15 +463,15 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     } else {
         return Err(format!("the network check did not pass:\n{out}\n{lists}"));
     }
-    // a failure left by an older release (as after an update): the allocator, once started, must
+    // a failure left by an older release (as after an update): runyard-master, once started, must
     // not keep it for its 10 minutes
     if c.enforced {
         must("echo 'fail left by an older release' > /run/runyard-seats/network")?;
     }
-    // the balancer, from the test build so that it may talk to the stand-in GitHub
+    // runyard-master, from the test build so that it may talk to the stand-in GitHub
     must(&format!(
-        "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-balance.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-balance.service",
-        // where the lists do not hold, the state was set by hand above: keep the allocator
+        "printf '[Service]\\nExecStart=/root/runyard host master\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-master.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-master.service",
+        // where the lists do not hold, the state was set by hand above: keep runyard-master
         // from checking again during the test
         if c.enforced {
             ""
@@ -480,10 +480,10 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         }
     ))?;
     if c.enforced {
-        wait_for("the allocator checks the network again", 20, &mut || {
+        wait_for("runyard-master checks the network again", 20, &mut || {
             Ok(must("cat /run/runyard-seats/network")?.starts_with("ok"))
         })?;
-        c.ok("the allocator checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
+        c.ok("runyard-master checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
     }
     must(&format!("systemctl --no-block start {}", units.join(" ")))?;
     wait_for(
@@ -598,10 +598,10 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         return Err(format!("status does not show the share of a job:\n{st}"));
     }
     c.ok("a runner that takes a seat gets (memory - reserve) / job slots as its protected share (MemoryLow), may grow to memory - reserve (MemoryMax, MemoryHigh between the two), a quarter of the share in swap, the same I/O weight and task limit as every runner; status shows it");
-    wait_for("the balancer asked the stand-in GitHub", 20, &mut || {
+    wait_for("runyard-master asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
-    c.ok("the balancer asks GitHub with the owner's read token from /etc/runyard/tokens");
+    c.ok("runyard-master asks GitHub with the owner's read token from /etc/runyard/tokens");
     wait_for("status shows seats by demand", 30, &mut || {
         Ok(must("runyard status")?.contains("seats: to the repositories whose jobs are queued"))
     })?;
@@ -633,13 +633,13 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         },
     )?;
     c.ok("a job queued for a repository with no runner online gets it a seat (still 2 online)");
-    let log = must("journalctl -u runyard-balance.service -o cat --no-pager")?;
+    let log = must("journalctl -u runyard-master.service -o cat --no-pager")?;
     if !log.contains("job(s) queued for that repository") {
         return Err(format!(
-            "the balancer did not say why the seat moved:\n{log}"
+            "runyard-master did not say why the seat moved:\n{log}"
         ));
     }
-    c.ok("the balancer's journal says which runner gave its seat, to whom and why");
+    c.ok("runyard-master's journal says which runner gave its seat, to whom and why");
     // the job is taken: nothing moves any more
     if let Ok(mut m) = mock.lock() {
         m.queued.clear();
@@ -675,9 +675,9 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if running()? != held {
         return Err("seats moved for a repository with no runner here".into());
     }
-    let log = must("journalctl -u runyard-balance.service -o cat --no-pager")?;
+    let log = must("journalctl -u runyard-master.service -o cat --no-pager")?;
     if !log.contains(&format!("jobs of {UNSERVED} wait for runners like these")) {
-        return Err(format!("the balancer did not log {UNSERVED}:\n{log}"));
+        return Err(format!("runyard-master did not log {UNSERVED}:\n{log}"));
     }
     if must("runyard status")?.contains("acme/archived") {
         return Err("an archived repository was looked at".into());
@@ -999,7 +999,7 @@ fn direct(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("a runner registered for runyard to keep its version runs Runner.Listener directly (no runsvc.sh, no node), stopped with SIGINT, not restarted after 1, 5 or 7");
-    // the job apart from the listener: the allocator moves what the listener started into "job"
+    // the job apart from the listener: runyard-master moves what the listener started into "job"
     let props = must(&format!(
         "systemctl show -p Delegate -p OOMPolicy -p ControlGroup {unit}"
     ))?;
@@ -1021,7 +1021,7 @@ fn direct(c: &mut Check) -> R<()> {
     wait_for("the stand-in listener started its worker", 30, &mut || {
         Ok(procs("listener")?.contains("Runner.Worker"))
     })?;
-    must("/root/runyard host balance --once >/dev/null 2>&1 || true")?;
+    must("/root/runyard host master --once >/dev/null 2>&1 || true")?;
     let (l, j) = (procs("listener")?, procs("job")?);
     // (the stand-in listener's own `sleep 1` may be in either for a moment)
     if !l.contains("Runner.Listener") || l.contains("Runner.Worker") || !j.contains("Runner.Worker")
@@ -1055,7 +1055,7 @@ fn direct(c: &mut Check) -> R<()> {
             procs("listener")?
         ));
     }
-    c.ok("the runner unit keeps its job apart from its listener: the allocator moves Runner.Worker and its children into the subgroup job; ending the job (host stop-job, as M4 does) kills its steps at once, keeps Runner.Worker to report the failure, and the listener stays online without a restart");
+    c.ok("the runner unit keeps its job apart from its listener: runyard-master moves Runner.Worker and its children into the subgroup job; ending the job (host stop-job, as M4 does) kills its steps at once, keeps Runner.Worker to report the failure, and the listener stays online without a restart");
     c.not_here("the kernel kills the whole job, not the listener, when the unit runs out of memory (memory.oom.group, OOMPolicy=continue), and protects the listener's memory (memory.low): this container has no memory controller; verify on a real host");
     // what a job sees and reaches
     let probe = |c: &str| -> R<String> {
@@ -1242,7 +1242,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
     }
     wait_for(
         "status counts the organization's queued job",
-        // after the missing token, the balancer asks again after 60 s
+        // after the missing token, runyard-master asks again after 60 s
         90,
         &mut || Ok(must("runyard status")?.contains(&format!("{ORG} (organization) 1 queued"))),
     )

@@ -1,7 +1,7 @@
 //! Demand: which repositories have jobs queued for this host's runners, so that seats go where
-//! work waits (the balancer, balance.rs, and the seat queue, seats.rs).
+//! work waits (runyard-master, master.rs, and the seat queue, seats.rs).
 //!
-//! Every POLL seconds (15) the balancer asks GitHub, for each repository with runners here, for
+//! Every POLL seconds (15) runyard-master asks GitHub, for each repository with runners here, for
 //! its queued and in-progress workflow runs and their queued jobs, and counts the jobs that this
 //! host's runners of that repository could take (their labels are all among the runners'). The
 //! answer goes to /run/runyard-seats/demand.json, which the seat queue and `status` read.
@@ -10,7 +10,7 @@
 //! host: a fine-grained personal access token with read access to Actions and Metadata of the
 //! owner's repositories, in /etc/runyard/tokens/<owner> (root only, mode 0600). Without a
 //! token for every owner, or when GitHub cannot be asked (network, an expired token, the rate
-//! limit), the balancer falls back to turns: an idle runner gives its seat up after 30 s. Nothing
+//! limit), runyard-master falls back to turns: an idle runner gives its seat up after 30 s. Nothing
 //! here can cut a job: seats move only by the safe stop of drain.rs.
 //!
 //! The token never appears on a command line: curl reads the request, header included, from its
@@ -472,7 +472,7 @@ pub fn need_of(api: &dyn Api, s: &Served, now: i64) -> Result<Need, ApiError> {
     Ok(need)
 }
 
-/// What the balancer last learned, for the seat queue and status.
+/// What runyard-master last learned, for the seat queue and status.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     /// Unix time of the look.
@@ -810,7 +810,7 @@ pub fn interval(poll: f64, repos: usize) -> f64 {
 pub fn summary(st: Option<&State>, now: i64) -> (String, bool) {
     let Some(st) = st else {
         return (
-            "by turns: an idle runner gives its seat up after 30 s (the balancer has not asked GitHub for queued jobs yet)".into(),
+            "by turns: an idle runner gives its seat up after 30 s (runyard-master has not asked GitHub for queued jobs yet)".into(),
             false,
         );
     };
@@ -827,7 +827,7 @@ pub fn summary(st: Option<&State>, now: i64) -> (String, bool) {
     if st.fresh(now).is_none() {
         return (
             format!(
-                "by turns: the last look at queued jobs is {age} s old (is runyard-balance.service running?)"
+                "by turns: the last look at queued jobs is {age} s old (is runyard-master.service running?)"
             ),
             true,
         );

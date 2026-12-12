@@ -19,31 +19,78 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
-/// The scripts in a release: (directory, file, arguments for the program).
-pub const ENTRY_POINTS: &[(&str, &str, &str)] = &[
-    ("hooks", "job-started.sh", "hook job-started"),
-    ("hooks", "job-completed.sh", "hook job-completed"),
-    ("maintenance", "runyard-cleanup.sh", "host cleanup"),
-    ("maintenance", "runyard-clock.sh", "host clock"),
-    ("maintenance", "runyard-recover.sh", "host recover"),
+/// The scripts in a release: (directory, file, the name in bin/ it runs, its arguments). The
+/// runner calls its hooks by path and needs a .sh file there, and the units name the scripts, so
+/// a rollback to an older release keeps every path valid.
+pub const ENTRY_POINTS: &[(&str, &str, &str, &str)] = &[
+    ("hooks", "job-started.sh", "runyard-clerk", "job-started"),
+    (
+        "hooks",
+        "job-completed.sh",
+        "runyard-clerk",
+        "job-completed",
+    ),
+    (
+        "maintenance",
+        "runyard-cleanup.sh",
+        "runyard",
+        "host cleanup",
+    ),
+    ("maintenance", "runyard-clock.sh", "runyard", "host clock"),
+    ("maintenance", "runyard-wreck.sh", "runyard-wreck", ""),
     (
         "maintenance",
         "runyard-os-update.sh",
+        "runyard",
         "host os-update --scheduled",
     ),
-    ("maintenance", "runyard-balance.sh", "host balance"),
+    ("maintenance", "runyard-master.sh", "runyard-master", ""),
     (
         "maintenance",
         "runyard-runner-follow.sh",
+        "runyard",
         "host runner-follow",
     ),
 ];
 
-pub fn entry_point(p: &Paths, args: &str) -> String {
+/// The names in bin/ besides runyard: links to it, so that the processes of each role carry
+/// their own name in ps, top and the journal (crate::app::ROLES).
+pub fn role_links() -> impl Iterator<Item = &'static str> {
+    crate::app::ROLES.iter().map(|(name, _)| *name)
+}
+
+/// The script for an entry point: run `name` (runyard or one of its links) of the release in use.
+pub fn entry_point(p: &Paths, name: &str, args: &str) -> String {
+    let bin = p.opt.join("current/bin").join(name);
+    let args = if args.is_empty() {
+        String::new()
+    } else {
+        format!("{args} ")
+    };
     format!(
-        "#!/bin/sh\n# Installed by runyard: runs the program of the release in use.\nexec {} {args} \"$@\"\n",
-        p.current_bin().display()
+        "#!/bin/sh\n# Installed by runyard: runs the program of the release in use.\nexec {} {args}\"$@\"\n",
+        bin.display()
     )
+}
+
+/// Every link in `release`/bin points to runyard next to it. A link that names another file
+/// would run another program under a name runyard's roles are trusted by.
+pub fn check_links(release: &Path) -> Result<(), String> {
+    for name in role_links() {
+        let l = release.join("bin").join(name);
+        match fs::read_link(&l) {
+            Ok(t) if t == Path::new("runyard") => {}
+            Ok(t) => {
+                return Err(format!(
+                    "{} points to {}, not to runyard",
+                    l.display(),
+                    t.display()
+                ));
+            }
+            Err(e) => return Err(format!("{} is not a link to runyard: {e}", l.display())),
+        }
+    }
+    Ok(())
 }
 
 pub fn current(p: &Paths) -> Option<String> {
@@ -91,9 +138,13 @@ pub fn stage(p: &Paths, bin: &Path, commit: &str) -> Result<String, String> {
         mkdir_mode(&releases, 0o755).map_err(|e| e.to_string())?;
         mkdir_mode(&stage, 0o755).map_err(|e| e.to_string())?;
         copy_file(bin, &stage.join("bin/runyard"), 0o755)?;
-        for (dir, file, args) in ENTRY_POINTS {
+        for name in role_links() {
+            symlink("runyard", stage.join("bin").join(name)).map_err(|e| e.to_string())?;
+        }
+        check_links(&stage).map_err(|e| format!("{e}; nothing was changed"))?;
+        for (dir, file, name, args) in ENTRY_POINTS {
             let f = stage.join(dir).join(file);
-            fs::write(&f, entry_point(p, args)).map_err(|e| e.to_string())?;
+            fs::write(&f, entry_point(p, name, args)).map_err(|e| e.to_string())?;
             fs::set_permissions(&f, fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
@@ -122,7 +173,7 @@ pub fn stage(p: &Paths, bin: &Path, commit: &str) -> Result<String, String> {
         if !v.status.success() || !answer.starts_with("runyard ") {
             return Err("the staged runyard does not answer --version; nothing was changed".into());
         }
-        for (dir, file, _) in ENTRY_POINTS {
+        for (dir, file, _, _) in ENTRY_POINTS {
             let st = Command::new("sh")
                 .arg("-n")
                 .arg(stage.join(dir).join(file))
@@ -341,6 +392,10 @@ pub fn install_cli(p: &Paths, id: &str) -> Result<bool, String> {
 pub fn switch(p: &Paths, id: &str) -> Result<(), String> {
     if !p.opt.join("releases").join(id).join("hooks").is_dir() {
         return Err(format!("release: {id} does not exist"));
+    }
+    let dir = p.opt.join("releases").join(id);
+    if dir.join("maintenance/runyard-master.sh").exists() {
+        check_links(&dir).map_err(|e| format!("release: {e}"))?;
     }
     adopt_legacy(p)?;
     if let Some(prev) = current(p)
