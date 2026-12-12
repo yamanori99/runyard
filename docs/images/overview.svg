@@ -1,12 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 580" width="1040" height="580" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 440" width="1040" height="440" role="img" aria-labelledby="t d">
   <title id="t">runyard: your computer, GitHub and your hosts</title>
-  <desc id="d">You keep a declaration in a private configuration repository. The runyard command on your computer installs releases from GitHub, prepares and updates the hosts over SSH, and registers their runners with your private repositories. The runners on each host then take the jobs of those repositories from GitHub.</desc>
+  <desc id="d">1: you install runyard from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: the runners connect out to GitHub and take those repositories' jobs.</desc>
   <style>
-    svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#8c959f;
-          --you:#0969da; --you-bg:#ddf4ff; --gh:#8250df; --gh-bg:#fbefff; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
+    svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
+          --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
     @media (prefers-color-scheme: dark) {
-      svg { --bg:#0d1117; --fg:#e6edf3; --muted:#9198a1; --line:#6e7681;
-            --you:#4493f8; --you-bg:#0c2d6b; --gh:#ab7df8; --gh-bg:#2d1f4d; --host:#3fb950; --host-bg:#0f3a1d; --card:#161b22; }
+      svg { --bg:#0d1117; --fg:#e6edf3; --muted:#a8b1bb; --line:#8b949e;
+            --you:#4493f8; --you-bg:#0c2d6b; --gh:#9198a1; --gh-bg:#212830; --host:#3fb950; --host-bg:#0f3a1d; --card:#161b22; }
     }
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--fg); }
     .bg { fill: var(--bg); }
@@ -31,7 +31,7 @@
     <marker id="a-gh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--gh)"/></marker>
     <marker id="a-host" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker>
   </defs>
-  <rect class="bg" x="0" y="0" width="1040" height="580" rx="12"/>
+  <rect class="bg" x="0" y="0" width="1040" height="440" rx="12"/>
 
   <!-- your computer -->
   <rect class="you" x="24" y="40" width="280" height="290" rx="12"/>
@@ -45,7 +45,7 @@
   <text class="s" x="58" y="224">your declaration (fleet.toml)</text>
   <rect class="card" x="44" y="248" width="240" height="56" rx="8"/>
   <text class="m" x="58" y="272">gh</text>
-  <text class="s" x="58" y="292">your GitHub sign-in stays here</text>
+  <text class="s" x="58" y="292">admin rights stay here</text>
 
   <!-- GitHub -->
   <rect class="gh" x="400" y="40" width="280" height="290" rx="12"/>
@@ -56,7 +56,7 @@
   <text class="s" x="434" y="156">binaries, SHA-256, provenance</text>
   <rect class="card" x="420" y="180" width="240" height="56" rx="8"/>
   <text class="b" x="434" y="204">configuration repository</text>
-  <text class="s" x="434" y="224">private, holds fleet.toml</text>
+  <text class="s" x="434" y="224">fleet.toml, private (optional)</text>
   <rect class="card" x="420" y="248" width="240" height="56" rx="8"/>
   <text class="b" x="434" y="272">your private repositories</text>
   <text class="s" x="434" y="292">workflows, variable CI_RUNS_ON</text>
@@ -66,7 +66,7 @@
   <rect class="host" x="786" y="52" width="240" height="290" rx="12" opacity="0.7" transform="translate(-20,0)"/>
   <rect class="host" x="756" y="40" width="240" height="290" rx="12"/>
   <text class="h" x="776" y="74">Host 1 … n</text>
-  <text class="s" x="776" y="96">Ubuntu, like ubuntu-latest</text>
+  <text class="s" x="776" y="96">Ubuntu; at most a read-only token</text>
   <rect class="card" x="776" y="112" width="200" height="56" rx="8"/>
   <text class="m" x="790" y="136">runyard-master</text>
   <text class="s" x="790" y="156">seats, memory, safety</text>
@@ -79,31 +79,24 @@
 
   <!-- 1: declaration -> configuration repository -->
   <path class="flow f-you" d="M284,208 L414,208" marker-end="url(#a-you)"/>
-  <circle class="dot-you" cx="342" cy="208" r="12"/><text class="num" x="342" y="213" text-anchor="middle">1</text>
+  <circle class="dot-you" cx="342" cy="208" r="12"/><text class="num" x="342" y="213" text-anchor="middle">3</text><text class="s" x="342" y="190" text-anchor="middle">push</text>
 
   <!-- 2: releases -> runyard -->
   <path class="flow f-gh" d="M420,140 L290,140" marker-end="url(#a-gh)"/>
-  <circle class="dot-gh" cx="352" cy="140" r="12"/><text class="num" x="352" y="145" text-anchor="middle">2</text>
+  <circle class="dot-gh" cx="352" cy="140" r="12"/><text class="num" x="352" y="145" text-anchor="middle">1</text><text class="s" x="342" y="122" text-anchor="middle">install</text>
 
   <!-- 3: runyard -> hosts over SSH -->
   <path class="flow f-you" d="M164,330 L164,410 L876,410 L876,346" marker-end="url(#a-you)"/>
-  <circle class="dot-you" cx="520" cy="410" r="12"/><text class="num" x="520" y="415" text-anchor="middle">3</text>
-  <text class="s" x="540" y="400">SSH</text>
+  <circle class="dot-you" cx="420" cy="410" r="12"/><text class="num" x="420" y="415" text-anchor="middle">2</text><text class="s" x="440" y="400">init</text>
+  <circle class="dot-you" cx="620" cy="410" r="12"/><text class="num" x="620" y="415" text-anchor="middle">4</text><text class="s" x="640" y="400">sync, update, status, doctor</text>
+  <text class="s" x="184" y="400">SSH</text>
 
   <!-- 4: gh registers runners with the repositories -->
   <path class="flow f-you" d="M284,276 L414,276" marker-end="url(#a-you)"/>
-  <circle class="dot-you" cx="342" cy="276" r="12"/><text class="num" x="342" y="281" text-anchor="middle">4</text>
+  <circle class="dot-you" cx="342" cy="276" r="12"/><text class="num" x="342" y="281" text-anchor="middle">4</text><text class="s" x="342" y="258" text-anchor="middle">register</text>
 
   <!-- 5: runners take jobs from GitHub (they connect out) -->
   <path class="flow f-host" d="M776,276 L666,276" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="718" cy="276" r="12"/><text class="num" x="718" y="281" text-anchor="middle">5</text>
+  <circle class="dot-host" cx="718" cy="276" r="12"/><text class="num" x="718" y="281" text-anchor="middle">5</text><text class="s" x="718" y="258" text-anchor="middle">jobs</text>
 
-  <!-- legend -->
-  <g transform="translate(24,456)">
-    <text class="b" x="0" y="0"><tspan font-weight="700">1</tspan>  You declare hosts and repositories in fleet.toml, and push it.</text>
-    <text class="b" x="0" y="26"><tspan font-weight="700">2</tspan>  <tspan class="m">runyard update</tspan> installs the latest release, after checking it.</text>
-    <text class="b" x="0" y="52"><tspan font-weight="700">3</tspan>  Over SSH, <tspan class="m">init</tspan>, <tspan class="m">update</tspan> and <tspan class="m">sync</tspan> prepare the hosts and make them match fleet.toml.</text>
-    <text class="b" x="0" y="78"><tspan font-weight="700">4</tspan>  <tspan class="m">sync</tspan> registers the runners with your repositories (through <tspan class="m">gh</tspan>) and sets <tspan class="m">CI_RUNS_ON</tspan>.</text>
-    <text class="b" x="0" y="104"><tspan font-weight="700">5</tspan>  The runners take your repositories' jobs. They only connect out; the hosts need no open port.</text>
-  </g>
 </svg>
