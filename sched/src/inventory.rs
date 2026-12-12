@@ -164,6 +164,10 @@ pub fn process(p: &Proc, extra: &BTreeSet<String>) -> Finding {
         if unit.starts_with("systemd-") || UBUNTU_SERVICES.contains(&name) || extra.contains(name) {
             return ok(format!("service {name}"));
         }
+        // netplan writes netplan-wpa-<interface>.service for a Wi-Fi interface it configures
+        if unit.starts_with("netplan-wpa-") && p.comm == "wpa_supplicant" {
+            return ok("netplan's Wi-Fi supplicant".into());
+        }
         let what = if unit.is_empty() { rest } else { unit };
         return Finding {
             class: Class::Unknown,
@@ -353,6 +357,33 @@ mod tests {
                 "root",
                 "/system.slice/systemd-journald.service",
                 "systemd-journal"
+            )),
+            Class::Expected
+        );
+        assert_eq!(
+            c(&p(
+                9,
+                "root",
+                "/system.slice/netplan-wpa-wlan0.service",
+                "wpa_supplicant"
+            )),
+            Class::Expected
+        );
+        assert_eq!(
+            c(&p(
+                9,
+                "root",
+                "/system.slice/netplan-wpa-wlan0.service",
+                "sh"
+            )),
+            Class::Unknown
+        );
+        assert_eq!(
+            c(&p(
+                9,
+                "root",
+                "/runyard.slice/runyard-system.slice/runyard-netcheck-lists-77.service",
+                "runyard"
             )),
             Class::Expected
         );
