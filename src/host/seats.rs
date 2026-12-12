@@ -291,6 +291,16 @@ pub fn check(unit: &str) -> i32 {
                 format!("{:.3}\n", super::uptime()).as_bytes(),
                 0o644,
             );
+            // the default thread count of its jobs' tools, read by systemd when it starts the
+            // listener (EnvironmentFile of the template); a workflow's env: still wins
+            let online = holders(&d, &states).iter().filter(|x| x.0 != unit).count() as u32 + 1;
+            let slots = super::balance::enabled(&conf).unwrap_or(0);
+            let n = runyard_sched::threads::threads(cpus(), online, slots);
+            let env: String = runyard_sched::threads::environment(n)
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}\n"))
+                .collect();
+            let _ = super::write_atomic(&d.join(format!("env.{unit}")), env.as_bytes(), 0o644);
             // what a job of this runner may use of the host (share.rs)
             let online: Vec<String> = holders(&d, &states)
                 .into_iter()
@@ -314,6 +324,13 @@ pub fn check(unit: &str) -> i32 {
             1
         }
     }
+}
+
+/// The logical CPUs this host has online.
+fn cpus() -> u32 {
+    // SAFETY: sysconf has no side effects.
+    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    u32::try_from(n).unwrap_or(1).max(1)
 }
 
 #[cfg(test)]

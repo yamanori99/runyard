@@ -267,3 +267,13 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    /// The default thread count is between 1 and the CPUs and does not grow as more jobs run.
+    #[test]
+    fn thread_default_is_bounded_and_falls_with_more_jobs(cpus in 0u32..=128, online in 0u32..=16, slots in 0u32..=16) {
+        let n = runyard_sched::threads::threads(cpus, online, slots);
+        prop_assert!(n >= 1 && n <= cpus.max(1));
+        prop_assert!(runyard_sched::threads::threads(cpus, online + 1, slots) <= n);
+    }
+}
