@@ -155,7 +155,8 @@ pub struct Turns {
 /// update or OS maintenance runs.
 pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     let now = super::uptime();
-    if now < t.next_look || maintenance(p) {
+    // also during an update: only a read, and status should not show a stale queue
+    if now < t.next_look {
         return;
     }
     let poll = super::secs_or("RUNYARD_DEMAND_POLL", 15.0);
@@ -409,12 +410,10 @@ fn network(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     t.next_network = now + wait;
 }
 
-/// Every running runner's job apart from its listener (jobcg.rs), seats or not. Not while an
-/// update or OS maintenance runs (a drain freezes and stops units; their cgroups go).
-fn split(p: &Paths, t: &mut Turns) {
-    if maintenance(p) {
-        return;
-    }
+/// Every running runner's job apart from its listener (jobcg.rs), seats or not. Also during an
+/// update or OS maintenance: the jobs a drain waits for still run (a unit it stopped is no longer
+/// active and is left alone).
+fn split(_p: &Paths, t: &mut Turns) {
     let active: Vec<String> = seats::unit_states()
         .into_iter()
         .filter(|(_, st)| st == "active")
@@ -433,11 +432,11 @@ fn split(p: &Paths, t: &mut Turns) {
     }
 }
 
-/// M2-M4 for the online runners. Not while an update or OS maintenance runs.
+/// M2-M4 for the online runners, also while an update or OS maintenance drains them: the jobs it
+/// waits for still run and still share memory (before 0.19.3 a drain left their memory.high where
+/// it was, and a job slowed beside others stayed slowed after they ended). Only giving seats up
+/// (shed) is left to the drain then.
 fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
-    if maintenance(p) {
-        return;
-    }
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let online: Vec<String> = seats::holders(&seats::dir(), &seats::unit_states())
         .into_iter()
@@ -445,7 +444,9 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .collect();
     learn(p, t, &online, out);
     sweep(t, &online, out);
-    shed(p, &conf, &online, out);
+    if !maintenance(p) {
+        shed(p, &conf, &online, out);
+    }
     super::share::tick(&conf, &online, &mut t.memory, out);
 }
 

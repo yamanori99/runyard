@@ -196,8 +196,8 @@ fn status_lists_instances_and_jobs() {
     );
     assert!(out.contains("example/paper-2026"), "{out}");
     assert!(
-        out.contains("busy: test (2) since 2026-12-11 08:06:00Z"),
-        "{out}"
+        out.contains(" 1 busy ") && out.contains("paper: test (2), since 2026-12-11 08:06:00Z"),
+        "the table counts the busy runner, the list under it names its job: {out}"
     );
     assert!(
         out.contains("test (1): Succeeded at 2026-12-11 08:05:00Z"),
@@ -1331,8 +1331,13 @@ fn a_job_cut_off_by_a_restart_is_not_shown_as_busy() {
     // the journal's last job never finished, the service runs again, and no job process exists
     f.tool("pgrep", "exit 1");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
-    assert!(!out.contains("busy: test (2)"), "{out}");
+    assert!(
+        !out.contains(" busy ") && !out.contains("running jobs:"),
+        "counted or listed as running: {out}"
+    );
     assert!(out.contains("the last job was cut off: test (2)"), "{out}");
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--verbose"]);
+    assert!(!out.contains("busy: test (2)"), "{out}");
 }
 
 #[test]
@@ -1455,13 +1460,10 @@ esac"#,
     );
     f.tool("pgrep", "exit 1");
     let (code, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
-    assert!(
-        out.contains("0 active, 1 offline, waiting for a seat"),
-        "{out}{err}"
-    );
+    assert!(out.contains("0 active, 1 on standby"), "{out}{err}");
     assert_eq!(code, 0, "{out}");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--verbose"]);
-    assert!(out.contains("offline, waiting for a seat"), "{out}");
+    assert!(out.contains("on standby"), "{out}");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(
         out.lines().any(|l| l.starts_with("[OK     ] runner paper")

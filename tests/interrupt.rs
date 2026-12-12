@@ -130,7 +130,7 @@ fn interrupted_while_draining(sig: libc::c_int, name: &str) {
     assert!(no_state(&s), "the state is left");
     assert!(
         out.contains(&format!("interrupted by SIG{name} during: drain"))
-            && out.contains("started actions.runner.b"),
+            && out.contains("online: actions.runner.b"),
         "{out}"
     );
     assert!(!bootstrap_left(&s), "a drain process is left");

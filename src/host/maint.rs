@@ -117,7 +117,6 @@ pub fn clock() -> i32 {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     let mut remote = None;
-    let mut hdr = String::new();
     for i in 0..6 {
         let o = sys::capture("curl", &["-sSI", "-m", "10", "https://api.github.com/"]);
         if let Some(h) = o.stdout.lines().find_map(|l| {
@@ -127,7 +126,6 @@ pub fn clock() -> i32 {
                 .map(String::from)
         }) && let Some(t) = crate::clock::parse_http_date(&h)
         {
-            hdr = h;
             remote = Some(t);
             break;
         }
@@ -151,7 +149,7 @@ pub fn clock() -> i32 {
         }
         let _ = sys::capture("hwclock", &["--systohc"]);
         say(&format!(
-            "NTP not synchronized; set the clock from GitHub's Date header ({hdr}); it was {}",
+            "NTP is not synchronized; the clock was {} and is now set from GitHub's time",
             crate::clock::describe_skew(skew)
         ));
     } else {
