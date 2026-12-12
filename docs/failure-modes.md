@@ -126,6 +126,7 @@ The order of an update matters for most rows: pre-flight checks; apt packages, `
 ## Not covered
 
 - **A malicious job.** The hooks run as the job's user and do not defend against a job that attacks the runner itself (design.md, section 2.6). Only trusted repositories are registered; fork pull requests are refused.
+- **Jobs that together want more memory than the host has.** Since 0.18 each job keeps a share and may use more while others do not need theirs (cli.md, "What a job gets"). Under competition a job beyond its share is slowed, then, if the others keep waiting for memory, stopped by the allocator; a job within its share is not. Unverified on a real host: how fast a lowered `memory.high` takes effect, the pressure threshold (10 % for 30 s), whether the host mounts cgroup2 with `memory_recursiveprot`, and the effect of `MemorySwapMax`; the container of the systemd test has no memory controller, so only the unit properties are checked there. If the allocator is not running, `MemoryMax` (the budget) still bounds each job and the kernel's OOM killer acts within it.
 - **Hardware failure, a full or failing SSD, overheating.** `doctor` reports disk, memory and temperature; nothing acts on them.
 - **A job that hangs.** It holds its runner and its slot until the job's `timeout-minutes` (GitHub's default is 360). Set `timeout-minutes` in every workflow.
 - **A job handed to a runner during the stop itself** (after the second check): rarer since 0.7.0 (freeze), but it is cancelled; it is reported and recorded so that it is re-run.

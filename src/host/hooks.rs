@@ -711,11 +711,22 @@ pub fn job_started() -> i32 {
     clean_tmp();
     log("emptied home and temp directories");
     // What the host lets this job use; the count of kills so far, for the end of the job.
-    if let Some(b) = super::share::own_memory_limit() {
-        log(&format!(
+    let gib = |b: u64| b as f64 / super::share::GIB as f64;
+    match (
+        super::share::own_memory_share(),
+        super::share::own_memory_limit(),
+    ) {
+        (Some(s), Some(m)) => log(&format!(
+            "memory: {:.1} GiB is kept for this job; it may use up to {:.1} GiB while the other jobs do not need theirs. Beyond {:.1} GiB it is slowed when they do, and stopped only if they keep waiting for memory. Admin: runyard config get memory-per-job",
+            gib(s),
+            gib(m),
+            gib(s)
+        )),
+        (None, Some(m)) => log(&format!(
             "this job may use up to {:.1} GiB of memory (enforced by the host; a process beyond it is killed). Admin: runyard config get memory-per-job",
-            b as f64 / super::share::GIB as f64
-        ));
+            gib(m)
+        )),
+        _ => {}
     }
     // Only a message: the value comes from the environment, which the workflow can set.
     if let Ok(n) = std::env::var("RUNYARD_THREADS")
@@ -760,7 +771,7 @@ fn report_oom(user: &str) {
             )
         });
         log(&format!(
-            "OUT OF MEMORY: the kernel killed {} process(es) of this job because the job exceeded {limit}. The limit is this host's memory divided by the jobs it runs at once. Use less memory (fewer parallel workers), or ask the admin to raise it: runyard config set memory-per-job <size>, or lower max-concurrent-jobs",
+            "OUT OF MEMORY: the kernel killed {} process(es) of this job because the job exceeded {limit}. The limit is the memory this host gives its jobs. Use less memory (fewer parallel workers), or ask the admin: runyard config set memory-per-job <size>, or lower max-concurrent-jobs",
             now - before
         ));
     }

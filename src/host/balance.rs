@@ -135,6 +135,10 @@ pub struct Turns {
     demand: Option<demand::State>,
     /// The repositories of organizations' runner groups.
     groups: demand::GroupCache,
+    /// The jobs' memory (M2-M4).
+    memory: super::share::Watch,
+    /// Why no runner was started for a free slot at the last look (said once, not every look).
+    held_back: Option<String>,
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
@@ -260,6 +264,23 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             .filter(|(u, _)| states.contains_key(u) || seats::exists(&d, u))
             .collect();
         let free = (limit as usize).saturating_sub(holders.len() + granted.len());
+        // M1: a slot is free only if memory for a job's share can be had
+        let online: Vec<String> = holders.iter().map(|x| x.0.clone()).collect();
+        let memory = if free > 0 && !waiters.is_empty() {
+            super::share::admission(&conf, &online)
+        } else {
+            Ok(())
+        };
+        if let Err(why) = &memory {
+            if t.held_back.as_ref() != Some(why) {
+                out.line(&format!(
+                    "a job slot is free but no runner goes online: {why}"
+                ));
+                t.held_back = Some(why.clone());
+            }
+            return;
+        }
+        t.held_back = None;
         if free > 0 && !waiters.is_empty() {
             let order = seats::ranked(&waiters, &holders, known.as_ref());
             for u in order.iter().take(free) {
@@ -310,6 +331,19 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
 }
 
+/// M2-M4 for the online runners. Not while an update or OS maintenance runs.
+fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
+    if maintenance(p) {
+        return;
+    }
+    let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+    let online: Vec<String> = seats::holders(&seats::dir(), &seats::unit_states())
+        .into_iter()
+        .map(|x| x.0)
+        .collect();
+    super::share::tick(&conf, &online, &mut t.memory, out);
+}
+
 struct Quiet;
 impl Out for Quiet {
     fn line(&mut self, _: &str) {}
@@ -326,6 +360,7 @@ pub fn main(once: bool) -> i32 {
     loop {
         refresh_demand(&p, &mut turns, &mut out);
         step(&p, &mut turns, &mut out);
+        memory(&p, &mut turns, &mut out);
         if once || !super::nap(poll) {
             break;
         }

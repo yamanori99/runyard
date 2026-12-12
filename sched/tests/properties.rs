@@ -209,6 +209,65 @@ proptest! {
     }
 }
 
+// ---- memory (M1-M4) ---------------------------------------------------------------------------
+
+use runyard_sched::memory::{self, GIB, Job, MIB};
+
+/// Up to 6 jobs on a budget of 4-64 GiB divided by 1-6 slots, each using 0-1.5 budgets.
+fn jobs_strategy() -> impl Strategy<Value = (Vec<Job>, u64, u64)> {
+    (4u64..=64, 1u64..=6).prop_flat_map(|(gib, slots)| {
+        let budget = gib * GIB;
+        let share = budget / slots;
+        proptest::collection::vec((0..=budget * 3 / 2 / MIB, 0..=budget / MIB), 0..=6).prop_map(
+            move |v| {
+                let jobs = v
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (c, h))| Job {
+                        unit: format!("u{i}"),
+                        current: c * MIB,
+                        high: (h * MIB).max(share),
+                    })
+                    .collect();
+                (jobs, share, budget)
+            },
+        )
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// memory.high stays between the share and the budget, and a job is never held below what
+    /// it uses while the jobs fit in the budget (no slowing without competition).
+    #[test]
+    fn memory_high_is_within_the_promise((jobs, share, budget) in jobs_strategy()) {
+        let held: u64 = jobs.iter().map(|j| j.current.max(share)).sum();
+        for (u, v) in memory::highs(&jobs, share, budget) {
+            prop_assert!(v >= share && v <= budget, "{u}: {v} outside [{share}, {budget}]");
+            let j = jobs.iter().find(|j| j.unit == u);
+            prop_assert!(j.is_some());
+            if let Some(j) = j
+                && held <= budget
+            {
+                prop_assert!(v >= j.current.min(budget), "{u} held below its use without competition");
+            }
+        }
+    }
+
+    /// M4 never stops a job within its share, and stops nothing without a job within its share
+    /// beside one beyond it.
+    #[test]
+    fn only_a_job_beyond_its_share_is_ever_stopped((jobs, share, _b) in jobs_strategy(), t in 0.0f64..120.0) {
+        if let Some(v) = memory::victim(&jobs, share, t) {
+            prop_assert!(v.current > share);
+            prop_assert!(t >= memory::STALL_SECS);
+            prop_assert!(jobs.iter().any(|j| j.current <= share));
+            prop_assert!(jobs.iter().all(|j| j.current.saturating_sub(share) <= v.current - share));
+        }
+    }
+}
+
 proptest! {
     /// The default thread count is between 1 and the CPUs and does not grow as more jobs run.
     #[test]

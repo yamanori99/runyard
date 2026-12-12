@@ -1,10 +1,12 @@
 //! What one job slot gets of this host: memory, and optionally CPU. The host enforces it with the
 //! cgroup of the runner unit; a workflow does not have to ask for it and cannot exceed it.
 //!
-//! Memory is not compressible: without a division, one job can take the memory of the others and
-//! the kernel then kills whichever process it picks. So by default (`memory-per-job auto`) every
-//! runner that goes online gets (host memory - reserve) / job slots as MemoryMax and 90 % of it as
-//! MemoryHigh (the kernel reclaims and slows the job down before it kills).
+//! Memory is shared with a promise (0.18; the rules M1-M4 are in runyard_sched::memory): each
+//! job slot has a share, (host memory - reserve) / job slots by default (`memory-per-job auto`).
+//! A job may use more while the others do not need theirs, up to the whole budget. When they do,
+//! the allocator lowers the memory.high of the jobs beyond their shares (they are slowed), and
+//! only if memory stays short stops the job furthest beyond its share: never one within it.
+//! Before 0.18 the share was a fixed MemoryMax.
 //!
 //! What can be shared is shared by weight, in the unit file: CPU (CPUWeight) and disk I/O
 //! (IOWeight) are the same for every runner, so a job alone may use the whole host and jobs that
@@ -15,10 +17,12 @@
 //! slots in effect at that moment and need no file per unit. A runner that is online keeps the
 //! share it got until it next takes a seat.
 use crate::sys::{self, Conf};
+use runyard_sched::memory as rule;
 pub use runyard_sched::memory::{
-    GIB, MIN_USEFUL, Memory, Share, compute, describe, parse_memory, properties,
+    GIB, Job, MIN_USEFUL, Memory, Share, compute, describe, parse_memory, properties,
 };
 use std::fs;
+use std::path::{Path, PathBuf};
 
 /// MemTotal of this host in bytes (0 if it cannot be read).
 pub fn memory_total() -> u64 {
@@ -51,11 +55,93 @@ pub fn of_host(conf: &Conf) -> Share {
     compute(setting(conf), memory_total(), super::balance::enabled(conf))
 }
 
-/// Give `unit` its share (as root, when it takes its seat). A failure is returned for the journal;
-/// the runner goes online all the same, with the limit of its unit file.
-pub fn apply(unit: &str, conf: &Conf) -> Result<Share, String> {
+/// MemAvailable of this host in bytes (None if it cannot be read).
+pub fn memory_available() -> Option<u64> {
+    let f = super::test_env("RUNYARD_MEMINFO").unwrap_or_else(|| "/proc/meminfo".into());
+    fs::read_to_string(f).ok().and_then(|t| {
+        t.lines().find_map(|l| {
+            l.strip_prefix("MemAvailable:")?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+                .map(|k| k.saturating_mul(1024))
+        })
+    })
+}
+
+fn cgroup_root() -> PathBuf {
+    PathBuf::from(super::test_env("RUNYARD_CGROUP_ROOT").unwrap_or_else(|| "/sys/fs/cgroup".into()))
+}
+
+/// The cgroup directory of a unit (cgroup v2), if it has one now.
+pub fn unit_cgroup(unit: &str) -> Option<PathBuf> {
+    let o = sys::capture(
+        "systemctl",
+        &["show", "-p", "ControlGroup", "--value", unit],
+    );
+    let rel = o.stdout.trim().trim_start_matches('/').to_string();
+    (!rel.is_empty() && !rel.contains("..")).then(|| cgroup_root().join(rel))
+}
+
+/// A cgroup's memory file as bytes ("max" is unlimited).
+fn read_bytes(p: &Path) -> Option<u64> {
+    let t = fs::read_to_string(p).ok()?;
+    match t.trim() {
+        "max" => Some(u64::MAX),
+        v => v.parse().ok(),
+    }
+}
+
+/// The memory of the online runners (their jobs), where the kernel reports it; a unit without
+/// a readable memory.current (no memory controller) is left out.
+pub fn observe(units: &[String]) -> Vec<Job> {
+    units
+        .iter()
+        .filter_map(|u| {
+            let d = unit_cgroup(u)?;
+            Some(Job {
+                unit: u.clone(),
+                current: read_bytes(&d.join("memory.current"))?,
+                high: read_bytes(&d.join("memory.high"))?,
+            })
+        })
+        .collect()
+}
+
+/// M1: may a runner go online now, given the online ones (`others`)? Ok when memory is not
+/// divided or cannot be read.
+pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
     let s = of_host(conf);
-    let props = properties(&s);
+    let (Some(share), Some(avail)) = (s.memory, memory_available()) else {
+        return Ok(());
+    };
+    rule::admit(avail, &observe(others), share)
+}
+
+/// Give `unit` its share (as root, when it takes its seat), with the memory.high M2 allows next
+/// to the online runners `others`. A failure is returned for the journal; the runner goes online
+/// all the same, with the limit of its unit file.
+pub fn apply(unit: &str, conf: &Conf, others: &[String]) -> Result<Share, String> {
+    let s = of_host(conf);
+    let high = match (s.memory, s.budget) {
+        (Some(share), Some(budget)) => {
+            let mut jobs = observe(others);
+            jobs.push(Job {
+                unit: unit.to_string(),
+                current: 0,
+                high: budget,
+            });
+            Some(
+                rule::highs(&jobs, share, budget)
+                    .into_iter()
+                    .find(|(u, _)| u == unit)
+                    .map_or(budget, |(_, v)| v),
+            )
+        }
+        _ => None,
+    };
+    let props = properties(&s, high);
     let mut args = vec!["set-property", "--runtime", unit];
     args.extend(props.iter().map(String::as_str));
     let o = sys::capture("systemctl", &args);
@@ -82,11 +168,146 @@ fn own_cgroup() -> Option<std::path::PathBuf> {
 
 /// The memory limit in force for this process's unit, in bytes (None: no limit, or unknown).
 pub fn own_memory_limit() -> Option<u64> {
-    fs::read_to_string(own_cgroup()?.join("memory.max"))
-        .ok()?
+    read_bytes(&own_cgroup()?.join("memory.max")).filter(|b| *b != u64::MAX)
+}
+
+/// The share kept for this process's unit (memory.low), in bytes (None: none, or unknown).
+pub fn own_memory_share() -> Option<u64> {
+    read_bytes(&own_cgroup()?.join("memory.low")).filter(|b| *b > 0 && *b != u64::MAX)
+}
+
+// ---- the allocator's part: M2, M3, M4 ---------------------------------------------------------
+
+/// What the allocator remembers between looks.
+#[derive(Default)]
+pub struct Watch {
+    /// Since when (uptime) the jobs' memory pressure has been high.
+    stalled_since: Option<f64>,
+    /// When it last stopped a job (one at a time, then a minute for the memory to come back).
+    last_stop: Option<f64>,
+}
+
+/// One look: memory.high of each online runner (M2, M3), and under lasting pressure the job
+/// furthest beyond its share is stopped (M4).
+pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::Out) {
+    let s = of_host(conf);
+    let (Some(share), Some(budget)) = (s.memory, s.budget) else {
+        w.stalled_since = None;
+        return;
+    };
+    let jobs = observe(online);
+    if jobs.is_empty() {
+        w.stalled_since = None;
+        return;
+    }
+    for (u, v) in rule::highs(&jobs, share, budget) {
+        let _ = sys::capture(
+            "systemctl",
+            &["set-property", "--runtime", &u, &format!("MemoryHigh={v}")],
+        );
+    }
+    let now = super::uptime();
+    let pressure = fs::read_to_string(cgroup_root().join("runyard.slice/memory.pressure"))
+        .ok()
+        .and_then(|t| rule::parse_pressure(&t))
+        .unwrap_or(0.0);
+    if pressure < rule::PRESSURE {
+        w.stalled_since = None;
+        return;
+    }
+    let since = *w.stalled_since.get_or_insert(now);
+    if w.last_stop.is_some_and(|t| now - t < 60.0) {
+        return;
+    }
+    let Some(v) = rule::victim(&jobs, share, now - since) else {
+        return;
+    };
+    let gib = |b: u64| b as f64 / GIB as f64;
+    let n = stop_job(&v.unit);
+    w.last_stop = Some(now);
+    w.stalled_since = None;
+    out.line(&format!(
+        "{}: stopped its job ({n} process(es)): it used {:.1} GiB of memory, {:.1} GiB beyond its share of {:.1} GiB, while the other jobs waited for memory for {:.0} s (memory pressure {pressure:.0} %). The runner stays online",
+        v.unit,
+        gib(v.current),
+        gib(v.current - share),
+        gib(share),
+        now - since
+    ));
+}
+
+/// The processes of a unit to stop to end its job but keep the runner: all but the main process
+/// and the chain from it to Runner.Listener (with runsvc.sh, node lies between). Runner.Worker
+/// and whatever the job started, even if it left its parent, go. (pid, ppid, comm) of the unit's
+/// processes.
+pub fn to_stop(procs: &[(i32, i32, String)], main: i32) -> Vec<i32> {
+    let comm = |p: i32| procs.iter().find(|(q, _, _)| *q == p).map(|x| x.2.as_str());
+    let parent = |p: i32| procs.iter().find(|(q, _, _)| *q == p).map(|x| x.1);
+    // keep a listener only if its parents lead to the main process without passing a worker (a
+    // job's process can take any name, but not that place)
+    let mut keep: Vec<i32> = vec![main];
+    for (l, _, c) in procs {
+        if c != "Runner.Listener" {
+            continue;
+        }
+        let mut chain = vec![*l];
+        let mut p = *l;
+        let mut ok = false;
+        for _ in 0..procs.len() {
+            match parent(p) {
+                Some(pp) if pp == main => {
+                    ok = true;
+                    break;
+                }
+                Some(pp) if comm(pp).is_some_and(|c| c != "Runner.Worker") => {
+                    chain.push(pp);
+                    p = pp;
+                }
+                _ => break,
+            }
+        }
+        if ok || *l == main {
+            keep.extend(chain);
+        }
+    }
+    procs
+        .iter()
+        .map(|(p, _, _)| *p)
+        .filter(|p| !keep.contains(p))
+        .collect()
+}
+
+fn stop_job(unit: &str) -> usize {
+    let Some(d) = unit_cgroup(unit) else { return 0 };
+    let main: i32 = sys::capture("systemctl", &["show", "-p", "MainPID", "--value", unit])
+        .stdout
         .trim()
         .parse()
-        .ok()
+        .unwrap_or(0);
+    let procs: Vec<(i32, i32, String)> = fs::read_to_string(d.join("cgroup.procs"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse::<i32>().ok())
+        .filter_map(|pid| {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // pid (comm) state ppid ...; comm may hold spaces and parentheses
+            let (head, rest) = stat.rsplit_once(')')?;
+            let comm = head.split_once('(')?.1.to_string();
+            let ppid = rest.split_whitespace().nth(1)?.parse().ok()?;
+            Some((pid, ppid, comm))
+        })
+        .collect();
+    if main <= 0 {
+        return 0;
+    }
+    let victims = to_stop(&procs, main);
+    for p in &victims {
+        // SAFETY: kill(2) with a pid read from the unit's cgroup and a valid signal.
+        unsafe {
+            libc::kill(*p, libc::SIGKILL);
+        }
+    }
+    victims.len()
 }
 
 /// How many processes of this unit the kernel has killed for lack of memory since it started.
@@ -130,4 +351,42 @@ pub fn report(conf: &Conf) -> (bool, String) {
         text.push_str(" (memory-per-job auto divides only with a limit on concurrent jobs)");
     }
     (warn, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_stop;
+
+    fn p(pid: i32, ppid: i32, comm: &str) -> (i32, i32, String) {
+        (pid, ppid, comm.to_string())
+    }
+
+    #[test]
+    fn a_job_is_stopped_and_its_runner_kept() {
+        // started directly: the listener is the main process
+        let procs = [
+            p(10, 1, "Runner.Listener"),
+            p(20, 10, "Runner.Worker"),
+            p(30, 20, "bash"),
+            p(31, 30, "julia"),
+            p(40, 1, "julia"), // left its parent
+        ];
+        assert_eq!(to_stop(&procs, 10), vec![20, 30, 31, 40]);
+        // runsvc.sh: bash, node, listener are kept
+        let procs = [
+            p(5, 1, "runsvc.sh"),
+            p(6, 5, "node"),
+            p(10, 6, "Runner.Listener"),
+            p(20, 10, "Runner.Worker"),
+            p(30, 20, "bash"),
+        ];
+        assert_eq!(to_stop(&procs, 5), vec![20, 30]);
+        // a job's process named like the listener does not keep a worker: only its own chain
+        let procs = [
+            p(10, 1, "Runner.Listener"),
+            p(20, 10, "Runner.Worker"),
+            p(30, 20, "Runner.Listener"),
+        ];
+        assert_eq!(to_stop(&procs, 10), vec![20, 30]);
+    }
 }
