@@ -604,7 +604,7 @@ fn init_prepares_a_host_in_order() {
         "ssh",
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
-  *BatchMode=yes*) exit 255 ;;
+  *"-- host-a true") exit 255 ;;
 esac
 exit 0"#,
     );
@@ -617,7 +617,7 @@ exit 0"#,
     assert!(lines[0].contains("BatchMode=yes"), "{calls}");
     assert!(lines[1].starts_with("ssh-copy-id host-a"), "{calls}");
     assert!(
-        lines[2].starts_with("ssh -A -T -- host-a set -eu"),
+        lines[2].starts_with("ssh -o BatchMode=yes -o ConnectTimeout=10 -A -T -- host-a set -eu"),
         "{calls}"
     );
     assert!(
@@ -663,7 +663,9 @@ exit 0"#,
     let fetches: Vec<&str> = calls.lines().filter(|l| l.contains("set -eu")).collect();
     assert_eq!(fetches.len(), 2, "{calls}");
     assert!(
-        fetches.iter().all(|l| l.starts_with("ssh -A -T -- ")),
+        fetches
+            .iter()
+            .all(|l| l.starts_with("ssh -o BatchMode=yes -o ConnectTimeout=10 -A -T -- ")),
         "{calls}"
     );
     let make = calls

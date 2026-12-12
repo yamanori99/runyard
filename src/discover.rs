@@ -31,11 +31,7 @@ impl Gh for GhCli {
             args.extend(["-H", "Accept: application/vnd.github.raw"]);
         }
         args.push(path);
-        let o = std::process::Command::new("gh")
-            .args(&args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
+        let o = crate::run::Captured::gh(&args).output()?;
         if o.status.success() {
             return Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned()));
         }
@@ -47,19 +43,8 @@ impl Gh for GhCli {
     }
 
     fn send(&self, method: &str, path: &str, body: &serde_json::Value) -> Result<String, String> {
-        use std::io::Write;
-        let mut child = std::process::Command::new("gh")
-            .args(["api", "-X", method, path, "--input", "-"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(body.to_string().as_bytes())
-                .map_err(|e| format!("gh: {e}"))?;
-        }
-        let o = child.wait_with_output().map_err(|e| format!("gh: {e}"))?;
+        let o = crate::run::Captured::gh(&["api", "-X", method, path, "--input", "-"])
+            .output_with_input(body.to_string().as_bytes())?;
         if o.status.success() {
             Ok(String::from_utf8_lossy(&o.stdout).into_owned())
         } else {

@@ -30,6 +30,7 @@ mod names;
 mod orggroup;
 mod readtoken;
 mod remote;
+mod run;
 pub(crate) mod runner_name;
 mod scratch;
 mod slots;
