@@ -35,6 +35,10 @@ impl H {
             s.setenv(k, &p);
         }
         s.setenv("LAB_RUNNER_SYNC_POLL", "0.2");
+        // the job and token files are this user's: as for a run under sudo by this user
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        s.setenv("SUDO_UID", &uid.to_string());
         s.setenv(
             "LAB_RUNNER_SYNC_PROGRAM",
             &tools.join("sync-step").to_string_lossy(),
