@@ -204,6 +204,10 @@ fn group_of(unit: &str) -> &str {
 
 struct Check {
     passed: Vec<String>,
+    /// what this container cannot show, said aloud and never counted as passed
+    unverified: Vec<String>,
+    /// whether the kernel here applies systemd's IP access lists to a unit's sockets
+    enforced: bool,
 }
 
 impl Check {
@@ -211,7 +215,13 @@ impl Check {
         println!("  ok  {what}");
         self.passed.push(what.to_string());
     }
+    fn not_here(&mut self, what: &str) {
+        println!("  --  NOT VERIFIED HERE: {what}");
+        self.unverified.push(what.to_string());
+    }
 }
+
+const NO_IP_LISTS: &str = "this kernel does not apply systemd's IP access lists to the container's units (no cgroup BPF socket filter here); verify on a real host";
 
 pub fn run(root: &Path, keep: bool) -> R<i32> {
     let bin = build(root)?;
@@ -229,6 +239,15 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     }
     let c = r?;
     println!("systemd-test: {} checks passed", c.passed.len());
+    if !c.unverified.is_empty() {
+        println!(
+            "systemd-test: {} checks could not be made in this container:",
+            c.unverified.len()
+        );
+        for u in &c.unverified {
+            println!("  - {u}");
+        }
+    }
     Ok(0)
 }
 
@@ -334,7 +353,11 @@ const GROUPS: &[(&str, &str, u32)] = &[
 ];
 
 fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
-    let mut c = Check { passed: vec![] };
+    let mut c = Check {
+        passed: vec![],
+        unverified: vec![],
+        enforced: true,
+    };
     let (ok, out) = docker(&[
         "cp",
         &bin.to_string_lossy(),
@@ -369,9 +392,50 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         ));
     }
     c.ok("the release installs the seat drop-in on every runner unit");
+    // an address of the LAN to keep jobs from (192.168.77.1) and one that stands for the internet
+    // (198.51.100.1), both on lo (this kernel may lack dummy interfaces); the container's own
+    // subnet on eth0 is the directly connected one
+    must("ip addr add 192.168.77.1/32 dev lo && ip addr add 198.51.100.1/32 dev lo")?;
+    let (ok, out) = sh("/root/runyard host network-check")?;
+    let lists = must(
+        "cat /etc/systemd/system/runyard-runner@.service.d/network.conf /etc/systemd/system/actions.runner.lab-alpha-1.service.d/network.conf",
+    )?;
+    if !lists.contains("192.168.0.0/16") || !lists.contains("IPAddressAllow=127.0.0.0/8") {
+        return Err(format!(
+            "the network check did not write the lists:\n{out}\n{lists}"
+        ));
+    }
+    c.ok("the network check writes what jobs may reach to every runner unit");
+    if ok {
+        c.ok("the network check tries the lists out in a unit of its own (the LAN refused, localhost reachable)");
+    } else if out.contains("NOT DENIED") {
+        // the kernel here lets the denied address through: what must hold then is that no
+        // runner goes online, with the reason in words
+        c.enforced = false;
+        let state = must("cat /run/runyard-seats/network")?;
+        let (took, said) = sh("/root/runyard host seat-check actions.runner.lab-alpha-1.service")?;
+        if !state.starts_with("fail") || took || !said.contains("network:") {
+            return Err(format!(
+                "a network check that failed did not keep runners offline:\n{out}\nstate: {state}\nseat-check: {said}"
+            ));
+        }
+        c.ok("when the lists do not hold, the check fails with what got through, and no runner takes a seat (fail closed)");
+        c.not_here(&format!("jobs are refused the LAN: {NO_IP_LISTS}"));
+        // the rest of the scenario is about seats, not the network: say the lists hold
+        must("echo ok > /run/runyard-seats/network")?;
+    } else {
+        return Err(format!("the network check did not pass:\n{out}\n{lists}"));
+    }
     // the balancer, from the test build so that it may talk to the stand-in GitHub
     must(&format!(
-        "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3\\n' > /etc/systemd/system/runyard-balance.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-balance.service"
+        "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-balance.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-balance.service",
+        // where the lists do not hold, the state was set by hand above: keep the allocator
+        // from checking again during the test
+        if c.enforced {
+            ""
+        } else {
+            " RUNYARD_NETWORK_POLL=86400"
+        }
     ))?;
     must(&format!("systemctl --no-block start {}", units.join(" ")))?;
     wait_for(
@@ -807,7 +871,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        listener("2.339.0", true)
+        "printf '#!/bin/sh\\nrm -f probe.txt users.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\nsleep infinity\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -841,6 +905,55 @@ fn direct(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("a runner registered for runyard to keep its version runs Runner.Listener directly (no runsvc.sh, no node), stopped with SIGINT, not restarted after 1, 5 or 7");
+    // what a job sees and reaches
+    let probe = |c: &str| -> R<String> {
+        wait_for(c, 30, &mut || Ok(sh(&format!("test -s {rd}/probe.txt"))?.0))?;
+        must(&format!("cat {rd}/probe.txt; echo; cat {rd}/users.txt"))
+    };
+    let seen = probe("the job's network probe")?;
+    if c.enforced && !seen.contains("192.168.77.1: denied")
+        || !seen.contains("198.51.100.1: allowed")
+        || !seen.contains("127.0.0.1: allowed")
+    {
+        return Err(format!(
+            "a job could reach the LAN, or not the internet or localhost:\n{seen}"
+        ));
+    }
+    let users: Vec<&str> = seen
+        .lines()
+        .skip_while(|l| !l.is_empty())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if users != [user.as_str()] {
+        return Err(format!("a job sees processes of other users: {users:?}"));
+    }
+    if c.enforced {
+        c.ok("a job reaches the internet and localhost but not the LAN, and sees no process of another user (not even root's)");
+    } else {
+        c.ok("a job sees no process of another user (not even root's)");
+        c.not_here(&format!(
+            "a job reaches the internet but not the LAN: {NO_IP_LISTS}"
+        ));
+        c.not_here(&format!(
+            "an exception (allow-networks CIDR:reason) opens that address to jobs: {NO_IP_LISTS}"
+        ));
+    }
+    if c.enforced {
+        must(
+            "runyard config set allow-networks 192.168.77.1/32:lab-test-printer >/dev/null && /root/runyard host network-check >/dev/null",
+        )?;
+        must(&format!("systemctl restart {unit}"))?;
+        let seen = probe("the job's network probe with an exception")?;
+        if !seen.contains("192.168.77.1: NOT DENIED") {
+            return Err(format!("the exception did not open 192.168.77.1:\n{seen}"));
+        }
+        must(
+            "runyard config set allow-networks none >/dev/null && /root/runyard host network-check >/dev/null",
+        )?;
+        c.ok(
+            "an exception with its reason (allow-networks CIDR:reason) opens that address to jobs",
+        );
+    }
     // stand-in releases: 2.340.0 stays up, 2.341.0 does not
     for (v, good) in [("2.340.0", true), ("2.341.0", false)] {
         must(&format!(

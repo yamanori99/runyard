@@ -12,6 +12,7 @@ pub mod hooks;
 pub mod instances;
 pub mod listener;
 pub mod maint;
+pub mod network;
 pub mod osupdate;
 pub mod preflight;
 pub mod release;

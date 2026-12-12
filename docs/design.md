@@ -115,6 +115,18 @@ actions/runner updates itself: the listener downloads a new version, starts a sc
 - **The record says how a runner starts** (`"start": "direct"` and `"runner_version"` in /etc/runyard/instances/<key>.json, root-owned); the runner's directory is never read for it. Runners registered before 0.18 keep runsvc.sh and update themselves until `sync` registers them again (`add`, each runner only while idle: same name, GitHub replaces the registration).
 - **runyard-runner-follow.timer** (hourly) asks GitHub for the latest release (with a read token when the host has one), downloads the linux-x64 tarball once, and checks it against the SHA-256 that GitHub publishes with the asset (its `digest`). Idle runners get the new files from their own user (`host swap-runner`; root writes nothing in a runner's directory); the registration and `.env` stay. The first runner is a canary: started and required to stay up without a restart for 30 s; if it does not, it gets its old files back, the version is recorded as bad and no runner gets it. A busy runner moves at the next hour; a runner on standby moves once a canary has passed. `host/runner.lock` stays as the lowest version a new runner gets.
 
+### 2.15 Jobs and the network; the runner unit (0.18)
+
+A job runs code from the repository, its dependencies and, for pull requests from branches, its contributors. On a machine in a lab or an office the LAN behind it holds what the internet does not see. So jobs get the internet and not the LAN, by systemd's per-unit IP access lists (cgroup BPF), not by a firewall of the host, which would also cut the host's own administration and is easier to change by hand.
+
+- The lists name ranges, not interfaces: a new or renamed interface changes nothing, and directly connected subnets that are public addresses (a university network) are added from `ip -j addr`.
+- Exceptions carry their reason in the setting itself, so that the list explains itself on the host.
+- systemd accepts the settings on a kernel that cannot apply them and says nothing. A restriction that may silently not hold is worse than none that is known. Hence the check in a unit of its own with the same lists before any runner goes online, and again every 10 minutes; a failure keeps every runner offline (fail closed) and is reported.
+- Bandwidth is not divided; the jobs share the link as any processes do.
+- Not done: logging each refused connection. systemd's lists drop the packet in the kernel and count it per unit (`IPEgressBytes`), and an nftables table only for logging may follow.
+
+The runner unit is hardened with systemd's sandboxing options that do not change what a workflow on a GitHub-hosted runner may expect from the filesystem it can write (its home, its work directory, `/tmp`). `ProcSubset=pid` is not set: it hides `/proc/meminfo` and `/proc/cpuinfo`, by which tools size their threads and memory.
+
 ## 3. Verified and unverified items
 
 ### 3.1 Checked against primary sources (2026-12-11)
@@ -157,7 +169,8 @@ actions/runner updates itself: the listener downloads a new version, starts a sc
 | Seats (0.8.0; 0.18: on standby with the unit stopped, one allocator): runners beyond the limit stay offline and take turns; lowering the limit cuts no job | run on a host with more runners than seats |
 | `sync --apply` as a transient unit on a real host | run it against a test declaration |
 | The runner passes `GITHUB_WORKSPACE`, `GITHUB_EVENT_PATH` etc. to the hooks (in the source, hooks run through the same mechanism as ordinary script steps) | run a job on the machine and read the hook log |
-| `runner-hardening.conf` (NoNewPrivileges, PrivateTmp, MemoryMax) does not break the runner or setup-* | run a job on the machine |
+| `runner-hardening.conf` (NoNewPrivileges, PrivateTmp, ProtectSystem, ProtectHome, PrivateDevices and the rest, 0.18) does not break the runner or setup-* | run a job on the machine |
+| Jobs are refused the LAN and reach the internet (0.18); `host network-check` passes on the real kernel | `sudo runyard host network-check` on the host, then a job that runs `curl` to a LAN address and to github.com |
 | `setup-julia` and `setup-python` work on these runners | run them in a test repository |
 | `runs-on` with `fromJSON` resolves as intended | same |
 | Removing `_temp`, `_tool` and `_actions` in the job-completed hook does not break the runner's post-processing (in the source, missing files are skipped) | run a job and check the result of the `Complete runner` stage |
