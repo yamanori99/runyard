@@ -4,9 +4,19 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-12
+
 ### Added
 
+- The host divides memory among its job slots and enforces it (issue #6). A runner that takes a seat gets (host memory - reserve) / `max-concurrent-jobs` as `MemoryMax`, 90 % of it as `MemoryHigh`, so a job that needs too much memory is the one that is slowed down and killed, not another job. New setting `memory-per-job`: `auto` (default), a size such as `6G`, or `off`.
+- Every runner unit has the same `IOWeight` (as it has the same `CPUWeight`), so that jobs that compete for the disk get even shares.
+- The job-started hook prints the job's memory limit into the job's log. The job-completed hook says `OUT OF MEMORY`, with the limit and the remedy, when the kernel killed a process of the job for it.
 - Dependabot proposes updates of the Rust dependencies and of the GitHub Actions once a month, one grouped pull request each (`.github/dependabot.yml`).
+- `status` and `doctor` show what a job gets (`per job`); `doctor` warns about a share below 2 GiB and about fixed sizes that together exceed the host's memory.
+
+### Changed
+
+- **A job now has a memory limit by default.** Before, each runner could use up to 85 % of the host. A job that needs more than its share fails with the message above: raise `memory-per-job`, lower `max-concurrent-jobs`, or set `memory-per-job off` for the behaviour of before.
 
 ## [0.14.1] - 2026-12-12
 
@@ -47,6 +57,7 @@ First version in this repository. Earlier versions were developed privately; thi
 - Updates, OS maintenance and removals that never cut a running job, and leave every enabled runner running however they end.
 - Tests against stand-ins of the system programs (`cargo test`) and against the real systemd 259 in a container (`cargo xtask systemd-test`).
 
-[Unreleased]: https://github.com/yamanori99/runyard/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/yamanori99/runyard/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/yamanori99/runyard/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/yamanori99/runyard/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/yamanori99/runyard/releases/tag/v0.14.0

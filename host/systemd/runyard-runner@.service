@@ -21,6 +21,7 @@ PrivateTmp=yes
 MemoryMax=85%
 TasksMax=4096
 CPUWeight=100
+IOWeight=100
 Restart=on-failure
 RestartSec=60s
 # Online only with a free job slot: wait offline for a seat first (src/host/seats.rs).

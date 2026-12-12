@@ -30,6 +30,8 @@ pub enum Kind {
     Offset,
     /// Comma-separated runner labels.
     Labels,
+    /// auto, off, or a size like 6G.
+    Memory,
 }
 
 pub const KEYS: &[Key] = &[
@@ -68,6 +70,15 @@ pub const KEYS: &[Key] = &[
         max: 0,
         kind: Kind::OnOff,
         about: "a runner is online on GitHub only while it has a free job slot (others wait offline and take turns), so a job never waits on this host",
+    },
+    Key {
+        name: "memory-per-job",
+        var: "LAB_RUNNER_MEMORY_PER_JOB",
+        default: "auto",
+        min: 0,
+        max: 0,
+        kind: Kind::Memory,
+        about: "memory a job may use, enforced by the host: auto ((host memory - reserve) / max-concurrent-jobs), a size like 6G or 4096M, or off (no division)",
     },
     Key {
         name: "labels",
@@ -184,6 +195,14 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                 ))
             }
         }
+        Kind::Memory => crate::host::share::parse_memory(v)
+            .map(|_| v.to_string())
+            .ok_or_else(|| {
+                format!(
+                    "{} must be auto, off, or a size of at least 512M like 6G or 4096M, not '{value}'",
+                    k.name
+                )
+            }),
         Kind::Offset => {
             if v == "auto" || v.parse::<u32>().is_ok_and(|m| m < 1440) {
                 Ok(v.to_string())

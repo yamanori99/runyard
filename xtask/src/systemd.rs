@@ -386,6 +386,49 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         }
     }
     c.ok("each runner runs in its repository's slice under runyard.slice");
+    // memory is divided by the job slots when a runner takes its seat (src/host/share.rs)
+    let total: u64 = must("awk '/^MemTotal:/ {print $2}' /proc/meminfo")?
+        .trim()
+        .parse::<u64>()
+        .map_err(|e| format!("MemTotal: {e}"))?
+        * 1024;
+    let gib = 1024 * 1024 * 1024;
+    let want = (total - (total / 8).clamp(gib, 4 * gib)) / 2;
+    for u in running()? {
+        let got = must(&format!(
+            "systemctl show -p MemoryMax -p MemoryHigh -p IOWeight -p TasksMax {u}"
+        ))?;
+        for line in [
+            format!("MemoryMax={want}"),
+            format!("MemoryHigh={}", want / 10 * 9),
+            "IOWeight=100".to_string(),
+            "TasksMax=4096".to_string(),
+        ] {
+            if !got.lines().any(|l| l == line) {
+                return Err(format!("{u}: expected {line}, systemd shows:\n{got}"));
+            }
+        }
+        // where the memory controller is available to this systemd, the kernel has the limit
+        let (_, max) = sh(&format!(
+            "cat /sys/fs/cgroup$(systemctl show -p ControlGroup --value {u})/memory.max 2>/dev/null"
+        ))?;
+        // (the kernel rounds the limit down to whole pages)
+        if max
+            .trim()
+            .parse::<u64>()
+            .is_ok_and(|m| m > want || want - m > 65536)
+        {
+            return Err(format!(
+                "{u}: memory.max is {} instead of {want}",
+                max.trim()
+            ));
+        }
+    }
+    let st = must("runyard status")?;
+    if !st.contains("per job: ") || !st.contains("GiB memory; CPU and disk I/O shared evenly") {
+        return Err(format!("status does not show the share of a job:\n{st}"));
+    }
+    c.ok("a runner that takes a seat gets (memory - reserve) / job slots as MemoryMax, 90 % as MemoryHigh, with the same I/O weight and task limit as every runner; status shows it");
     wait_for("the balancer asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;

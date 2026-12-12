@@ -618,3 +618,51 @@ fn records_planted_by_another_instance_are_ignored() {
         "it says why it ignores the records: {out}"
     );
 }
+
+#[test]
+fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
+    let h = H::new("oom");
+    let cg = h.p("cgroup");
+    let _ = fs::create_dir_all(&cg);
+    let _ = fs::write(cg.join("memory.max"), "6442450944\n");
+    let events = |n: u32| {
+        let _ = fs::write(
+            cg.join("memory.events"),
+            format!("low 0\nhigh 3\nmax 9\noom 1\noom_kill {n}\noom_group_kill 0\n"),
+        );
+    };
+    events(1);
+    let cgs = cg.to_string_lossy().into_owned();
+    let env = push_env(&[("LAB_RUNNER_CGROUP_DIR", &cgs)]);
+    let r = h.hook("job-started", &env);
+    assert!(
+        r.ok()
+            && r.out
+                .contains("this job may use up to 6.0 GiB of memory (enforced by the host"),
+        "{}",
+        r.out
+    );
+    // nothing was killed during the job: no word about memory
+    let done = [
+        ("GITHUB_WORKSPACE", h.ws("repo/repo")),
+        ("LAB_RUNNER_CGROUP_DIR", cgs.clone()),
+    ];
+    let done: Vec<(&str, &str)> = done.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = h.hook("job-completed", &done);
+    assert!(r.ok() && !r.out.contains("OUT OF MEMORY"), "{}", r.out);
+    // two processes killed during the next job: the hook says so, with the limit and the remedy
+    let r = h.hook("job-started", &env);
+    assert!(r.ok(), "{}", r.out);
+    events(3);
+    let r = h.hook("job-completed", &done);
+    assert!(
+        r.ok()
+            && r.out.contains(
+                "OUT OF MEMORY: the kernel killed 2 process(es) of this job because the job exceeded its memory limit of 6.0 GiB"
+            )
+            && r.out.contains("runyard config set memory-per-job"),
+        "{}",
+        r.out
+    );
+    assert!(!h.p("slots/jobs/oom.gha-test").exists());
+}
