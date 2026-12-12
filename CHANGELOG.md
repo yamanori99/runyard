@@ -2,6 +2,12 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.17.1] - 2026-12-12
+
+### Fixed
+
+- `runyard update` and `install.sh` find the latest release with GitHub's API. The redirect of `.../releases/latest` that they followed is cached, and right after the first release it still pointed to `.../releases`, so `update` could not tell the latest release (`--release v0.17.0` worked).
+
 ## [0.17.0] - 2026-12-12
 
 The first release. runyard is experimental: see the README for what has and has not been checked on a real host.
@@ -21,4 +27,5 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.17.1]: https://github.com/yamanori99/runyard/releases/tag/v0.17.1
 [0.17.0]: https://github.com/yamanori99/runyard/releases/tag/v0.17.0

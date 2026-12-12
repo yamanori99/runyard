@@ -82,12 +82,9 @@ pub fn latest_tag() -> Result<String, String> {
             .trim()
             .to_string()
     } else {
-        let out = curl(&["-I", "-o", "/dev/null", "-w", "%{url_effective}", &url])
-            .map_err(|e| format!("cannot ask {url} for the latest release: {e}"))?;
-        let eff = String::from_utf8_lossy(&out).trim().to_string();
-        eff.rsplit_once("/tag/")
-            .map(|(_, t)| t.to_string())
-            .unwrap_or(eff)
+        // The API answers with the release itself; the redirect of .../releases/latest is cached
+        // and can still point to .../releases for minutes after the first release is published.
+        latest_from_api().map_err(|e| format!("cannot ask GitHub for the latest release: {e}"))?
     };
     if valid_tag(&t) {
         Ok(t)
@@ -97,6 +94,26 @@ pub fn latest_tag() -> Result<String, String> {
             repo()
         ))
     }
+}
+
+/// The tag of the latest release from GitHub's API: with gh (signed in, so with a higher rate
+/// limit), else with curl.
+fn latest_from_api() -> Result<String, String> {
+    let path = format!("repos/{}/releases/latest", repo());
+    if let Ok(o) = Captured::gh(&["api", &path, "--jq", ".tag_name"]).output()
+        && o.status.success()
+    {
+        return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string());
+    }
+    let body = curl(&[
+        "-H",
+        "Accept: application/vnd.github+json",
+        &format!("https://api.github.com/{path}"),
+    ])?;
+    serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("tag_name")?.as_str().map(String::from))
+        .ok_or_else(|| format!("https://api.github.com/{path} names no tag_name"))
 }
 
 /// A downloaded and checked archive, in a private directory deleted on drop.
