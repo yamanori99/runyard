@@ -47,6 +47,9 @@ fi
 tmp="$(mktemp -d /var/tmp/lab-runner-build.XXXXXXXX)"
 trap 'chmod -R u+w "${tmp}" 2>/dev/null; rm -rf "${tmp}"' EXIT
 export RUSTUP_HOME="${tmp}/rustup" CARGO_HOME="${tmp}/cargo" CARGO_TARGET_DIR="${tmp}/target" CARGO_NET_RETRY=5 RUSTUP_MAX_RETRIES=5
+# What rustup-init and cargo print goes to a log, shown only when a step fails.
+log="${tmp}/build.log"
+show_log() { say "its output (last 40 lines):"; tail -n 40 "${log}" >&2; }
 base="https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu"
 CURL=(curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20)
 say "downloading rustup-init into ${tmp}"
@@ -56,13 +59,15 @@ want="$("${CURL[@]}" "${base}/rustup-init.sha256" | cut -d' ' -f1)"
 echo "${want}  ${tmp}/rustup-init" | sha256sum -c - >/dev/null || die "rustup-init SHA-256 mismatch; stopped"
 chmod +x "${tmp}/rustup-init"
 for attempt in 1 2 3; do
-  "${tmp}/rustup-init" -y --quiet --no-modify-path --profile minimal --default-toolchain stable >&2 && break
-  [[ "${attempt}" -eq 3 ]] && die "could not install the Rust toolchain (network?); nothing was changed"
+  "${tmp}/rustup-init" -y --quiet --no-modify-path --profile minimal --default-toolchain stable >> "${log}" 2>&1 && break
+  [[ "${attempt}" -eq 3 ]] && { show_log; die "could not install the Rust toolchain (network?); nothing was changed"; }
   say "installing the Rust toolchain failed (attempt ${attempt} of 3); trying again in $((attempt * 15)) s"
   sleep $((attempt * 15))
 done
+say "Rust $("${CARGO_HOME}/bin/rustc" --version | cut -d' ' -f2) installed for the build"
 say "building ${bin} (a few minutes on a small machine)"
-"${CARGO_HOME}/bin/cargo" build --quiet --release --locked --manifest-path "${manifest}" --bin "${bin}" >&2
+"${CARGO_HOME}/bin/cargo" build --quiet --release --locked --manifest-path "${manifest}" --bin "${bin}" >> "${log}" 2>&1 \
+  || { show_log; die "the build failed; nothing was changed"; }
 install -m 0755 "${CARGO_TARGET_DIR}/release/${bin}" "${out}.new"
 "${out}.new" --version >/dev/null || die "the new build does not run; nothing was changed"
 mv -f "${out}.new" "${out}"
