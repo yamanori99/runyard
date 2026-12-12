@@ -210,7 +210,10 @@ if [ -d "$d/.git" ]; then
   new=$(git -C "$d" rev-parse --short HEAD)
   if [ "$old" = "$new" ]; then what="already at"; else what="updated $old ->"; fi
 else
-  sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$d"
+  if [ ! -d "$d" ] && ! sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$d" 2>/dev/null; then
+    echo "LABRUNNER-NEEDS-DIR"
+    exit 3
+  fi
   git clone -q {url} "$d"
   what="cloned at"
 fi
@@ -333,43 +336,89 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
 /// Get or update the checkout on the host (/opt/lab-runner/src) with your ssh-agent forwarded for
 /// this one call. True if the host has already applied the checkout's commit.
 pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, String> {
-    let ok = |s: &str| st.ok(s);
+    // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
+    // needs nothing.
+    let over_ssh = repo_url.starts_with("git@") || repo_url.starts_with("ssh://");
     let agent = Command::new("ssh-add")
         .arg("-l")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    if !agent.map(|s| s.success()).unwrap_or(false) {
+    if over_ssh && !agent.map(|s| s.success()).unwrap_or(false) {
         return Err(
             "your ssh-agent holds no key, so GitHub cannot be reached through it; \
                     add one first (macOS: /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
                 .into(),
         );
     }
-    // -t: the first clone needs sudo (and its password prompt). The agent is forwarded for this call only.
-    let out = Command::new("ssh")
-        .args(["-A", "-t", "--", host, &fetch_script(repo_url)])
-        .stdin(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|e| format!("cannot run ssh: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut current = false;
-    for line in text.lines().map(|l| l.trim_end_matches('\r')) {
-        if let Some(rest) = line.strip_prefix("LABRUNNER-FETCH ") {
-            ok(&format!("lab-runners {rest}"));
-        } else if let Some(rest) = line.strip_prefix("LABRUNNER-STATE ") {
-            let mut w = rest.split_whitespace();
-            current = matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
-        } else if !line.trim().is_empty() {
-            println!("    {}", st.dim(line));
+    // No terminal: the output is read line by line and shown as it comes, and nothing here may
+    // wait for input. The one step that needs root, creating the checkout's directory on a new
+    // host, runs afterwards in a session of its own where sudo's prompt can be seen.
+    for attempt in 0..2 {
+        match fetch_once(host, repo_url, st)? {
+            Fetched::Done(current) => return Ok(current),
+            Fetched::NeedsDir if attempt == 0 => {
+                println!("    creating {SRC} on {host} (sudo may ask for your password on {host})");
+                let made = Command::new("ssh")
+                    .args([
+                        "-t",
+                        "--",
+                        host,
+                        &format!("sudo install -d -o \"$(id -un)\" -g \"$(id -gn)\" -m 0755 {SRC}"),
+                    ])
+                    .status()
+                    .map_err(|e| format!("cannot run ssh: {e}"))?;
+                if !made.success() {
+                    return Err(format!("could not create {SRC} on {host}"));
+                }
+            }
+            Fetched::NeedsDir => break,
         }
     }
-    if !out.status.success() {
+    Err(format!("could not create {SRC} on {host}"))
+}
+
+enum Fetched {
+    Done(bool),
+    NeedsDir,
+}
+
+fn fetch_once(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<Fetched, String> {
+    use std::io::BufRead;
+    let ok = |s: &str| st.ok(s);
+    let mut child = Command::new("ssh")
+        .args(["-A", "-T", "--", host, &fetch_script(repo_url)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    let mut current = false;
+    let mut needs_dir = false;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let line = line.trim_end_matches('\r');
+            if let Some(rest) = line.strip_prefix("LABRUNNER-FETCH ") {
+                ok(&format!("runyard source {rest}"));
+            } else if let Some(rest) = line.strip_prefix("LABRUNNER-STATE ") {
+                let mut w = rest.split_whitespace();
+                current =
+                    matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
+            } else if line == "LABRUNNER-NEEDS-DIR" {
+                needs_dir = true;
+            } else if !line.trim().is_empty() {
+                println!("    {}", st.dim(line));
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| format!("ssh: {e}"))?;
+    if needs_dir {
+        return Ok(Fetched::NeedsDir);
+    }
+    if !status.success() {
         return Err(format!("could not clone or update {SRC} on {host}"));
     }
-
-    Ok(current)
+    Ok(Fetched::Done(current))
 }
 
 /// `update --follow` and `update --cancel`: act on the update unit that runs on the host.
