@@ -386,7 +386,10 @@ fn latest_release() -> Result<String, String> {
     let dir = super::demand::tokens_dir();
     let path = "/repos/actions/runner/releases/latest";
     if let Some(owner) = super::demand::token_owners(&dir).first() {
-        let api = super::demand::Curl { dir: dir.clone() };
+        let api = super::demand::Curl {
+            dir: dir.clone(),
+            until: None,
+        };
         use super::demand::Api;
         return api
             .get(owner, path)

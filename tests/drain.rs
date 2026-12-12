@@ -157,14 +157,9 @@ fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
     let r = h.drain("10");
     let _ = t.join();
     assert!(h.empty("active"));
-    assert!(
-        r.out
-            .contains("waiting for the running job of actions.runner.a"),
-        "{}",
-        r.out
-    );
+    assert!(r.out.contains("waiting for actions.runner.a"), "{}", r.out);
     assert_eq!(
-        r.out.matches("waiting for the running job").count(),
+        r.out.matches("waiting for actions.runner.a").count(),
         1,
         "said once, not once per poll"
     );
@@ -194,9 +189,9 @@ fn a_job_seen_only_in_the_runners_log_counts_as_busy() {
     let r = h.drain("10");
     let _ = t.join();
     assert!(
-        r.out
-            .contains("waiting for the running job of actions.runner.a"),
-        "{}",
+        r.out.contains("waiting for actions.runner.a: build (1)")
+            && r.out.contains("no job is cut off"),
+        "the job's name and what the one watching can do: {}",
         r.out
     );
     assert!(h.empty("active"));

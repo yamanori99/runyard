@@ -190,13 +190,39 @@ pub fn open_job(unit: &str, invocation: &str) -> Option<String> {
         .map(|j| j.name.clone())
 }
 
-/// The job a runner unit is running, from its journal (empty if unknown).
-pub fn job_of(unit: &str) -> String {
-    journal(unit, "")
-        .lines()
-        .filter_map(|l| l.split_once("Running job: ").map(|(_, j)| j.to_string()))
-        .next_back()
-        .unwrap_or_default()
+/// The job a runner unit is running and when it started (the runner's UTC time), from its journal.
+pub fn running_job(unit: &str) -> Option<crate::instance::Job> {
+    crate::instance::parse_jobs(&journal(unit, ""))
+        .pop()
+        .filter(|j| j.result.is_none())
+}
+
+/// "waiting for owner/repo #1: <job> (started 16:21 UTC)".
+pub fn waiting_line(unit: &str, job: Option<crate::instance::Job>) -> String {
+    let who = crate::instance::display_of_unit(unit);
+    match job {
+        None => format!("waiting for {who} to finish its job"),
+        Some(j) => {
+            // "2026-12-12 16:21:05Z" -> "16:21 UTC"
+            let at = j
+                .started
+                .split_whitespace()
+                .nth(1)
+                .and_then(|t| t.get(..5))
+                .map(|t| format!(" (started {t} UTC)"))
+                .unwrap_or_default();
+            format!("waiting for {who}: {}{at}", j.name)
+        }
+    }
+}
+
+/// The units as `owner/repo #n`, comma-separated.
+fn shown(units: &[String]) -> String {
+    units
+        .iter()
+        .map(|u| crate::instance::display_of_unit(u))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn busy(unit: &str, invocation: &str) -> bool {
@@ -476,7 +502,14 @@ fn stop_if_idle_as(
 /// runners keep taking jobs until all were idle at the same moment, which a busy CI postponed
 /// again and again; seen on the first host, 2026-12-11). Jobs that arrive meanwhile wait on GitHub.
 /// Err on timeout (nothing is forced) or on a signal.
-pub fn drain_all(p: &Paths, timeout: u64, force: bool, out: &mut dyn Out) -> Result<(), String> {
+/// `hint`: said once under the first jobs it waits for (what the one watching can do), or "".
+pub fn drain_all(
+    p: &Paths,
+    timeout: u64,
+    force: bool,
+    hint: &str,
+    out: &mut dyn Out,
+) -> Result<(), String> {
     set_state(p, "draining");
     // A pause or resume by runyard-master that is under way ends first; after it, runyard-master sees
     // the state above and leaves the runners alone until the restore.
@@ -546,32 +579,35 @@ pub fn drain_all(p: &Paths, timeout: u64, force: bool, out: &mut dyn Out) -> Res
         if now >= deadline {
             out.line(&format!(
                 "timeout: still running a job after {timeout} s: {}",
-                busy_l.join(" ")
+                shown(&busy_l)
             ));
             out.line(
                 "nothing was forced; re-run when the job has finished, or with --force to cancel it",
             );
             return Err(format!("drain timed out after {timeout} s"));
         }
-        // One line when the set of busy runners changes, then one every 5 minutes.
+        // One line per job when the set of busy runners changes, then one every 5 minutes.
         let key = busy_l.join(" ");
         if !busy_l.is_empty() && key != said {
+            let first = said.is_empty();
             said = key;
             last_said = now;
             for u in &busy_l {
-                let job = job_of(u);
-                if job.is_empty() {
-                    out.line(&format!("waiting for the running job of {u}"));
-                } else {
-                    out.line(&format!("waiting for the running job of {u}: {job}"));
+                out.line(&waiting_line(u, running_job(u)));
+            }
+            if first {
+                out.line("no job is cut off: each runner stops when its job ends; to go on sooner, cancel the job on GitHub");
+                if !hint.is_empty() {
+                    out.line(hint);
                 }
             }
         } else if now - last_said >= 300.0 {
             last_said = now;
             out.line(&format!(
-                "still waiting after {} min for: {}",
+                "still waiting after {} min for {} job(s): {}",
                 ((now - start) / 60.0) as u64,
-                busy_l.join(" ")
+                busy_l.len(),
+                shown(&busy_l)
             ));
         }
         if !nap(poll) {
@@ -672,4 +708,27 @@ pub fn recover(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
 /// Jobs a stop cut off (recorded by stop_if_idle), newest last.
 pub fn cancelled(p: &Paths) -> Vec<String> {
     lines(&p.drain_dir.join("cancelled"))
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use crate::instance::Job;
+
+    #[test]
+    fn a_waiting_line_names_the_runner_as_owner_repo_n_and_when_its_job_started() {
+        let j = Job {
+            name: "test (studies) - 1.13 - ubuntu-latest".into(),
+            started: "2026-12-12 16:21:05Z".into(),
+            result: None,
+            finished: None,
+        };
+        assert_eq!(
+            super::waiting_line("runyard-runner@example.A.jl.2.service", Some(j)),
+            "waiting for example/A.jl #2: test (studies) - 1.13 - ubuntu-latest (started 16:21 UTC)"
+        );
+        assert_eq!(
+            super::waiting_line("runyard-runner@example.A.jl.2.service", None),
+            "waiting for example/A.jl #2 to finish its job"
+        );
+    }
 }

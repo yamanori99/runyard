@@ -399,7 +399,7 @@ pub fn main(o: Opts) -> i32 {
             true,
             |s| {
                 drain::set_state(&p, "OS maintenance: draining");
-                drain::drain_all(&p, left as u64, false, s)
+                drain::drain_all(&p, left as u64, false, "", s)
             },
         );
         if r.is_err() && super::interrupted().is_none() {

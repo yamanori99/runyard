@@ -134,9 +134,7 @@ fn upgrades_with_the_runners_drained_and_once_per_window() {
     let r = os(&s, T0, &["--scheduled"], &[]);
     let _ = t.join();
     assert!(
-        r.ok()
-            && r.out
-                .contains("waiting for the running job of actions.runner.a"),
+        r.ok() && r.out.contains("waiting for actions.runner.a"),
         "{}",
         r.out
     );
