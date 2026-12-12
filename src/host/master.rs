@@ -145,6 +145,9 @@ pub struct Turns {
     running: BTreeMap<String, super::weights::Running>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
     leftover_since: BTreeMap<String, f64>,
+    /// The running jobs not yet confirmed on GitHub (jobref.rs): when to ask again, how often
+    /// asked.
+    unconfirmed: BTreeMap<String, (f64, u32)>,
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
@@ -476,6 +479,7 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
                 weights::Running { key, peak: 0 }
             });
             r.peak = r.peak.max(current);
+            identify(t, u, out);
         }
     }
     let ended: Vec<String> = t
@@ -489,6 +493,8 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
         .collect();
     for u in ended {
         let _ = fs::remove_file(weights::expect_file(&u));
+        super::jobref::forget(&u);
+        t.unconfirmed.remove(&u);
         t.leftover_since.insert(u.clone(), super::uptime());
         if let Some(r) = t.running.remove(&u)
             && let Some(k) = r.key
@@ -506,6 +512,52 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
     }
     if changed && let Some(b) = &book {
         weights::save(&p.var_lib, b);
+    }
+}
+
+/// Find which GitHub job `u` runs (jobref.rs), for status and the journal: the run as soon as the
+/// job-started hook noted it, the job once GitHub confirms it. Asked again every 30 s, at most 10
+/// times; a job that stays unconfirmed is shown with its run's address.
+fn identify(t: &mut Turns, u: &str, out: &mut dyn Out) {
+    use super::jobref::{self, Found};
+    if !t.unconfirmed.contains_key(u) && jobref::load(u).is_some() {
+        return;
+    }
+    let now = super::uptime();
+    let (next, tries) = t.unconfirmed.get(u).copied().unwrap_or((now, 0));
+    if now < next || tries >= 10 {
+        return;
+    }
+    let api = demand::Curl {
+        dir: demand::tokens_dir(),
+        // one request (10 s at most), well within the watchdog
+        until: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+    };
+    let name = super::weights::running_job(u);
+    match jobref::resolve(u, &api, &super::hostname(), name) {
+        Found::Job(j) => {
+            t.unconfirmed.remove(u);
+            out.line(&format!(
+                "{u}: runs \"{}\": {}",
+                j.name.as_deref().unwrap_or("?"),
+                j.url()
+            ));
+            jobref::save(u, &j);
+        }
+        Found::Run(j, why) => {
+            if tries == 0 {
+                out.line(&format!(
+                    "{u}: runs a job of {}; which job is not confirmed yet ({why})",
+                    j.run_url()
+                ));
+            }
+            jobref::save(u, &j);
+            t.unconfirmed.insert(u.to_string(), (now + 30.0, tries + 1));
+        }
+        // the hook may not have run yet: soon again
+        Found::NoHint => {
+            t.unconfirmed.insert(u.to_string(), (now + 5.0, tries + 1));
+        }
     }
 }
 
@@ -581,6 +633,7 @@ pub fn main(once: bool) -> i32 {
     let poll = super::secs_or("RUNYARD_MASTER_POLL", 2.0);
     let mut out = super::maint::Prefixed("runyard-master: ");
     let mut turns = Turns::default();
+    super::jobref::forget_all();
     // Type=notify: systemd counts the service started once this is said, and restarts it when
     // the pings stop (WatchdogSec): a loop stuck anywhere, not only one that ended. Outside
     // systemd (no NOTIFY_SOCKET) these do nothing.

@@ -253,6 +253,8 @@ pub struct Watch {
     stalled_since: Option<f64>,
     /// When it last stopped a job (one at a time, then a minute for the memory to come back).
     last_stop: Option<f64>,
+    /// The runners whose job is slowed (M3: memory.high below what it uses), said once each way.
+    slowed: std::collections::BTreeSet<String>,
 }
 
 /// One look: memory.high of each online runner (M2, M3), and when a job within its share has
@@ -275,7 +277,28 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
             "systemctl",
             &["set-property", "--runtime", &u, &format!("MemoryHigh={v}")],
         );
+        let Some(j) = jobs.iter().find(|j| j.unit == u) else {
+            continue;
+        };
+        let gib = |b: u64| b as f64 / GIB as f64;
+        if j.busy && v < j.current && w.slowed.insert(u.clone()) {
+            out.line(&format!(
+                "{u}: its job is slowed{}: it uses {:.1} GiB, beyond its share of {:.1} GiB, and the other jobs need their shares; memory.high now {:.1} GiB",
+                super::jobref::about(&u),
+                gib(j.current),
+                gib(share),
+                gib(v)
+            ));
+        } else if v >= j.current && w.slowed.remove(&u) {
+            out.line(&format!(
+                "{u}: its job is no longer slowed{} (memory.high {:.1} GiB)",
+                super::jobref::about(&u),
+                gib(v)
+            ));
+        }
     }
+    w.slowed
+        .retain(|u| jobs.iter().any(|j| &j.unit == u && j.busy));
     let starved: Vec<&Job> = jobs.iter().filter(|j| rule::starved(j, share)).collect();
     if starved.is_empty() {
         w.stalled_since = None;
@@ -294,10 +317,20 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
     let gib = |b: u64| b as f64 / GIB as f64;
     let waiting: Vec<String> = starved
         .iter()
-        .map(|j| format!("{} ({:.1} GiB)", j.unit, gib(j.current)))
+        .map(|j| {
+            format!(
+                "{} ({:.1} GiB{})",
+                crate::instance::display_of_unit(&j.unit),
+                gib(j.current),
+                super::jobref::load(&j.unit).map_or(String::new(), |r| format!(", {}", r.url()))
+            )
+        })
         .collect();
+    let job = super::jobref::load(&v.unit);
     let reason = format!(
-        "runyard stopped the steps of this job because the host ran out of memory for its jobs: the job used {:.1} GiB, {:.1} GiB beyond the {:.1} GiB this host keeps for each job, while {} other job(s) within their share waited for memory for {:.0} s. Re-run it: runyard now knows how much this job uses and keeps room for it",
+        "runyard stopped the steps of this job{} because the host ran out of memory for its jobs: the job used {:.1} GiB, {:.1} GiB beyond the {:.1} GiB this host keeps for each job, while {} other job(s) within their share waited for memory for {:.0} s. Re-run it: runyard now knows how much this job uses and keeps room for it",
+        job.as_ref()
+            .map_or(String::new(), |j| format!(" ({})", j.link())),
         gib(v.current),
         gib(v.current - share),
         gib(share),
@@ -313,8 +346,9 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn super::
     w.last_stop = Some(now);
     w.stalled_since = None;
     out.line(&format!(
-        "{}: stopped the steps of its job ({n} process(es)), Runner.Worker kept to report it: it used {:.1} GiB of memory, {:.1} GiB beyond its share of {:.1} GiB, while {} waited for memory for {:.0} s. The runner stays online",
+        "{}: stopped the steps of its job{} ({n} process(es)), Runner.Worker kept to report it: it used {:.1} GiB of memory, {:.1} GiB beyond its share of {:.1} GiB, while {} waited for memory for {:.0} s. The runner stays online",
         v.unit,
+        super::jobref::about(&v.unit),
         gib(v.current),
         gib(v.current - share),
         gib(share),

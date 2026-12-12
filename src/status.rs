@@ -9,6 +9,8 @@ pub struct Row {
     pub state: String,
     pub last: String,
     pub jobs: Vec<Job>,
+    /// The GitHub job it runs, as runyard-master found it (host/jobref.rs); only while busy.
+    pub job: Option<crate::host::jobref::JobRef>,
 }
 
 /// An instance without registration and service: `remove` without --purge left its user and files.
@@ -104,6 +106,32 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
         .collect()
 }
 
+/// One entry per runner with a job: who, the job's name and since when, then its address on
+/// GitHub (the job's page; the run's, said so, while the job is not confirmed). Idle runners have
+/// none.
+pub fn running_jobs(rows: &[Row]) -> Vec<String> {
+    let mut out = vec![];
+    for r in rows.iter().filter(|r| r.state.starts_with("busy: ")) {
+        let open = r.jobs.last().filter(|j| j.result.is_none());
+        let name = r
+            .job
+            .as_ref()
+            .and_then(|j| j.name.clone())
+            .or_else(|| open.map(|j| j.name.clone()))
+            .unwrap_or_else(|| "?".into());
+        let since = open.map_or(String::new(), |j| format!(", since {}", j.started));
+        out.push(format!("  {}: {name}{since}", r.inst.display_name()));
+        out.push(match &r.job {
+            Some(j) => format!("    {}", j.link()),
+            None => {
+                "    (no address yet: runyard-master looks the job up on GitHub when it starts)"
+                    .into()
+            }
+        });
+    }
+    out
+}
+
 pub const PAUSED: &str = "offline, waiting for a seat";
 /// A runner whose processes are held by the cgroup freezer.
 pub const FROZEN: &str = "FROZEN";
@@ -168,6 +196,7 @@ fn describe(inst: &Instance, journal_lines: usize) -> Row {
         state,
         last,
         jobs,
+        job: None,
     }
 }
 
@@ -272,6 +301,12 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             };
         }
     }
+    let seats = host.p("/run/runyard-seats");
+    for r in rows.iter_mut().filter(|r| r.state.starts_with("busy: ")) {
+        if let Some(u) = &r.inst.unit {
+            r.job = crate::host::jobref::load_in(&seats, u);
+        }
+    }
     let space = sys::disk_space(&host.p(conf.runner_root()));
     let mem = std::fs::read_to_string(host.p("/proc/meminfo"))
         .ok()
@@ -296,6 +331,15 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
                 "service": r.service,
                 "state": r.state,
                 "last_job": r.last,
+                "job": r.job.as_ref().map(|j| serde_json::json!({
+                    "name": j.name,
+                    "url": j.url(),
+                    "run_url": j.run_url(),
+                    "run_id": j.run_id,
+                    "run_attempt": j.attempt,
+                    "job_id": j.job_id,
+                    "confirmed": j.job_id.is_some(),
+                })),
             })).collect::<Vec<_>>(),
         });
         println!("{v:#}");
@@ -463,6 +507,14 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         st,
         Some(&paint),
     );
+    let running = running_jobs(&rows);
+    if !running.is_empty() {
+        println!();
+        println!("running jobs:");
+        for l in running {
+            println!("{l}");
+        }
+    }
     if show_jobs > 0 {
         for r in &rows {
             println!();
@@ -821,6 +873,69 @@ pub fn os_update_line(host: &Host, conf: &sys::Conf) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(n: u32, state: &str, job: Option<crate::host::jobref::JobRef>) -> Row {
+        let name = format!("example.A.jl.{n}");
+        Row {
+            inst: Instance {
+                name: name.clone(),
+                home: std::path::PathBuf::from("/nonexistent"),
+                registration: Err("not registered".into()),
+                unit: Some(format!("runyard-runner@{name}.service")),
+            },
+            service: "active (running)".into(),
+            state: state.into(),
+            last: String::new(),
+            jobs: if state.starts_with("busy") {
+                vec![Job {
+                    name: "test (studies)".into(),
+                    started: "2026-12-12 16:21:05Z".into(),
+                    result: None,
+                    finished: None,
+                }]
+            } else {
+                vec![]
+            },
+            job,
+        }
+    }
+
+    #[test]
+    fn running_jobs_show_the_job_page_or_the_run_page_and_idle_runners_nothing() {
+        use crate::host::jobref::JobRef;
+        let j = |id| JobRef {
+            repo: "example/A.jl".into(),
+            run_id: 123,
+            attempt: 1,
+            job_id: id,
+            name: Some("test (studies) - 1.13 - ubuntu-latest".into()),
+        };
+        let rows = vec![
+            row(
+                1,
+                "busy: test (studies) since 2026-12-12 16:21:05Z",
+                Some(j(Some(456))),
+            ),
+            row(
+                2,
+                "busy: test (studies) since 2026-12-12 16:21:05Z",
+                Some(j(None)),
+            ),
+            row(3, "busy: test (studies) since 2026-12-12 16:21:05Z", None),
+            row(4, "idle", None),
+        ];
+        assert_eq!(
+            running_jobs(&rows),
+            vec![
+                "  example/A.jl #1: test (studies) - 1.13 - ubuntu-latest, since 2026-12-12 16:21:05Z",
+                "    https://github.com/example/A.jl/actions/runs/123/job/456",
+                "  example/A.jl #2: test (studies) - 1.13 - ubuntu-latest, since 2026-12-12 16:21:05Z",
+                "    https://github.com/example/A.jl/actions/runs/123 (the run; which of its jobs could not be confirmed)",
+                "  example/A.jl #3: test (studies), since 2026-12-12 16:21:05Z",
+                "    (no address yet: runyard-master looks the job up on GitHub when it starts)",
+            ]
+        );
+    }
 
     #[test]
     fn colors_follow_meaning() {
