@@ -282,6 +282,11 @@ enum HostCmd {
     /// Write what jobs may reach on the network, try it out, and record the result (runners go
     /// online only after a check passed).
     NetworkCheck,
+    /// End the job a runner runs now, all of its processes, and keep the runner online (a
+    /// runner unit of 0.18; the job is reported as failed on GitHub).
+    StopJob {
+        unit: String,
+    },
     /// In a unit with the access lists: A must be refused, B reachable.
     NetProbe {
         #[arg(long)]
@@ -841,6 +846,25 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             host::network::State::Unknown => 1,
         },
         HostCmd::NetProbe { denied, allowed } => host::network::probe(&denied, &allowed),
+        HostCmd::StopJob { unit } => {
+            if !crate::instance::valid_unit(&unit) {
+                return Err(format!("not a runner unit: {unit}"));
+            }
+            match host::jobcg::kill_job(&unit) {
+                Some(n) => {
+                    println!(
+                        "runyard: ended the job of {unit} ({n} process(es)); the runner stays online"
+                    );
+                    0
+                }
+                None => {
+                    eprintln!(
+                        "runyard: {unit} is not running, or not a runner unit of 0.18 (its job is not apart from its listener)"
+                    );
+                    1
+                }
+            }
+        }
         HostCmd::RunnerFollow { release } => {
             host::listener::follow(&host::listener::FollowOpts { release })
         }

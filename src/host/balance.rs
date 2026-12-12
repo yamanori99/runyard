@@ -141,6 +141,8 @@ pub struct Turns {
     held_back: Option<String>,
     /// When to try the network access lists again (uptime).
     next_network: f64,
+    /// The cgroup directories of the runner units seen running (jobcg.rs).
+    cgroups: BTreeMap<String, PathBuf>,
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
@@ -387,6 +389,30 @@ fn network(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     t.next_network = now + wait;
 }
 
+/// Every running runner's job apart from its listener (jobcg.rs), seats or not. Not while an
+/// update or OS maintenance runs (a drain freezes and stops units; their cgroups go).
+fn split(p: &Paths, t: &mut Turns) {
+    if maintenance(p) {
+        return;
+    }
+    let active: Vec<String> = seats::unit_states()
+        .into_iter()
+        .filter(|(_, st)| st == "active")
+        .map(|(u, _)| u)
+        .collect();
+    t.cgroups.retain(|u, d| active.contains(u) && d.is_dir());
+    for u in &active {
+        if !t.cgroups.contains_key(u)
+            && let Some(d) = super::share::unit_cgroup(u)
+        {
+            t.cgroups.insert(u.clone(), d);
+        }
+        if let Some(d) = t.cgroups.get(u) {
+            super::jobcg::place_at(u, d);
+        }
+    }
+}
+
 /// M2-M4 for the online runners. Not while an update or OS maintenance runs.
 fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     if maintenance(p) {
@@ -417,6 +443,7 @@ pub fn main(once: bool) -> i32 {
         network(&p, &mut turns, &mut out);
         refresh_demand(&p, &mut turns, &mut out);
         step(&p, &mut turns, &mut out);
+        split(&p, &mut turns);
         memory(&p, &mut turns, &mut out);
         if once || !super::nap(poll) {
             break;

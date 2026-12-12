@@ -167,7 +167,9 @@ fn own_cgroup() -> Option<std::path::PathBuf> {
     }
     let t = fs::read_to_string("/proc/self/cgroup").ok()?;
     let rel = t.lines().find_map(|l| l.strip_prefix("0::"))?;
-    Some(std::path::Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
+    let own = std::path::Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
+    // in a runner unit split by 0.18, the limits and counters are the unit's
+    Some(super::jobcg::unit_of(&own).to_path_buf())
 }
 
 /// The memory limit in force for this process's unit, in bytes (None: no limit, or unknown).
@@ -282,6 +284,10 @@ pub fn to_stop(procs: &[(i32, i32, String)], main: i32) -> Vec<i32> {
 }
 
 fn stop_job(unit: &str) -> usize {
+    // a unit split by 0.18: its job, all of it, apart from the listener
+    if let Some(n) = super::jobcg::kill_job(unit) {
+        return n;
+    }
     let Some(d) = unit_cgroup(unit) else { return 0 };
     let main: i32 = sys::capture("systemctl", &["show", "-p", "MainPID", "--value", unit])
         .stdout
