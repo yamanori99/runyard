@@ -78,6 +78,7 @@ pub fn recover() -> i32 {
     };
     super::osupdate::after_boot(&p, &mut out);
     super::balance::recover(&p, &mut out);
+    super::inventory::record_hourly(&p, &mut out);
     // A runner left frozen (a stop that died between its freeze and its stop, or a freeze that
     // a stop did not undo) holds its GitHub session but takes no job. Only when nothing that
     // freezes on purpose is under way: no drain state, and the balance lock is free.

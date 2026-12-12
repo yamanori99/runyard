@@ -32,6 +32,8 @@ pub enum Kind {
     Labels,
     /// auto, off, or a size like 6G.
     Memory,
+    /// none, or service:reason,... (host/inventory.rs).
+    Services,
     /// none, or CIDR:reason,... (host/network.rs).
     Networks,
 }
@@ -90,6 +92,15 @@ pub const KEYS: &[Key] = &[
         max: 0,
         kind: Kind::Networks,
         about: "address ranges on the LAN that jobs may reach, each with a reason: CIDR:reason,... (none: the internet only)",
+    },
+    Key {
+        name: "expected-services",
+        var: "RUNYARD_EXPECTED_SERVICES",
+        default: "none",
+        min: 0,
+        max: 0,
+        kind: Kind::Services,
+        about: "services besides a stock Ubuntu Server's that doctor counts as expected, each with a reason: name:reason,... (none: only the stock ones)",
     },
     Key {
         name: "labels",
@@ -214,6 +225,18 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                     k.name
                 )
             }),
+        Kind::Services => crate::host::inventory::parse_expected(v)
+            .map(|a| {
+                if a.is_empty() {
+                    "none".to_string()
+                } else {
+                    a.iter()
+                        .map(|x| format!("{}:{}", x.name, x.reason))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            })
+            .map_err(|e| format!("{}: {e}", k.name)),
         Kind::Networks => crate::host::network::parse_allow(v)
             .map(|a| {
                 if a.is_empty() {

@@ -1010,6 +1010,42 @@ fn direct(c: &mut Check) -> R<()> {
             "an exception with its reason (allow-networks CIDR:reason) opens that address to jobs",
         );
     }
+    // what doctor sees on the host: a runner user's process outside the runners' units fails;
+    // a service nobody declared is unknown until it is declared with a reason
+    must(&format!(
+        "systemd-run --quiet --uid={user} --unit=leak sleep 600 && systemd-run --quiet --unit=stray sleep 600"
+    ))?;
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    let line = doctor
+        .lines()
+        .find(|l| l.contains("] unexpected"))
+        .unwrap_or_default()
+        .to_string();
+    if !line.starts_with("[FAIL")
+        || !line.contains(&format!("runner user {user}"))
+        || !line.contains("outside the runners' units")
+        || !line.contains("stray.service")
+    {
+        return Err(format!(
+            "doctor does not report a runner user's process outside its unit and an undeclared service:\n{doctor}"
+        ));
+    }
+    must(
+        "systemctl stop leak.service && runyard config set expected-services stray:test-only >/dev/null",
+    )?;
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    let line = doctor
+        .lines()
+        .find(|l| l.contains("] unexpected"))
+        .unwrap_or_default()
+        .to_string();
+    if line.contains("stray.service") || line.contains("outside the runners' units") {
+        return Err(format!(
+            "doctor still reports what was stopped or declared:\n{doctor}"
+        ));
+    }
+    must("systemctl stop stray.service && runyard config set expected-services none >/dev/null")?;
+    c.ok("doctor fails on a runner user's process outside the runners' units, reports an undeclared service as unknown, and not once it is declared with a reason (expected-services)");
     // stand-in releases: 2.340.0 stays up, 2.341.0 does not
     for (v, good) in [("2.340.0", true), ("2.341.0", false)] {
         must(&format!(

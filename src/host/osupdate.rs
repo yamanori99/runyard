@@ -180,6 +180,24 @@ pub fn last(p: &Paths) -> Option<(String, String, String)> {
     ))
 }
 
+/// When a cycle last succeeded (unix seconds), from the history.
+pub fn last_ok(p: &Paths) -> Option<i64> {
+    fs::read_to_string(p.os_dir.join("history"))
+        .ok()?
+        .lines()
+        .rev()
+        .find_map(|l| {
+            let mut w = l.split_whitespace();
+            let t = w.next()?;
+            (w.next()? == "ok").then(|| parse_time(t)).flatten()
+        })
+}
+
+/// "2026-12-12T03:04:05Z" to unix seconds.
+fn parse_time(t: &str) -> Option<i64> {
+    super::demand::parse_expiry(&t.replace('T', " ").replace('Z', " UTC"))
+}
+
 fn pending(p: &Paths) -> Option<(String, i64)> {
     let t = fs::read_to_string(p.os_dir.join("pending-reboot")).ok()?;
     let mut w = t.split_whitespace();
@@ -488,6 +506,22 @@ pub fn main(o: Opts) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_success_from_the_history() {
+        let d = std::env::temp_dir().join(format!("runyard-os-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::create_dir_all(&d);
+        let mut p = Paths::get();
+        p.os_dir = d.clone();
+        assert_eq!(last_ok(&p), None);
+        let _ = fs::write(
+            d.join("history"),
+            "1970-01-02T00:00:00Z ok up to date\n1970-01-03T00:00:00Z skipped too little\n1970-01-04T00:00:00Z failed a step\n",
+        );
+        assert_eq!(last_ok(&p), Some(86400));
+        let _ = fs::remove_dir_all(&d);
+    }
 
     fn pl(window: &str, days: &str, offset: i64) -> Plan {
         let (s, l) = parse_window(window).unwrap();
