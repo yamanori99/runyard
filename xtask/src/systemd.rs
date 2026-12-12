@@ -938,7 +938,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\nrm -f probe.txt users.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n./bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nsleep 1000 &\\nsleep 1000\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\nrm -rf probe.txt users.txt tar.txt t x t.tgz\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n./bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nsleep 1000 &\\nsleep 1000\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -1030,7 +1030,20 @@ fn direct(c: &mut Check) -> R<()> {
         wait_for(c, 30, &mut || Ok(sh(&format!("test -s {rd}/probe.txt"))?.0))?;
         must(&format!("cat {rd}/probe.txt; echo; cat {rd}/users.txt"))
     };
+    // tar (GNU tar 1.35 of Ubuntu 26.04) makes nested directories with openat2, which
+    // RestrictSUIDSGID refuses with ENOSYS ("Cannot mkdir: Function not implemented"): seen on a
+    // real host in actions/checkout
+    let untar = |c: &str| -> R<()> {
+        wait_for(c, 30, &mut || Ok(sh(&format!("test -s {rd}/probe.txt"))?.0))?;
+        let t = must(&format!("cat {rd}/tar.txt"))?;
+        if t.trim() != "rc=0" {
+            return Err(format!("a job cannot unpack a tar archive:\n{t}"));
+        }
+        Ok(())
+    };
     let seen = probe("the job's network probe")?;
+    untar("the job's tar")?;
+    c.ok("a job unpacks a tar archive with nested directories (GNU tar's openat2 is not refused)");
     if c.enforced && !seen.contains("192.168.77.1: denied")
         || !seen.contains("198.51.100.1: allowed")
         || !seen.contains("127.0.0.1: allowed")

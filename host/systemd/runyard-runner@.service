@@ -38,7 +38,10 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictSUIDSGID=yes
+# Not RestrictSUIDSGID: systemd refuses openat2 with it (ENOSYS), and GNU tar of Ubuntu 26.04 makes
+# nested directories with openat2 and does not fall back, so actions/checkout and others failed
+# ("Cannot mkdir: Function not implemented"). A set-user-ID file a job makes gives nothing to its
+# own processes (NoNewPrivileges) and is removed with the job's files.
 RestrictRealtime=yes
 LockPersonality=yes
 MemoryMax=85%
