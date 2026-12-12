@@ -26,8 +26,8 @@ fn this_host() -> String {
         .unwrap_or_else(|| "this machine".into())
 }
 
-/// `runyard update --dev`: install the development build of the default branch (the pre-release
-/// `dev`, crate::dist) over this program, after the same checks as a release. Returns the exit
+/// `runyard update --dev`: install the newest development build of the default branch (the pre-release
+/// `dev-<commit>`, crate::dist) over this program, after the same checks as a release. Returns the exit
 /// code and the program's path when it was replaced.
 pub fn dev(st: Style) -> Result<(i32, Option<PathBuf>), String> {
     st.header(&this_host(), "update --dev");

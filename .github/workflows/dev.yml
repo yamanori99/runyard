@@ -1,14 +1,16 @@
 # Development build: after each successful CI (Lint) of a push to main, build runyard as release.yml
-# does (Linux x86-64 musl, macOS aarch64) from that commit, and replace the pre-release `dev` of
-# GitHub Releases with it: runyard-dev-<commit>-<target>.tar.gz, SHA256SUMS and a signed build
-# provenance (artifact attestation). `runyard update --dev` installs it after the same checks as a
-# release (src/dist.rs); `runyard update --host` gives a host the build the machine runs.
-# There is one development build, the latest: the release `dev` keeps only its archives, and its
-# tag moves to the commit. It is a pre-release, so GitHub's "latest release" (what
-# `runyard update` installs) never names it. Nothing is published when main has moved on in the
-# meantime (the next run publishes the newer commit) or when Cargo.toml has no pre-release
-# version (a release commit: release.yml publishes it). Run by hand (workflow_dispatch) it is a
-# dry run: the same builds and checks, nothing is published.
+# does (Linux x86-64 musl, macOS aarch64) from that commit, and publish it as the pre-release
+# dev-<commit, 12 digits>: runyard-dev-<commit>-<target>.tar.gz, SHA256SUMS and a signed build
+# provenance (artifact attestation). `runyard update --dev` installs the newest after the same
+# checks as a release (src/dist.rs); `runyard update --host` gives a host the build the machine
+# runs. One release per build: a published release is immutable on GitHub (its assets and tag
+# cannot change; a deleted release's tag name cannot be used again), so the release is made as a
+# draft with its assets and then published, and the older development builds are deleted with
+# their tags afterwards; only the newest stays. Pre-releases are never GitHub's "latest release"
+# (what `runyard update` installs). Nothing is published when main has moved on in the meantime
+# (the next run publishes the newer commit) or when Cargo.toml has no pre-release version (a
+# release commit: release.yml publishes it). Run by hand (workflow_dispatch) it is a dry run: the
+# same builds and checks, nothing is published.
 name: Development build
 
 on:
@@ -146,7 +148,7 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
-      - name: Replace the release `dev`
+      - name: Publish dev-<commit> and delete the older development builds
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.check.outputs.commit }}
@@ -154,29 +156,26 @@ jobs:
         run: |
           set -euo pipefail
           repo="${GITHUB_REPOSITORY}"
-          # an older build never replaces a newer one
+          tag="dev-${COMMIT:0:12}"
+          # an older build never follows a newer one
           main="$(gh api "repos/${repo}/commits/main" --jq .sha)"
           if [[ "${main}" != "${COMMIT}" ]]; then
             echo "::notice::main moved on to ${main:0:7}; its own run publishes it"
             exit 0
           fi
-          notes="The development build of main at ${COMMIT} (runyard ${VERSION}), built after its CI passed. Not a release: install it with \`runyard update --dev\`, and go back to the latest release with \`runyard update\`. Replaced by the next successful commit of main."
-          if gh release view dev --repo "${repo}" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/${repo}/git/refs/tags/dev" -f sha="${COMMIT}" -F force=true >/dev/null
+          if gh release view "${tag}" --repo "${repo}" >/dev/null 2>&1; then
+            echo "::notice::${tag} is published already"
           else
-            gh release create dev --repo "${repo}" --target "${COMMIT}" --prerelease --latest=false \
-              --title "Development build (main)" --notes "${notes}"
+            notes="The development build of main at ${COMMIT} (runyard ${VERSION}), built after its CI passed. Not a release: install the newest development build with \`runyard update --dev\`, and go back to the latest release with \`runyard update\`. Deleted when a newer development build is published."
+            # a draft with every asset, then published: a published release is immutable
+            gh release create "${tag}" dist/*.tar.gz dist/SHA256SUMS --repo "${repo}" \
+              --draft --prerelease --latest=false --target "${COMMIT}" \
+              --title "Development build ${COMMIT:0:7} (main)" --notes "${notes}"
+            gh release edit "${tag}" --repo "${repo}" --draft=false --prerelease --latest=false
           fi
-          gh release edit dev --repo "${repo}" --prerelease --latest=false \
-            --title "Development build (main)" --notes "${notes}"
-          # the new archives first, then SHA256SUMS that names them, then the old archives go:
-          # whoever reads SHA256SUMS finds the archives it lists
-          gh release upload dev --repo "${repo}" --clobber dist/*.tar.gz
-          gh release upload dev --repo "${repo}" --clobber dist/SHA256SUMS
-          keep="$(cd dist && ls -- *.tar.gz)"
-          gh release view dev --repo "${repo}" --json assets --jq '.assets[].name' | while read -r a; do
-            if [[ "${a}" == runyard-dev-*.tar.gz ]] && ! grep -qxF -- "${a}" <<< "${keep}"; then
-              gh release delete-asset dev "${a}" --repo "${repo}" --yes
-            fi
-          done
-          echo "published the development build of ${COMMIT:0:7}"
+          # the older development builds go, with their tags
+          gh api "repos/${repo}/releases?per_page=100" --jq '.[] | select(.prerelease) | .tag_name' \
+            | grep -E '^dev-[0-9a-f]{12}$' | grep -vxF "${tag}" | while read -r old; do
+              gh release delete "${old}" --repo "${repo}" --yes --cleanup-tag
+            done || true
+          echo "published the development build of ${COMMIT:0:7} as ${tag}"

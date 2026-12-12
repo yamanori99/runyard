@@ -1,6 +1,7 @@
-//! Builds of runyard on GitHub: a release (tag vX.Y.Z), or the development build of the default
-//! branch (the pre-release `dev`, replaced by .github/workflows/dev.yml after each successful CI
-//! of `main`; GitHub's "latest release" never names it). Find one, download a platform's archive
+//! Builds of runyard on GitHub: a release (tag vX.Y.Z), or a development build of the default
+//! branch (a pre-release `dev-<commit, 12 digits>`, published by .github/workflows/dev.yml after
+//! each successful CI of `main`, which then deletes the older ones; GitHub's "latest release"
+//! never names a pre-release). Find one, download a platform's archive
 //! with SHA256SUMS, and check it before anything uses it. An archive is accepted only if (1) its
 //! SHA-256 matches SHA256SUMS of the same release, (2) its build provenance verifies with
 //! `gh attestation verify` (signed in runyard's repository; a development build by dev.yml, from
@@ -64,8 +65,15 @@ fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// The tag of the development build's pre-release.
+/// What a host is told a development build is: dev@<commit>; and the start of the archive's name.
 pub const DEV_TAG: &str = "dev";
+
+/// The tag of the pre-release of the development build of `commit`: dev-<12 digits>. One tag per
+/// build: a published release is immutable on GitHub (its assets and tag cannot change), so a
+/// development build is never replaced in place.
+pub fn dev_release_tag(commit: &str) -> String {
+    format!("{DEV_TAG}-{}", commit.get(..12).unwrap_or(commit))
+}
 
 /// What a host or this machine gets: a release, or the development build of one commit of the
 /// default branch.
@@ -115,36 +123,84 @@ pub fn dev_commit_in(sums: &str, target: &str) -> Option<String> {
     })
 }
 
-/// The commit of the development build published now for `target`.
-pub fn dev_commit(target: &str) -> Result<String, String> {
+/// The tag of the newest development build: the first pre-release named dev-<12 hex digits>
+/// that GitHub lists (newest first). A test points at a file `dev-latest` instead.
+fn latest_dev_tag() -> Result<String, String> {
     let (base, _) = base();
-    let url = format!("{base}/download/{DEV_TAG}/SHA256SUMS");
-    let sums = curl(&[&url]).map_err(|e| {
-        format!("could not download {url} (is a development build published?): {e}")
-    })?;
+    if let Some(dir) = base.strip_prefix("file://") {
+        let f = Path::new(dir).join("dev-latest");
+        return fs::read_to_string(&f)
+            .map(|t| t.trim().to_string())
+            .map_err(|e| format!("no development build is published ({}: {e})", f.display()));
+    }
+    let path = format!("repos/{}/releases?per_page=30", repo());
+    let body = match Captured::gh(&["api", &path]).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => curl(&[
+            "-H",
+            "Accept: application/vnd.github+json",
+            &format!("https://api.github.com/{path}"),
+        ])
+        .map_err(|e| format!("cannot ask GitHub for the development builds: {e}"))?,
+    };
+    let list: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| format!("GitHub's list of releases does not read: {e}"))?;
+    newest_dev_tag(&list).ok_or_else(|| {
+        format!(
+            "no development build is published on https://github.com/{}/releases",
+            repo()
+        )
+    })
+}
+
+/// The first published pre-release named dev-<12 hex digits> in a list of releases.
+pub fn newest_dev_tag(list: &serde_json::Value) -> Option<String> {
+    list.as_array()?.iter().find_map(|r| {
+        let t = r.get("tag_name")?.as_str()?;
+        let pre = r.get("prerelease")?.as_bool()?;
+        let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
+        let digits = t.strip_prefix("dev-")?;
+        (pre && !draft
+            && digits.len() == 12
+            && digits.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
+        .then(|| t.to_string())
+    })
+}
+
+/// The commit of the development build `tag` for `target`, from its SHA256SUMS.
+fn commit_of_dev(tag: &str, target: &str) -> Result<String, String> {
+    let (base, _) = base();
+    let url = format!("{base}/download/{tag}/SHA256SUMS");
+    let sums = curl(&[&url]).map_err(|e| format!("could not download {url}: {e}"))?;
     dev_commit_in(&String::from_utf8_lossy(&sums), target)
-        .ok_or_else(|| format!("{url} lists no development build for {target}"))
+        .filter(|c| dev_release_tag(c) == tag)
+        .ok_or_else(|| format!("{url} lists no development build for {target} of its commit"))
+}
+
+/// The commit of the newest development build for `target`.
+pub fn dev_commit(target: &str) -> Result<String, String> {
+    commit_of_dev(&latest_dev_tag()?, target)
 }
 
 /// What this program gives a host: its own release, or, as a development build, the published
 /// development build of the commit it was built from (a host never builds runyard). Err says why
-/// not: a development build of another commit than the published one.
+/// not: no development build of its commit is published (only the newest is kept).
 pub fn own_build() -> Result<Build, String> {
     if is_release_build() {
         return Ok(Build::Release(own_tag()));
     }
     let me = env!("RUNYARD_VERSION_LONG");
     let mine = crate::update::BUILT_FROM;
-    let published = dev_commit(HOST_TARGET)?;
-    if mine == published {
-        Ok(Build::Dev(published))
-    } else {
-        Err(format!(
-            "this runyard is a development build ({me}), and the development build published now is {}, so there is none of this one to give the host. \
-             Take the published one first (runyard update --dev), or the latest release (runyard update)",
-            short(&published)
-        ))
+    if valid_commit(mine) && commit_of_dev(&dev_release_tag(mine), HOST_TARGET).is_ok() {
+        return Ok(Build::Dev(mine.to_string()));
     }
+    let newest = dev_commit(HOST_TARGET)
+        .map(|c| format!("the newest is {}", short(&c)))
+        .unwrap_or_else(|e| e);
+    Err(format!(
+        "this runyard is a development build ({me}) whose build is not published ({newest}), so there is none of it to give the host. \
+         Take the newest first (runyard update --dev), or the latest release (runyard update)"
+    ))
 }
 
 /// Is `t` a tag vX.Y.Z?
@@ -248,9 +304,13 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
 
 /// Download the archive of `target` of `build` and check it. `say` reports progress.
 pub fn fetch_build(build: &Build, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, String> {
+    let dev_tag = match build {
+        Build::Dev(c) => dev_release_tag(c),
+        Build::Release(_) => String::new(),
+    };
     let tag = match build {
         Build::Release(t) => t.as_str(),
-        Build::Dev(c) if valid_commit(c) => DEV_TAG,
+        Build::Dev(c) if valid_commit(c) => dev_tag.as_str(),
         Build::Dev(c) => return Err(format!("'{c}' is not a commit")),
     };
     let (base, provenance) = base();
@@ -275,16 +335,16 @@ pub fn fetch_build(build: &Build, target: &str, say: &dyn Fn(&str)) -> Result<Fe
     let get = |name: &str| -> Result<Vec<u8>, String> {
         curl(&[&url(name)]).map_err(|e| format!("could not download {}: {e}", url(name)))
     };
-    // SHA256SUMS first: the development build is replaced in place, its new archive uploaded
-    // before SHA256SUMS names it, and the old one deleted after (dev.yml)
-    let sums = String::from_utf8_lossy(&get("SHA256SUMS")?).to_string();
-    let want = listed_sum(&sums, &archive).ok_or_else(|| match build {
+    let sums = String::from_utf8_lossy(&get("SHA256SUMS").map_err(|e| match build {
         Build::Dev(c) => format!(
-            "the development build is no longer the one of {} (SHA256SUMS of {tag} lists no {archive}); take the current one first: runyard update --dev",
+            "the development build of {} is no longer published (only the newest is kept; take it with runyard update --dev): {e}",
             short(c)
         ),
-        Build::Release(_) => format!("SHA256SUMS of {tag} lists no {archive}"),
-    })?;
+        Build::Release(_) => e,
+    })?)
+    .to_string();
+    let want = listed_sum(&sums, &archive)
+        .ok_or_else(|| format!("SHA256SUMS of {tag} lists no {archive}"))?;
     let bytes = get(&archive)?;
     let got = sha256_hex(&bytes);
     if got != want {
@@ -495,6 +555,16 @@ mod tests {
             None
         );
         assert!(!valid_commit("0123456"));
+        assert_eq!(dev_release_tag(c), "dev-0123456789ab");
+        let list = serde_json::json!([
+            {"tag_name": "dev-ffffffffffff", "prerelease": true, "draft": true},
+            {"tag_name": "dev", "prerelease": true, "draft": false},
+            {"tag_name": "v0.21.0", "prerelease": false, "draft": false},
+            {"tag_name": "dev-0123456789ab", "prerelease": true, "draft": false},
+            {"tag_name": "dev-aaaaaaaaaaaa", "prerelease": true, "draft": false}
+        ]);
+        assert_eq!(newest_dev_tag(&list).as_deref(), Some("dev-0123456789ab"));
+        assert_eq!(newest_dev_tag(&serde_json::json!([])), None);
     }
 
     #[test]
