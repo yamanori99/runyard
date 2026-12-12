@@ -492,6 +492,7 @@ pub fn run(file: &Path) -> i32 {
                     token,
                     "--removal-token-file",
                     removal_token,
+                    "--from-sync",
                 ];
                 if let Some(l) = labels {
                     a.extend(["--labels", l]);

@@ -4,6 +4,10 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+
+- `sync --apply` no longer prints, for each repository it adds, the hint to set `CI_RUNS_ON` by hand: sync sets it itself.
+
 ## [0.16.0] - 2026-12-12
 
 ### Changed

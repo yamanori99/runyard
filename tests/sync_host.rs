@@ -142,6 +142,7 @@ fn a_full_job_runs_detached_and_in_order() {
     );
     assert!(
         steps.lines().any(|l| l.starts_with("add o/r --instance r --count 3 --token-file ")
+            && l.contains(" --from-sync")
             && l.contains("[--token-file=REGTOKENAAAAAAAAAAAAAAAA] [--removal-token-file=RMTOKENBBBBBBBBBBBBBBBBBB]")),
         "add got both tokens through files: {steps}"
     );

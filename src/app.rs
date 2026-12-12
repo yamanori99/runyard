@@ -420,6 +420,9 @@ struct AddArgs {
     /// Read the removal token for scaling down from this private file and delete it (used by --host).
     #[arg(long, value_name = "FILE", hide = true)]
     removal_token_file: Option<PathBuf>,
+    /// Used by sync, which sets CI_RUNS_ON itself.
+    #[arg(long, hide = true)]
+    from_sync: bool,
     /// How many runners this repository gets here (instances <name>-1 ... <name>-N). Run again
     /// with another number to scale up or down (idle runners are removed). Default: the host's
     /// limit on concurrent jobs (runyard config get max-concurrent-jobs).
@@ -552,6 +555,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 count: a.count,
                 reregister: a.reregister,
                 allow_public: a.allow_public,
+                from_sync: a.from_sync,
             },
         ),
         Cmd::Status(s) => status::run(&host, s.json, s.jobs, s.verbose),

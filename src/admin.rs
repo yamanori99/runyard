@@ -22,6 +22,8 @@ pub struct AddOpts {
     /// Runners for this repository (instances <base>-1 ... <base>-N). None: the host's limit on
     /// concurrent jobs, so that one busy repository can use every slot.
     pub count: Option<u32>,
+    /// Run by `sync`, which sets CI_RUNS_ON itself: no hint about it.
+    pub from_sync: bool,
 }
 
 /// Lab runners do not serve public repositories (see visibility.rs).
@@ -270,7 +272,9 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         o.target.display(),
         crate::slots::limit(&conf).unwrap_or(2)
     );
-    if let Target::Repo { owner, repo } = &o.target {
+    if let Target::Repo { owner, repo } = &o.target
+        && !o.from_sync
+    {
         println!(
             "runyard: to send this repository's jobs here, set its variable CI_RUNS_ON (README section 2.1):"
         );
