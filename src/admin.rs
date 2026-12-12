@@ -422,7 +422,8 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
         }
         println!("runyard: thawed {unit}: it was frozen and could take no job");
     }
-    // --no-block: the runner first waits offline for a free job slot (host/seats.rs)
+    // --no-block: without a free job slot the start is skipped and the runner stays on standby
+    // (host/seats.rs)
     let o = sys::capture("systemctl", &["--no-block", "start", unit]);
     if !o.ok {
         return Err(format!(
@@ -444,13 +445,16 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
             println!("runyard: {unit} is enabled and {} ({})", s.active, s.sub);
             return Ok(());
         }
-        if s.active == "activating" && s.sub == "start-pre" {
+        let queued = queued_jobs(unit);
+        if s.active == "inactive"
+            && queued.iter().all(|j| !j.starts_with(unit))
+            && crate::host::seats::is_standby(unit)
+        {
             println!(
-                "runyard: {unit} is enabled and waits offline for a free job slot (every slot of this host is taken by an online runner); it goes online when one is free"
+                "runyard: {unit} is enabled and on standby, offline until a job slot is free for it (every slot of this host is taken by an online runner); the allocator starts it then"
             );
             return Ok(());
         }
-        let queued = queued_jobs(unit);
         let starting = s.active == "activating" || queued.iter().any(|j| j.starts_with(unit));
         let waited = begun.elapsed().as_secs_f64();
         if starting && waited < wait {

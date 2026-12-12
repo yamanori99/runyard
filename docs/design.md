@@ -146,7 +146,7 @@ The hosts install the release binary (0.17.0); a development build is built on t
 
 | Item | How to check |
 |---|---|
-| Seats (0.8.0): runners beyond the limit wait offline in `ExecStartPre` and take turns; lowering the limit cuts no job | run on a host with more runners than seats |
+| Seats (0.8.0; 0.18: on standby with the unit stopped, one allocator): runners beyond the limit stay offline and take turns; lowering the limit cuts no job | run on a host with more runners than seats |
 | `sync --apply` as a transient unit on a real host | run it against a test declaration |
 | The runner passes `GITHUB_WORKSPACE`, `GITHUB_EVENT_PATH` etc. to the hooks (in the source, hooks run through the same mechanism as ordinary script steps) | run a job on the machine and read the hook log |
 | `runner-hardening.conf` (NoNewPrivileges, PrivateTmp, MemoryMax) does not break the runner or setup-* | run a job on the machine |

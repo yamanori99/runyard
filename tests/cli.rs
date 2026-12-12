@@ -1458,8 +1458,8 @@ fn a_runner_waiting_for_a_seat_is_shown_and_not_a_failure() {
     f.tool(
         "systemctl",
         r#"case "$1" in
-  show) if [ "$2" = runyard-balance.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=activating\nSubState=start-pre\n'; fi ;;
-  is-active) if [ "$2" = -q ]; then [ "$3" = runyard-balance.service ]; exit; fi; if [ "$2" = runyard-balance.service ]; then echo active; exit 0; fi; echo activating; exit 3 ;;
+  show) if [ "$2" = runyard-balance.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=inactive\nSubState=dead\n'; fi ;;
+  is-active) if [ "$2" = -q ]; then [ "$3" = runyard-balance.service ]; exit; fi; if [ "$2" = runyard-balance.service ]; then echo active; exit 0; fi; echo inactive; exit 3 ;;
 esac"#,
     );
     f.tool("pgrep", "exit 1");
@@ -1524,7 +1524,7 @@ esac"#,
         "{out}"
     );
     fs::remove_file(&demand).unwrap();
-    // a unit that is activating without waiting for a seat is not mistaken for one
+    // a unit that is stopped without being on standby is not mistaken for one
     fs::remove_file(f.root().join(format!("run/runyard-seats/wait.{unit}"))).unwrap();
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(!out.contains("waiting for a seat"), "{out}");
@@ -1534,7 +1534,7 @@ esac"#,
     f.tool(
         "systemctl",
         r#"case "$1" in
-  show) printf 'ActiveState=activating\nSubState=start-pre\n' ;;
+  show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
   is-active) if [ "$2" = -q ]; then exit 1; fi; echo inactive; exit 3 ;;
 esac"#,
     );

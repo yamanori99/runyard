@@ -238,8 +238,10 @@ enum HostCmd {
         #[arg(long)]
         org: bool,
     },
-    /// A runner unit's ExecStartPre: wait offline until the unit holds a seat (a free job slot).
-    SeatWait {
+    /// A runner unit's ExecCondition: take a seat (a free job slot) if one is for the unit, else
+    /// leave it on standby (exit 1: systemd skips the start). `seat-wait` is the name before 0.18.
+    #[command(alias = "seat-wait")]
+    SeatCheck {
         unit: String,
     },
     /// The unit of sync-start.
@@ -760,7 +762,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             }
         }
         HostCmd::SyncStart { file, no_follow } => host::sync_job::start(&file, !no_follow),
-        HostCmd::SeatWait { unit } => host::seats::wait(&unit),
+        HostCmd::SeatCheck { unit } => host::seats::check(&unit),
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
         HostCmd::SyncCancel => host::sync_job::cancel(),

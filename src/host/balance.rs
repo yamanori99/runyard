@@ -1,21 +1,26 @@
-//! Turns: while runners wait offline for a seat (seats.rs), an online runner that has had no job
-//! for a while gives its seat up and queues again, so every repository gets runners online in turn.
+//! The allocator: it gives this host's seats (job slots) to its runners. It is the only process
+//! that waits for seats; a runner without one is on standby, its unit stopped (seats.rs).
 //!
-//! Seats keep the number of online runners at the limit on concurrent jobs; which runners hold them
-//! is decided here. Every POLL seconds: if runners wait and every seat is taken, the online runner
-//! that has been idle longest (at least DWELL seconds, and not of the repository first in the
-//! queue) is stopped the safe way (drain::stop_idle_single: frozen, checked again, then stopped; a
-//! runner handed a job in that moment keeps it) and started again at once, so it waits at the end
-//! of the queue. A stop is a normal service stop: the runner ends its session with GitHub and starts
-//! a new one when its turn comes; its registration is untouched.
+//! Every POLL seconds:
 //!
-//! When the limit is lowered (`config set max-concurrent-jobs`, or `sync`), more runners hold
-//! seats than the limit allows: idle ones give their seats up one by one, longest idle first, and
-//! queue again; a runner with a job keeps its seat until the job ends. No job is cut.
+//! - A free seat goes to a runner on standby, in the order of runyard_sched::seats::ranked (with
+//!   the demand: repositories with jobs queued first). The allocator keeps the seat for it (a
+//!   grant) and starts its unit; the unit's ExecCondition takes the seat.
+//! - With every seat taken, runyard_sched::seats::decide may move one: from an idle runner to a
+//!   runner on standby of a repository that needs it (the demand: queued jobs; without it, what
+//!   the host shows: a repository whose runners online are all busy, or one with no runner online
+//!   for a while). The idle runner is stopped the safe way (drain::stop_idle_single: frozen,
+//!   checked again, then stopped; a runner handed a job in that moment keeps it) and goes on
+//!   standby; the seat is granted to the runner the decision names, which is started. A stop is
+//!   a normal service stop: the runner ends its session with GitHub and starts a new one when its
+//!   turn comes; its registration is untouched.
+//! - When the limit is lowered (`config set max-concurrent-jobs`, or `sync`), more runners hold
+//!   seats than the limit allows: idle ones give their seats up one by one, longest idle first,
+//!   and go on standby; a runner with a job keeps its seat until the job ends. No job is cut.
 //!
 //! Nothing is changed while an update or OS maintenance runs. Before 0.8.0 this loop paused idle
-//! runners in /var/lib/runyard/paused; such runners are started again (they then wait for a
-//! seat like the others).
+//! runners in /var/lib/runyard/paused; such runners are started again (they then take a seat or
+//! go on standby like the others).
 
 use super::{Out, Paths, demand, drain, seats};
 use crate::sys;
@@ -238,12 +243,38 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
     t.last_busy
         .retain(|u, _| holders.iter().any(|(h, _)| h == u));
-    let waiters = seats::waiters(&d, &states);
     let known = t
         .demand
         .as_ref()
         .and_then(|s| s.fresh(demand::now_epoch()))
         .cloned();
+    // free seats (not held, not granted) go to runners on standby; under the seats' lock, so that
+    // a runner started by hand meanwhile is counted
+    let waiters = {
+        let Some(_l) = seats::lock(&d) else { return };
+        let holders = seats::holders(&d, &seats::unit_states());
+        let granted = seats::grants(&d);
+        let waiters: Vec<(String, f64)> = seats::waiters(&d, &states)
+            .into_iter()
+            .filter(|(u, _)| !granted.iter().any(|(g, _)| g == u))
+            .filter(|(u, _)| states.contains_key(u) || seats::exists(&d, u))
+            .collect();
+        let free = (limit as usize).saturating_sub(holders.len() + granted.len());
+        if free > 0 && !waiters.is_empty() {
+            let order = seats::ranked(&waiters, &holders, known.as_ref());
+            for u in order.iter().take(free) {
+                seats::grant(&d, u);
+                let _ = sys::capture("systemctl", &["--no-block", "start", u]);
+                out.line(&format!("{u} takes a free job slot: going online"));
+            }
+            return;
+        }
+        if !granted.is_empty() {
+            // a runner is being started for a seat: look again once it is online
+            return;
+        }
+        waiters
+    };
     let started: BTreeSet<String> = holders
         .iter()
         .filter(|(u, _)| states.get(u).map(String::as_str) == Some("active"))
@@ -270,7 +301,11 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     let u = decision.unit().to_string();
     if drain::stop_idle_single(p, &u, &mut Quiet) {
         seats::release(&d, &u);
-        let _ = sys::capture("systemctl", &["--no-block", "start", &u]);
+        seats::standby(&d, &u);
+        if let Some(to) = decision.to() {
+            seats::grant(&d, to);
+            let _ = sys::capture("systemctl", &["--no-block", "start", to]);
+        }
         out.line(&format!("{u} {decision}"));
     }
 }
