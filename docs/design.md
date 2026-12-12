@@ -135,6 +135,10 @@ GitHub removes a self-hosted runner after 14 days without a connection, runs a s
 
 A check for each failure we know finds only those. So `doctor` sorts what it sees against what is expected (an allowlist), and reports everything else as unknown instead of passing over it; there is no setting that silences a finding, only a declaration of an expected service with its reason. What crosses a boundary runyard keeps (a runner user's process outside its unit, sudo for a runner user) fails. The sorting is a pure function in `runyard-sched` (`inventory`), tested with invariants: nothing the list does not name is ever expected. A single look misses what grows slowly, so a summary of each hourly look is kept for a week, and `doctor` reports what appeared and what kept growing while no job ran. Listening sockets are not sorted separately: a job's are inside its unit, whose network lists (§2.15) keep the LAN out in both directions.
 
+### 2.18 The job apart from its runner (0.18)
+
+The unit of a runner holds its listener (its session with GitHub) and its job. A limit on the unit alone treats them as one: a job that runs out of memory could take the listener with it (systemd's default `OOMPolicy=stop` stops the unit), and only the whole job could be stopped by finding its processes. So the unit delegates its cgroup: systemd starts the listener in `listener` (`DelegateSubgroup=`), and the allocator, as root, moves whatever the listener starts into `job` (root-owned, `memory.oom.group=1`). The unit's limits (the share, the budget, tasks, the network lists) still hold for both together. Jobs get no write access to cgroups (`ProtectControlGroups=yes`): a writable delegated tree (`ProtectControlGroups=private`) would let the job move itself back into `listener`. The cost is that a process the job starts stays in `listener` until the next look (2 s). Not done: per-process limits inside a job, and a longer grace on stop than `TimeoutStopSec`.
+
 ## 3. Verified and unverified items
 
 ### 3.1 Checked against primary sources (2026-12-11)

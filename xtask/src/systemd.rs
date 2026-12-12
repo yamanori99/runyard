@@ -927,7 +927,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\nrm -f probe.txt users.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\nsleep infinity\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\nrm -f probe.txt users.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n./bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nsleep 1000 &\\nsleep 1000\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -961,6 +961,54 @@ fn direct(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("a runner registered for runyard to keep its version runs Runner.Listener directly (no runsvc.sh, no node), stopped with SIGINT, not restarted after 1, 5 or 7");
+    // the job apart from the listener: the allocator moves what the listener started into "job"
+    let props = must(&format!(
+        "systemctl show -p Delegate -p OOMPolicy -p ControlGroup {unit}"
+    ))?;
+    if !props.contains("Delegate=yes") || !props.contains("OOMPolicy=continue") {
+        return Err(format!("{unit} does not delegate its cgroup:\n{props}"));
+    }
+    let cg = format!(
+        "/sys/fs/cgroup{}",
+        props
+            .lines()
+            .find_map(|l| l.strip_prefix("ControlGroup="))
+            .unwrap_or_default()
+    );
+    let procs = |sub: &str| -> R<String> {
+        must(&format!(
+            "for p in $(cat {cg}/{sub}/cgroup.procs 2>/dev/null); do cat /proc/$p/comm; done | sort | tr '\\n' ' '"
+        ))
+    };
+    wait_for("the stand-in listener started its worker", 30, &mut || {
+        Ok(procs("listener")?.contains("Runner.Worker"))
+    })?;
+    must("/root/runyard host balance --once >/dev/null 2>&1 || true")?;
+    let (l, j) = (procs("listener")?, procs("job")?);
+    // (the stand-in listener's own `sleep 1` may be in either for a moment)
+    if !l.contains("Runner.Listener") || l.contains("Runner.Worker") || !j.contains("Runner.Worker")
+    {
+        return Err(format!(
+            "the job was not moved apart from the listener: listener: {l}; job: {j}"
+        ));
+    }
+    let restarts = must(&format!("systemctl show -p NRestarts --value {unit}"))?;
+    must(&format!("/root/runyard host stop-job {unit}"))?;
+    wait_for("the job's processes end", 10, &mut || {
+        Ok(procs("job")?.trim().is_empty())
+    })?;
+    let after = must(&format!("systemctl show -p NRestarts --value {unit}"))?;
+    if !running()?.contains(&unit)
+        || procs("listener")?.trim() != "Runner.Listener"
+        || after != restarts
+    {
+        return Err(format!(
+            "ending the job took the listener with it: {}; restarts {restarts} -> {after}",
+            procs("listener")?
+        ));
+    }
+    c.ok("the runner unit keeps its job apart from its listener: the allocator moves Runner.Worker and its children into the subgroup job; ending the job (host stop-job, as M4 does) kills all of it and the listener stays online without a restart");
+    c.not_here("the kernel kills the whole job, not the listener, when the unit runs out of memory (memory.oom.group, OOMPolicy=continue), and protects the listener's memory (memory.low): this container has no memory controller; verify on a real host");
     // what a job sees and reaches
     let probe = |c: &str| -> R<String> {
         wait_for(c, 30, &mut || Ok(sh(&format!("test -s {rd}/probe.txt"))?.0))?;

@@ -15,6 +15,12 @@ After=runyard-clock-boot.service runyard-clock.service network-online.target
 # ExecStart, User and WorkingDirectory: instance.conf
 KillMode=control-group
 KillSignal=SIGTERM
+# The job apart from the listener (0.18, src/host/jobcg.rs): systemd starts the listener in the
+# subgroup "listener"; runyard's allocator moves what it starts into "job". When the kernel kills
+# for lack of memory it kills the job, all of it, and the runner stays online (OOMPolicy).
+Delegate=yes
+DelegateSubgroup=listener
+OOMPolicy=continue
 TimeoutStopSec=5min
 NoNewPrivileges=yes
 PrivateTmp=yes

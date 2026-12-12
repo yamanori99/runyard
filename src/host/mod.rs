@@ -11,6 +11,7 @@ pub mod embedded;
 pub mod hooks;
 pub mod instances;
 pub mod inventory;
+pub mod jobcg;
 pub mod keepalive;
 pub mod listener;
 pub mod maint;
