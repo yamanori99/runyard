@@ -691,8 +691,11 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
     let mut chk = check_unit_active("runyard-master.service", name);
     if chk.level == Level::Ok {
         let d = crate::host::demand::load(&host.p("/run/runyard-seats/demand.json"));
-        let (how, problem) =
-            crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
+        let (how, problem) = crate::host::demand::summary(
+            d.as_ref(),
+            crate::host::demand::now_epoch(),
+            crate::host::demand::load_started(&host.p("/run/runyard-seats/master.started")),
+        );
         chk.detail = format!(
             "at most {limit} runners online (one per job that may run); runyard-master.service active; seats go {how}"
         );

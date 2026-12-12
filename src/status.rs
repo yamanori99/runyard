@@ -407,8 +407,11 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     println!("{}", if warn { st.yellow(&line) } else { line });
     if crate::host::master::enabled(&conf).is_some() {
         let d = crate::host::demand::load(&host.p("/run/runyard-seats/demand.json"));
-        let (line, problem) =
-            crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
+        let (line, problem) = crate::host::demand::summary(
+            d.as_ref(),
+            crate::host::demand::now_epoch(),
+            crate::host::demand::load_started(&host.p("/run/runyard-seats/master.started")),
+        );
         let line = format!("seats: {line}");
         println!("{}", if problem { st.yellow(&line) } else { line });
         if let Some(u) =
