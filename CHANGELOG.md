@@ -14,6 +14,10 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 - The `lab-runner` command (the same program as `runyard`, under its name before 0.8.0), and the fallback to a checkout at `~/lab-runners` or `$LAB_RUNNERS_DIR`.
 
+### Fixed
+
+- A runner that waits for a seat already has the memory limit of a job, not the limit of the unit file (85 % of the host) until it first takes a seat. The limit was always set before a job could start; the old value only read as if memory were not divided.
+
 ## [0.15.0] - 2026-12-12
 
 ### Added

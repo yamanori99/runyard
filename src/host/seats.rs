@@ -203,6 +203,13 @@ pub fn wait(unit: &str) -> i32 {
             0o644,
         );
     }
+    // The limits of a job, already while the unit waits: they are set again when it takes its
+    // seat (the settings may change meanwhile), but a waiting unit then never shows the limit of
+    // the unit file, which reads as if nothing were divided.
+    {
+        let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+        let _ = super::share::apply(unit, &conf);
+    }
     let mut told = false;
     loop {
         {
