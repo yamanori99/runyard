@@ -23,16 +23,16 @@ impl U {
         s.set("enabled", UNITS);
         s.set("active", UNITS);
         let journal =
-            "lab-runner-update.service: Main process exited, code=exited, status=1/FAILURE\n";
-        s.set("journal-lab-runner-update", journal);
-        s.set("journal-lab-runner-update.service", journal);
+            "runyard-update.service: Main process exited, code=exited, status=1/FAILURE\n";
+        s.set("journal-runyard-update", journal);
+        s.set("journal-runyard-update.service", journal);
         for (k, v) in [
-            ("LAB_RUNNER_LOCK", "bootstrap.pid"),
-            ("LAB_RUNNER_UPDATE_BOOTSTRAP", "bin/bootstrap"),
-            ("LAB_RUNNER_UPDATE_OUT", "log/update.out"),
-            ("LAB_RUNNER_UPDATE_RESULT", "state/result"),
-            ("LAB_RUNNER_DRAIN_DIR", "state/maintenance"),
-            ("LAB_RUNNER_DRAIN_LEGACY_DIR", "run"),
+            ("RUNYARD_LOCK", "bootstrap.pid"),
+            ("RUNYARD_UPDATE_BOOTSTRAP", "bin/bootstrap"),
+            ("RUNYARD_UPDATE_OUT", "log/update.out"),
+            ("RUNYARD_UPDATE_RESULT", "state/result"),
+            ("RUNYARD_DRAIN_DIR", "state/maintenance"),
+            ("RUNYARD_DRAIN_LEGACY_DIR", "run"),
         ] {
             let p = s.s(v);
             s.setenv(k, &p);
@@ -262,9 +262,5 @@ fn a_host_left_by_an_interrupted_old_update() {
     );
     u.0.set("timer-installed", "");
     let r = u.update(&[], &[("SILENT", "1")]);
-    assert!(
-        r.out.contains("lab-runner-recover.timer starts"),
-        "{}",
-        r.out
-    );
+    assert!(r.out.contains("runyard-recover.timer starts"), "{}", r.out);
 }

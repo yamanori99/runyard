@@ -3,9 +3,9 @@
 # It cannot be part of the program, because it builds it. Run as root; host/run-update.sh and
 # host/bootstrap.sh call it. Rust is installed into a temporary directory with the official
 # rustup-init (checked against its published SHA-256) and deleted afterwards, so the host keeps no
-# toolchain. The build goes to /opt/lab-runner/build/lab-runner and is skipped when that file was
+# toolchain. The build goes to /opt/runyard/build/runyard and is skipped when that file was
 # built from the same source. Nothing in use is replaced here: the program becomes the host's
-# runyard (and lab-runner) only when the bootstrap switches to its release, with the runners drained.
+# runyard (and runyard) only when the bootstrap switches to its release, with the runners drained.
 # Prints the path of the program on its last line.
 #   usage: sudo bash host/install-cli.sh [--force]
 set -euo pipefail
@@ -18,13 +18,13 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -f "${repo}/Cargo.toml" && -d "${repo}/src" ]]; then
   manifest="${repo}/Cargo.toml" bin=runyard sources=(src host build.rs Cargo.toml Cargo.lock)
 elif [[ -f "${repo}/cli/Cargo.toml" ]]; then
-  manifest="${repo}/cli/Cargo.toml" bin=lab-runner sources=(cli host)
+  manifest="${repo}/cli/Cargo.toml" bin=runyard sources=(cli host)
 else
   die "${repo}/Cargo.toml missing; is ${repo} a full checkout? (git -C ${repo} sparse-checkout disable)"
 fi
-out_dir=/opt/lab-runner/build
-out="${out_dir}/lab-runner"
-install -d -m 0755 /opt/lab-runner "${out_dir}"
+out_dir=/opt/runyard/build
+out="${out_dir}/runyard"
+install -d -m 0755 /opt/runyard "${out_dir}"
 # One build at a time (two updates started together).
 exec 8> "${out_dir}/.lock"
 flock 8
@@ -44,7 +44,7 @@ if ! command -v cc >/dev/null 2>&1; then
     || die "could not install gcc; nothing was changed"
 fi
 
-tmp="$(mktemp -d /var/tmp/lab-runner-build.XXXXXXXX)"
+tmp="$(mktemp -d /var/tmp/runyard-build.XXXXXXXX)"
 trap 'chmod -R u+w "${tmp}" 2>/dev/null; rm -rf "${tmp}"' EXIT
 export RUSTUP_HOME="${tmp}/rustup" CARGO_HOME="${tmp}/cargo" CARGO_TARGET_DIR="${tmp}/target" CARGO_NET_RETRY=5 RUSTUP_MAX_RETRIES=5
 # What rustup-init and cargo print goes to a log, shown only when a step fails.

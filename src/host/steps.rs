@@ -31,7 +31,7 @@ impl Ui {
         let no_color = std::env::var_os("NO_COLOR").is_some();
         let term = std::env::var("TERM").unwrap_or_default();
         // Set by `runyard update`, whose view of the output is a terminal.
-        let forced = std::env::var("LAB_RUNNER_FORCE_COLOR").as_deref() == Ok("1");
+        let forced = std::env::var("RUNYARD_FORCE_COLOR").as_deref() == Ok("1");
         let color = !no_color && ((tty && !term.is_empty() && term != "dumb") || forced);
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()

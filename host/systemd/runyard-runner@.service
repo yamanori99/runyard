@@ -8,8 +8,8 @@
 # hardening that runyard before 0.10 put into a drop-in (runner-hardening.conf).
 [Unit]
 Description=GitHub Actions runner %i (runyard)
-Wants=lab-runner-clock-boot.service network-online.target
-After=lab-runner-clock-boot.service lab-runner-clock.service network-online.target
+Wants=runyard-clock-boot.service network-online.target
+After=runyard-clock-boot.service runyard-clock.service network-online.target
 
 [Service]
 # ExecStart, User and WorkingDirectory: instance.conf
@@ -25,7 +25,7 @@ IOWeight=100
 Restart=on-failure
 RestartSec=60s
 # Online only with a free job slot: wait offline for a seat first (src/host/seats.rs).
-ExecStartPre=+/opt/lab-runner/current/bin/lab-runner host seat-wait %n
+ExecStartPre=+/opt/runyard/current/bin/runyard host seat-wait %n
 TimeoutStartSec=infinity
 
 [Install]

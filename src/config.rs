@@ -1,4 +1,4 @@
-//! `runyard config list|get|set`: the host's settings in /etc/lab-runner/lab-runner.conf.
+//! `runyard config list|get|set`: the host's settings in /etc/runyard/runyard.conf.
 //! Values are checked before they are written; the file is replaced in one rename and keeps its
 //! owner and mode. The hooks read the file at the start of every job, so a change applies to the
 //! next job without restarting anything; jobs that are running are not affected.
@@ -37,7 +37,7 @@ pub enum Kind {
 pub const KEYS: &[Key] = &[
     Key {
         name: "max-concurrent-jobs",
-        var: "LAB_RUNNER_MAX_CONCURRENT_JOBS",
+        var: "RUNYARD_MAX_CONCURRENT_JOBS",
         default: "2",
         min: 0,
         max: 16,
@@ -46,7 +46,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "slot-wait-seconds",
-        var: "LAB_RUNNER_SLOT_WAIT_SECONDS",
+        var: "RUNYARD_SLOT_WAIT_SECONDS",
         default: "60",
         min: 0,
         max: 3600,
@@ -55,7 +55,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "min-free-gib",
-        var: "LAB_RUNNER_MIN_FREE_GIB",
+        var: "RUNYARD_MIN_FREE_GIB",
         default: "20",
         min: 1,
         max: 10000,
@@ -64,7 +64,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "pause-when-full",
-        var: "LAB_RUNNER_PAUSE_WHEN_FULL",
+        var: "RUNYARD_PAUSE_WHEN_FULL",
         default: "on",
         min: 0,
         max: 0,
@@ -73,7 +73,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "memory-per-job",
-        var: "LAB_RUNNER_MEMORY_PER_JOB",
+        var: "RUNYARD_MEMORY_PER_JOB",
         default: "auto",
         min: 0,
         max: 0,
@@ -82,7 +82,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "labels",
-        var: "LAB_RUNNER_LABELS",
+        var: "RUNYARD_LABELS",
         default: "lab",
         min: 0,
         max: 0,
@@ -91,7 +91,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "os-update",
-        var: "LAB_RUNNER_OS_UPDATE",
+        var: "RUNYARD_OS_UPDATE",
         default: "on",
         min: 0,
         max: 0,
@@ -100,7 +100,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "os-update-window",
-        var: "LAB_RUNNER_OS_UPDATE_WINDOW",
+        var: "RUNYARD_OS_UPDATE_WINDOW",
         default: crate::host::osupdate::DEFAULT_WINDOW,
         min: 0,
         max: 0,
@@ -109,7 +109,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "os-update-days",
-        var: "LAB_RUNNER_OS_UPDATE_DAYS",
+        var: "RUNYARD_OS_UPDATE_DAYS",
         default: "daily",
         min: 0,
         max: 0,
@@ -118,7 +118,7 @@ pub const KEYS: &[Key] = &[
     },
     Key {
         name: "os-update-offset",
-        var: "LAB_RUNNER_OS_UPDATE_OFFSET",
+        var: "RUNYARD_OS_UPDATE_OFFSET",
         default: "auto",
         min: 0,
         max: 0,
@@ -348,7 +348,7 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
         );
     } else {
         println!(
-            "runyard: applies at the next check of lab-runner-os-update.timer (every 15 minutes)"
+            "runyard: applies at the next check of runyard-os-update.timer (every 15 minutes)"
         );
     }
     Ok(0)
@@ -360,14 +360,14 @@ mod tests {
 
     #[test]
     fn edit_replaces_adds_and_keeps_comments() {
-        let t = "# c\nLAB_RUNNER_ROOT=/srv\nLAB_RUNNER_MAX_CONCURRENT_JOBS=2\n";
+        let t = "# c\nRUNYARD_ROOT=/srv\nRUNYARD_MAX_CONCURRENT_JOBS=2\n";
         assert_eq!(
-            edit(t, "LAB_RUNNER_MAX_CONCURRENT_JOBS", "3"),
-            "# c\nLAB_RUNNER_ROOT=/srv\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n"
+            edit(t, "RUNYARD_MAX_CONCURRENT_JOBS", "3"),
+            "# c\nRUNYARD_ROOT=/srv\nRUNYARD_MAX_CONCURRENT_JOBS=3\n"
         );
         assert_eq!(
-            edit("A=1\n", "LAB_RUNNER_MIN_FREE_GIB", "30"),
-            "A=1\nLAB_RUNNER_MIN_FREE_GIB=30\n"
+            edit("A=1\n", "RUNYARD_MIN_FREE_GIB", "30"),
+            "A=1\nRUNYARD_MIN_FREE_GIB=30\n"
         );
         // a later duplicate would win when sourced: it is removed
         assert_eq!(edit("X=1\nX=5\n", "X", "2"), "X=2\n");
@@ -390,6 +390,6 @@ mod tests {
         assert!(check(k, "-1").is_err());
         assert!(check(k, "3; rm -rf /").is_err());
         assert!(key("runner-root").is_err());
-        assert!(key("LAB_RUNNER_MIN_FREE_GIB").is_ok());
+        assert!(key("RUNYARD_MIN_FREE_GIB").is_ok());
     }
 }

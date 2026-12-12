@@ -1,6 +1,6 @@
 //! OS maintenance: `apt-get full-upgrade` in a quiet window, with the runners drained, and a
 //! reboot only when an update requires it (/var/run/reboot-required), never during a job.
-//! lab-runner-os-update.timer runs `runyard host os-update --scheduled` every 15 minutes; it
+//! runyard-os-update.timer runs `runyard host os-update --scheduled` every 15 minutes; it
 //! acts once per window, at this host's own start time in the window (hosts are staggered so that
 //! they never reboot together), and only if packages need upgrading or a reboot is pending.
 //!
@@ -9,7 +9,7 @@
 //! - unattended-upgrades keeps installing security updates daily but never reboots (bootstrap
 //!   sets Unattended-Upgrade::Automatic-Reboot "false"); while it runs, the cycle waits for the
 //!   next 15-minute check instead of fighting it for the dpkg lock.
-//! - After a reboot, lab-runner-recover.timer checks that every enabled runner came back and
+//! - After a reboot, runyard-recover.timer checks that every enabled runner came back and
 //!   records the result.
 //! - Firmware (fwupd) is left to the admin.
 //!
@@ -86,20 +86,20 @@ pub struct Plan {
 
 pub fn plan(conf: &sys::Conf, host: &str) -> Result<Plan, String> {
     let get = |k: &str, d: &str| conf.values.get(k).cloned().unwrap_or_else(|| d.to_string());
-    let enabled = match get("LAB_RUNNER_OS_UPDATE", "on").as_str() {
+    let enabled = match get("RUNYARD_OS_UPDATE", "on").as_str() {
         "on" => true,
         "off" => false,
         v => return Err(format!("os-update must be on or off, not '{v}'")),
     };
-    let window = get("LAB_RUNNER_OS_UPDATE_WINDOW", DEFAULT_WINDOW);
+    let window = get("RUNYARD_OS_UPDATE_WINDOW", DEFAULT_WINDOW);
     let (start_min, len_min) = parse_window(&window).ok_or_else(|| {
         format!("os-update-window must be HH:MM-HH:MM (UTC, at least 30 minutes), not '{window}'")
     })?;
-    let days = get("LAB_RUNNER_OS_UPDATE_DAYS", "daily");
+    let days = get("RUNYARD_OS_UPDATE_DAYS", "daily");
     parse_days(&days).ok_or_else(|| {
         format!("os-update-days must be daily or a list like sat,sun, not '{days}'")
     })?;
-    let offset_min = match get("LAB_RUNNER_OS_UPDATE_OFFSET", "auto").as_str() {
+    let offset_min = match get("RUNYARD_OS_UPDATE_OFFSET", "auto").as_str() {
         "auto" => auto_offset(host, len_min),
         v => v
             .parse::<i64>()
@@ -140,13 +140,13 @@ pub fn window_at(pl: &Plan, now: i64) -> Option<(String, i64, i64)> {
 }
 
 fn now() -> i64 {
-    super::test_env("LAB_RUNNER_TEST_NOW")
+    super::test_env("RUNYARD_TEST_NOW")
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(super::unix_now)
 }
 
 fn boot_id() -> String {
-    super::test_env("LAB_RUNNER_TEST_BOOT_ID").unwrap_or_else(|| {
+    super::test_env("RUNYARD_TEST_BOOT_ID").unwrap_or_else(|| {
         fs::read_to_string("/proc/sys/kernel/random/boot_id")
             .unwrap_or_default()
             .trim()
@@ -155,7 +155,7 @@ fn boot_id() -> String {
 }
 
 fn host() -> String {
-    super::test_env("LAB_RUNNER_TEST_HOSTNAME").unwrap_or_else(super::hostname)
+    super::test_env("RUNYARD_TEST_HOSTNAME").unwrap_or_else(super::hostname)
 }
 
 /// The record of the last cycle: "time result detail".
@@ -312,11 +312,8 @@ pub fn main(o: Opts) -> i32 {
             t + o.drain_timeout.unwrap_or(3600) as i64,
         )
     };
-    if sys::capture(
-        "systemctl",
-        &["is-active", "-q", "lab-runner-update.service"],
-    )
-    .ok || maint::lock_holder(&p).is_some()
+    if sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
+        || maint::lock_holder(&p).is_some()
     {
         say("runyard: an update or OS maintenance is running; trying again at the next check");
         return 0;
@@ -352,7 +349,7 @@ pub fn main(o: Opts) -> i32 {
     let mut reboot = false;
     let rc = (|| -> Result<(), i32> {
         ui.step("apt update", false, |s| {
-            retry(3, super::secs_or("LAB_RUNNER_RETRY_DELAY", 10.0), s, || {
+            retry(3, super::secs_or("RUNYARD_RETRY_DELAY", 10.0), s, || {
                 apt(&["update"])
             })?;
             super::preflight::dpkg(s)

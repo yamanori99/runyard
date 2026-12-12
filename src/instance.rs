@@ -58,7 +58,7 @@ pub fn parse_runner_file(text: &str) -> Result<Registration, String> {
     })
 }
 
-/// All instances under LAB_RUNNER_ROOT, sorted by name.
+/// All instances under RUNYARD_ROOT, sorted by name.
 pub fn discover(host: &Host) -> Result<Vec<Instance>, String> {
     let conf = host.conf()?;
     let root = host.p(conf.runner_root());
@@ -381,7 +381,7 @@ mod tests {
     fn unit_names() {
         assert!(valid_unit("actions.runner.o-r.host-a-paper.service"));
         assert!(valid_unit("actions.runner.lab-paper.service"));
-        assert!(!valid_unit("/srv/lab-runner/x/evil.service"));
+        assert!(!valid_unit("/srv/runyard/x/evil.service"));
         assert!(!valid_unit("actions.runner.../../x.service"));
         assert!(!valid_unit("actions.runner.a/b.service"));
         assert!(!valid_unit("actions.runner..service"));

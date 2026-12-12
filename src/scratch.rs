@@ -7,8 +7,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const PREFIX: &str = "lab-runner-scratch.";
-const PID_FILE: &str = ".lab-runner-scratch-pid";
+pub const PREFIX: &str = "runyard-scratch.";
+const PID_FILE: &str = ".runyard-scratch-pid";
 
 pub struct Options {
     pub base: PathBuf,
@@ -40,7 +40,7 @@ pub fn scratch_env(dir: &Path, real_home: &Path) -> Vec<(String, String)> {
         ("GOMODCACHE", s(h.join("go/pkg/mod"))),
         ("GRADLE_USER_HOME", s(h.join(".gradle"))),
         ("CONDA_PKGS_DIRS", s(h.join(".conda/pkgs"))),
-        ("LAB_RUNNER_SCRATCH", s(dir.to_path_buf())),
+        ("RUNYARD_SCRATCH", s(dir.to_path_buf())),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))

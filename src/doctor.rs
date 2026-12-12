@@ -265,11 +265,8 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.extend(check_os_update(host, &conf));
     out.push(check_balance(host, &conf));
     out.push(check_auto_upgrades(host));
-    out.push(check_unit_active(
-        "lab-runner-cleanup.timer",
-        "cleanup timer",
-    ));
-    out.push(check_unit_active("lab-runner-clock.timer", "clock timer"));
+    out.push(check_unit_active("runyard-cleanup.timer", "cleanup timer"));
+    out.push(check_unit_active("runyard-clock.timer", "clock timer"));
     let maint = crate::status::maintenance(host);
     if maint.leftover() {
         out.push(c(
@@ -293,10 +290,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
             format!("an update is running ({m}); runners it stopped come back when it ends"),
         ));
     }
-    out.push(check_unit_active(
-        "lab-runner-recover.timer",
-        "recover timer",
-    ));
+    out.push(check_unit_active("runyard-recover.timer", "recover timer"));
     let slots = crate::slots::doctor(host, &conf);
     out.push(c(slots.level, "job slots", slots.detail));
     let (warn, share) = crate::host::share::report(&conf);
@@ -403,7 +397,7 @@ fn check_hook(host: &Host, file: &str) -> Check {
     };
     let want = crate::host::release::entry_point(&crate::host::Paths::get(), args);
     match fs::read_to_string(host.p(&abs)) {
-        Ok(t) if t == want => c(Level::Ok, &name, format!("{abs} runs lab-runner {args}")),
+        Ok(t) if t == want => c(Level::Ok, &name, format!("{abs} runs runyard {args}")),
         Ok(t) if t.contains("common.sh") => c(
             Level::Warn,
             &name,
@@ -415,7 +409,7 @@ fn check_hook(host: &Host, file: &str) -> Check {
             Level::Warn,
             &name,
             format!(
-                "{abs} is not the entry point this lab-runner installs; update the host (runyard update --host <host> --full)"
+                "{abs} is not the entry point this runyard installs; update the host (runyard update --host <host> --full)"
             ),
         ),
         Err(e) => c(Level::Fail, &name, format!("cannot read {abs}: {e}")),
@@ -424,7 +418,7 @@ fn check_hook(host: &Host, file: &str) -> Check {
 
 /// The release in use and the command: the same program.
 fn check_release(host: &Host) -> Check {
-    let cur = host.p("/opt/lab-runner/current");
+    let cur = host.p("/opt/runyard/current");
     let id = fs::read_link(&cur)
         .ok()
         .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()));
@@ -432,30 +426,30 @@ fn check_release(host: &Host) -> Check {
         return c(
             Level::Warn,
             "release",
-            "no release in use (/opt/lab-runner/current); update the host",
+            "no release in use (/opt/runyard/current); update the host",
         );
     };
-    let bin = cur.join("bin/lab-runner");
+    let bin = cur.join("bin/runyard");
     let Ok(a) = fs::read(&bin) else {
         return c(
             Level::Warn,
             "release",
             format!(
-                "release {id} is from a version before 0.7.0 (no bin/lab-runner); update the host"
+                "release {id} is from a version before 0.7.0 (no bin/runyard); update the host"
             ),
         );
     };
-    match fs::read(host.p("/usr/local/bin/lab-runner")) {
+    match fs::read(host.p("/usr/local/bin/runyard")) {
         Ok(b) if a == b => c(
             Level::Ok,
             "release",
-            format!("{id} in use; /usr/local/bin/lab-runner is its program"),
+            format!("{id} in use; /usr/local/bin/runyard is its program"),
         ),
         _ => c(
             Level::Warn,
             "release",
             format!(
-                "/usr/local/bin/lab-runner differs from the program of release {id}; update the host (runyard update --host <host> --full)"
+                "/usr/local/bin/runyard differs from the program of release {id}; update the host (runyard update --host <host> --full)"
             ),
         ),
     }
@@ -467,17 +461,17 @@ fn check_settings(conf: &sys::Conf) -> Check {
     let name = "settings";
     let mut bad = vec![];
     for (var, value) in &conf.values {
-        if var == "LAB_RUNNER_ROOT" {
+        if var == "RUNYARD_ROOT" {
             if !value.starts_with('/') {
                 bad.push(format!(
-                    "LAB_RUNNER_ROOT must be an absolute path, not '{value}'"
+                    "RUNYARD_ROOT must be an absolute path, not '{value}'"
                 ));
             }
             continue;
         }
         match crate::config::key(var) {
             Err(_) => bad.push(format!(
-                "unknown setting {var} (misspelt? it is ignored); known: LAB_RUNNER_ROOT, {}",
+                "unknown setting {var} (misspelt? it is ignored); known: RUNYARD_ROOT, {}",
                 crate::config::KEYS
                     .iter()
                     .map(|k| k.var)
@@ -534,7 +528,7 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
             let unit = n.strip_suffix(".d")?;
             (unit.starts_with("actions.runner.") && unit.ends_with(".service")).then_some(())?;
             // the runners of 0.10 on get the seat gate from their template
-            let d = std::fs::read_to_string(e.path().join("lab-runner.conf")).unwrap_or_default();
+            let d = std::fs::read_to_string(e.path().join("runyard.conf")).unwrap_or_default();
             (!d.contains("host seat-wait")).then(|| unit.to_string())
         })
         .collect();
@@ -548,13 +542,13 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
             ),
         );
     }
-    let mut chk = check_unit_active("lab-runner-balance.service", name);
+    let mut chk = check_unit_active("runyard-balance.service", name);
     if chk.level == Level::Ok {
-        let d = crate::host::demand::load(&host.p("/run/lab-runner-seats/demand.json"));
+        let d = crate::host::demand::load(&host.p("/run/runyard-seats/demand.json"));
         let (how, problem) =
             crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
         chk.detail = format!(
-            "at most {limit} runners online (one per job that may run); lab-runner-balance.service active; seats go {how}"
+            "at most {limit} runners online (one per job that may run); runyard-balance.service active; seats go {how}"
         );
         if problem {
             chk.level = Level::Warn;
@@ -573,7 +567,7 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
         }
     } else if chk.level == Level::Warn {
         chk.detail = format!(
-            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. lab-runner-recover.timer starts it within 2 minutes; or update the host (runyard update --host <host>)",
+            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-recover.timer starts it within 2 minutes; or update the host (runyard update --host <host>)",
             chk.detail
         );
     }
@@ -592,7 +586,7 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
         out.push(c(Level::Warn, name, "off: packages are upgraded only by unattended-upgrades (security), reboots never happen; runyard config set os-update on"));
     } else {
         out.push(check_unit_active(
-            "lab-runner-os-update.timer",
+            "runyard-os-update.timer",
             "OS maintenance timer",
         ));
         let line = crate::status::os_update_line(host, conf).unwrap_or_default();
@@ -1058,12 +1052,12 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
                 format!("could not determine: {e}"),
             ),
         });
-        // NTP blocked but the clock is right (kept by lab-runner-clock.timer): a known state, not a failure.
+        // NTP blocked but the clock is right (kept by runyard-clock.timer): a known state, not a failure.
         let skew_ok = out.last().is_some_and(|x| x.level == Level::Ok);
         if let (Some(x), true) = (unsynced_idx.and_then(|i| out.get_mut(i)), skew_ok) {
             x.level = Level::Warn;
             x.detail.push_str(
-                "; the clock itself is right (see clock vs GitHub), kept by the HTTPS fallback of lab-runner-clock.timer",
+                "; the clock itself is right (see clock vs GitHub), kept by the HTTPS fallback of runyard-clock.timer",
             );
         }
     }
@@ -1289,8 +1283,8 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
     let env = crate::instance::read_untrusted(&i.home.join("actions-runner/.env"), 1 << 20)
         .unwrap_or_default();
     let hooks_set = env
-        .contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/lab-runner/hooks/job-started.sh")
-        && env.contains("ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/lab-runner/hooks/job-completed.sh");
+        .contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh")
+        && env.contains("ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh");
     out.push(if hooks_set {
         c(Level::Ok, &name, "cleanup hooks configured in .env")
     } else {

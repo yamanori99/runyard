@@ -16,7 +16,7 @@
 //!
 //! One program does everything: on your machine it drives the hosts over SSH (`--host`, `sync`);
 //! on a host it is the runner hooks, the update, the timers and the admin commands. The program is
-//! installed as `runyard`, and as `lab-runner`, its name before 0.8.0, which keeps working.
+//! installed as `runyard`.
 
 mod admin;
 pub mod app;

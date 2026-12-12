@@ -2,11 +2,11 @@
 //! installed as one set and switched in one atomic step, so a host never runs a mix of old and
 //! new files, and the previous set stays available for a rollback.
 //!
-//!   /opt/lab-runner/releases/<id>/{bin,hooks,maintenance,systemd}   one complete set per update
-//!   /opt/lab-runner/current -> releases/<id>                        switched with one rename(2)
-//!   /opt/lab-runner/hooks -> current/hooks                          the paths runners and timers use
-//!   /opt/lab-runner/maintenance -> current/maintenance
-//!   /usr/local/bin/lab-runner                                       a copy of current/bin/lab-runner
+//!   /opt/runyard/releases/<id>/{bin,hooks,maintenance,systemd}   one complete set per update
+//!   /opt/runyard/current -> releases/<id>                        switched with one rename(2)
+//!   /opt/runyard/hooks -> current/hooks                          the paths runners and timers use
+//!   /opt/runyard/maintenance -> current/maintenance
+//!   /usr/local/bin/runyard                                       a copy of current/bin/runyard
 //!
 //! The runner calls its hooks by the path in its .env and needs a script there, and the timers of
 //! older releases name scripts too, so hooks/ and maintenance/ hold one-line scripts that exec the
@@ -23,15 +23,15 @@ use std::process::Command;
 pub const ENTRY_POINTS: &[(&str, &str, &str)] = &[
     ("hooks", "job-started.sh", "hook job-started"),
     ("hooks", "job-completed.sh", "hook job-completed"),
-    ("maintenance", "lab-runner-cleanup.sh", "host cleanup"),
-    ("maintenance", "lab-runner-clock.sh", "host clock"),
-    ("maintenance", "lab-runner-recover.sh", "host recover"),
+    ("maintenance", "runyard-cleanup.sh", "host cleanup"),
+    ("maintenance", "runyard-clock.sh", "host clock"),
+    ("maintenance", "runyard-recover.sh", "host recover"),
     (
         "maintenance",
-        "lab-runner-os-update.sh",
+        "runyard-os-update.sh",
         "host os-update --scheduled",
     ),
-    ("maintenance", "lab-runner-balance.sh", "host balance"),
+    ("maintenance", "runyard-balance.sh", "host balance"),
 ];
 
 pub fn entry_point(p: &Paths, args: &str) -> String {
@@ -85,7 +85,7 @@ pub fn stage(p: &Paths, bin: &Path, commit: &str) -> Result<String, String> {
         }
         mkdir_mode(&releases, 0o755).map_err(|e| e.to_string())?;
         mkdir_mode(&stage, 0o755).map_err(|e| e.to_string())?;
-        copy_file(bin, &stage.join("bin/lab-runner"), 0o755)?;
+        copy_file(bin, &stage.join("bin/runyard"), 0o755)?;
         for (dir, file, args) in ENTRY_POINTS {
             let f = stage.join(dir).join(file);
             fs::write(&f, entry_point(p, args)).map_err(|e| e.to_string())?;
@@ -109,18 +109,13 @@ pub fn stage(p: &Paths, bin: &Path, commit: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
         fs::write(stage.join("commit"), format!("{commit}\n")).map_err(|e| e.to_string())?;
         // The staged program must run here (a truncated copy, a build for another machine).
-        let v = Command::new(stage.join("bin/lab-runner"))
+        let v = Command::new(stage.join("bin/runyard"))
             .arg("--version")
             .output()
-            .map_err(|e| format!("the staged lab-runner does not run: {e}; nothing was changed"))?;
+            .map_err(|e| format!("the staged runyard does not run: {e}; nothing was changed"))?;
         let answer = String::from_utf8_lossy(&v.stdout);
-        // "runyard 0.8.0 (...)"; "lab-runner ..." before 0.8.0
-        if !v.status.success()
-            || !(answer.starts_with("runyard ") || answer.starts_with("lab-runner "))
-        {
-            return Err(
-                "the staged lab-runner does not answer --version; nothing was changed".into(),
-            );
+        if !v.status.success() || !answer.starts_with("runyard ") {
+            return Err("the staged runyard does not answer --version; nothing was changed".into());
         }
         for (dir, file, _) in ENTRY_POINTS {
             let st = Command::new("sh")
@@ -239,7 +234,7 @@ fn adopt_legacy(p: &Paths) -> Result<(), String> {
         mkdir_mode(&leg.join("maintenance"), 0o755).map_err(|e| e.to_string())?;
     }
     for d in dropin_dirs(p) {
-        let c = d.join("lab-runner.conf");
+        let c = d.join("runyard.conf");
         if c.is_file() {
             copy_file(&c, &leg.join("systemd/runner-hardening.conf"), 0o644)?;
             break;
@@ -277,7 +272,7 @@ pub fn apply_dropins(p: &Paths, id: &str) -> Result<usize, String> {
     };
     let mut n = 0;
     for d in dropin_dirs(p) {
-        write_atomic(&d.join("lab-runner.conf"), &data, 0o644).map_err(|e| e.to_string())?;
+        write_atomic(&d.join("runyard.conf"), &data, 0o644).map_err(|e| e.to_string())?;
         if let Some(unit) = d
             .file_name()
             .and_then(|f| f.to_str())
@@ -324,11 +319,9 @@ pub fn template_units(p: &Paths) -> Vec<String> {
     v
 }
 
-/// /usr/local/bin/runyard and /usr/local/bin/lab-runner (its name before 0.8.0) from the release
-/// in use, if that release has the program (a release before 0.7.0 does not: then the commands stay
-/// as they are). Both names always get the same program, also when going back to an older release.
+/// /usr/local/bin/runyard from the release in use.
 pub fn install_cli(p: &Paths, id: &str) -> Result<bool, String> {
-    let bin = p.opt.join("releases").join(id).join("bin/lab-runner");
+    let bin = p.opt.join("releases").join(id).join("bin/runyard");
     let Ok(data) = fs::read(&bin) else {
         return Ok(false);
     };
@@ -336,7 +329,6 @@ pub fn install_cli(p: &Paths, id: &str) -> Result<bool, String> {
         let _ = fs::create_dir_all(d);
     }
     write_atomic(&p.usr_bin, &data, 0o755).map_err(|e| e.to_string())?;
-    write_atomic(&p.usr_bin.with_file_name("runyard"), &data, 0o755).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -378,7 +370,7 @@ pub fn rollback(p: &Paths) -> Result<String, String> {
 
 /// Delete old releases; keep the newest `keep`, the current one and the one before it.
 pub fn prune(p: &Paths) {
-    let keep = super::test_env("LAB_RUNNER_RELEASES_KEEP")
+    let keep = super::test_env("RUNYARD_RELEASES_KEEP")
         .and_then(|v| v.parse().ok())
         .unwrap_or(3usize);
     let cur = current(p);

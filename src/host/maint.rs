@@ -65,13 +65,13 @@ fn unit_active(unit: &str) -> bool {
 /// update or OS maintenance runs.
 pub fn recover() -> i32 {
     let p = Paths::get();
-    if unit_active("lab-runner-update.service")
+    if unit_active("runyard-update.service")
         || lock_holder(&p).is_some()
         || super::osupdate::rebooting(&p)
     {
         return 0;
     }
-    let mut out = Prefixed("lab-runner-recover: ");
+    let mut out = Prefixed("runyard-recover: ");
     let rc = match drain::recover(&p, &mut out) {
         Ok(()) => 0,
         Err(_) => 1,
@@ -104,8 +104,8 @@ impl Out for Prefixed {
 /// section 7). If NTP reports the clock synchronized, nothing is changed; otherwise the time is
 /// taken from GitHub's HTTPS Date header (1 s resolution).
 pub fn clock() -> i32 {
-    let say = |s: &str| super::say(&format!("lab-runner-clock: {s}"));
-    let wait = super::secs_or("LAB_RUNNER_CLOCK_WAIT", 30.0) as u64;
+    let say = |s: &str| super::say(&format!("runyard-clock: {s}"));
+    let wait = super::secs_or("RUNYARD_CLOCK_WAIT", 30.0) as u64;
     let _ = sys::capture("timedatectl", &["set-local-rtc", "0"]);
     for _ in 0..wait.max(1) {
         let o = sys::capture("timedatectl", &["show", "-p", "NTPSynchronized", "--value"]);
@@ -166,7 +166,7 @@ pub fn clock() -> i32 {
 /// space per instance. Job state is already removed by the hooks after every job.
 pub fn cleanup() -> i32 {
     let p = Paths::get();
-    let mut out = Prefixed("lab-runner[cleanup]: ");
+    let mut out = Prefixed("runyard[cleanup]: ");
     let Ok(root) = super::instances::runner_root(&p) else {
         out.line("STOP: cannot read the config file");
         return 1;

@@ -1,0 +1,4 @@
+// Installed by runyard. unattended-upgrades installs security updates daily but never reboots:
+// a reboot needed by an update happens in runyard's OS maintenance, after the runners are drained
+// (runyard config os-update-*), never in the middle of a job.
+Unattended-Upgrade::Automatic-Reboot "false";

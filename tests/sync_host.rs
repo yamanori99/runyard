@@ -2,7 +2,7 @@
 //! `sync --apply`) with stand-ins for systemd-run, systemctl and the steps' commands (testkit):
 //! the job runs detached, a busy runner is removed once its job has ended, an expired token leads
 //! to a removal here only, tokens never reach a command line, and a bad job changes nothing.
-//! Token files live where the host accepts them: /dev/shm/lab-runner-token.*.
+//! Token files live where the host accepts them: /dev/shm/runyard-token.*.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -26,25 +26,25 @@ impl H {
         }
         s.set("unit-mode", "");
         for (k, v) in [
-            ("LAB_RUNNER_RECORDS", "records"),
-            ("LAB_RUNNER_VAR", "var"),
-            ("LAB_RUNNER_LOG_DIR", "log"),
-            ("LAB_RUNNER_SYNC_RUN", "run/sync"),
+            ("RUNYARD_RECORDS", "records"),
+            ("RUNYARD_VAR", "var"),
+            ("RUNYARD_LOG_DIR", "log"),
+            ("RUNYARD_SYNC_RUN", "run/sync"),
         ] {
             let p = s.s(v);
             s.setenv(k, &p);
         }
-        s.setenv("LAB_RUNNER_SYNC_POLL", "0.2");
+        s.setenv("RUNYARD_SYNC_POLL", "0.2");
         // the job and token files are this user's: as for a run under sudo by this user
         // SAFETY: geteuid has no preconditions.
         let uid = unsafe { libc::geteuid() };
         s.setenv("SUDO_UID", &uid.to_string());
         s.setenv(
-            "LAB_RUNNER_SYNC_PROGRAM",
+            "RUNYARD_SYNC_PROGRAM",
             &tools.join("sync-step").to_string_lossy(),
         );
         s.setenv(
-            "LAB_RUNNER_UPDATE_BOOTSTRAP",
+            "RUNYARD_UPDATE_BOOTSTRAP",
             &tools.join("bootstrap").to_string_lossy(),
         );
         H { s, tokens: vec![] }
@@ -52,7 +52,7 @@ impl H {
     /// A private token file with `content`; its path.
     fn tok(&mut self, name: &str, content: &str) -> String {
         let f = format!(
-            "/dev/shm/lab-runner-token.synctest{}{name}",
+            "/dev/shm/runyard-token.synctest{}{name}",
             std::process::id()
         );
         let _ = fs::write(&f, format!("{content}\n"));
@@ -227,7 +227,7 @@ fn an_expired_removal_token_is_not_used() {
     );
     h.host(
         &["host", "sync-start", &job, "--no-follow"],
-        &[("LAB_RUNNER_SYNC_TOKEN_FRESH", "0")],
+        &[("RUNYARD_SYNC_TOKEN_FRESH", "0")],
     );
     h.wait_unit();
     let steps = h.steps();

@@ -14,12 +14,12 @@ fn sandbox(name: &str) -> Sandbox {
     s.mkdir("systemd");
     s.mkdir("records");
     s.mkdir("srv/paper/actions-runner");
-    s.set("conf", &format!("LAB_RUNNER_ROOT={}\n", s.s("srv")));
+    s.set("conf", &format!("RUNYARD_ROOT={}\n", s.s("srv")));
     for (k, v) in [
-        ("LAB_RUNNER_CONF", "conf"),
-        ("LAB_RUNNER_OPT", "opt"),
-        ("LAB_RUNNER_SYSTEMD_DIR", "systemd"),
-        ("LAB_RUNNER_RECORDS", "records"),
+        ("RUNYARD_CONF", "conf"),
+        ("RUNYARD_OPT", "opt"),
+        ("RUNYARD_SYSTEMD_DIR", "systemd"),
+        ("RUNYARD_RECORDS", "records"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
@@ -38,7 +38,7 @@ fn a_name_planted_in_the_runner_directory_is_not_used() {
     let svc = "srv/paper/actions-runner/.service";
     s.set(svc, "actions.runner.x/../../evil.service\n");
     assert_eq!(unit_of(&s, "paper"), None, "a path with ..");
-    s.set(svc, "/srv/lab-runner/paper/evil.service\n");
+    s.set(svc, "/srv/runyard/paper/evil.service\n");
     assert_eq!(unit_of(&s, "paper"), None, "an absolute path");
     s.set(svc, "actions.runner.other.service\n");
     s.set(

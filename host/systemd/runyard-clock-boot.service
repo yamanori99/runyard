@@ -5,9 +5,9 @@ After=network-online.target time-sync.target
 
 [Service]
 Slice=runyard-system.slice
-# Stays "active" after it ran, so that a runner started later in the same boot (an update, lab-runner
-# start) does not run the check again; lab-runner-clock.timer repeats it every hour.
+# Stays "active" after it ran, so that a runner started later in the same boot (an update, runyard
+# start) does not run the check again; runyard-clock.timer repeats it every hour.
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/opt/lab-runner/maintenance/lab-runner-clock.sh
+ExecStart=/opt/runyard/maintenance/runyard-clock.sh
 TimeoutStartSec=3min

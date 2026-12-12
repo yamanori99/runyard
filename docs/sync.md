@@ -80,7 +80,7 @@ For each host the file names, in one SSH session (sudo asks for the password onc
 3. **Repositories whose runners differ from the declared count** get runners added (`add --count`, which also removes idle runners above the count).
 4. **runyard itself** is updated last, if the host runs an older version than yours.
 
-The work runs on the host as the transient unit `lab-runner-sync`, so closing your terminal or losing the connection does not stop it; `--follow` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your machine and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).
+The work runs on the host as the transient unit `runyard-sync`, so closing your terminal or losing the connection does not stop it; `--follow` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your machine and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).
 
 On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
 

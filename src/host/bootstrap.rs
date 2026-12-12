@@ -7,7 +7,7 @@
 //! On a host with runners, the runners are drained before anything they use is replaced (see
 //! drain.rs) and all enabled runners are started at the end, also when a step fails or the
 //! program is interrupted. If runners do not start with the new release, the previous one is put
-//! back. `runyard update` runs this as the transient unit lab-runner-update.
+//! back. `runyard update` runs this as the transient unit runyard-update.
 
 use super::steps::{Step, Ui};
 use super::{Out, Paths, cmd, drain, embedded, instances, maint, release, retry, run_ok, say};
@@ -190,8 +190,8 @@ fn step_bell(_s: &mut Step) -> Result<(), String> {
 
 fn step_runner(s: &mut Step) -> Result<(), String> {
     let (version, sha) = embedded::runner_lock()?;
-    super::mkdir_mode(Path::new("/opt/lab-runner/dist"), 0o755).map_err(|e| e.to_string())?;
-    let tarball = format!("/opt/lab-runner/dist/actions-runner-linux-x64-{version}.tar.gz");
+    super::mkdir_mode(Path::new("/opt/runyard/dist"), 0o755).map_err(|e| e.to_string())?;
+    let tarball = format!("/opt/runyard/dist/actions-runner-linux-x64-{version}.tar.gz");
     if !Path::new(&tarball).is_file() {
         let part = format!("{tarball}.part");
         let url = format!(
@@ -229,7 +229,7 @@ fn step_runner(s: &mut Step) -> Result<(), String> {
 }
 
 fn tempdir() -> Result<String, String> {
-    let o = sys::capture("mktemp", &["-d", "/var/tmp/lab-runner-deps.XXXXXXXX"]);
+    let o = sys::capture("mktemp", &["-d", "/var/tmp/runyard-deps.XXXXXXXX"]);
     if o.ok {
         Ok(o.stdout.trim().to_string())
     } else {
@@ -249,14 +249,14 @@ fn step_upgrades(s: &mut Step) -> Result<(), String> {
         s,
     )?;
     super::write_atomic(
-        Path::new("/etc/apt/apt.conf.d/52lab-runner-unattended-upgrades"),
+        Path::new("/etc/apt/apt.conf.d/52runyard-unattended-upgrades"),
         embedded::UNATTENDED_CONF.as_bytes(),
         0o644,
     )
     .map_err(|e| e.to_string())?;
     super::mkdir_mode(Path::new("/etc/needrestart/conf.d"), 0o755).map_err(|e| e.to_string())?;
     super::write_atomic(
-        Path::new("/etc/needrestart/conf.d/lab-runner.conf"),
+        Path::new("/etc/needrestart/conf.d/runyard.conf"),
         embedded::NEEDRESTART_CONF.as_bytes(),
         0o644,
     )
@@ -283,29 +283,23 @@ fn files_commit(p: &Paths, id: &str, st: &mut State, s: &mut Step) -> Result<(),
 
 fn enable_timers(s: &mut dyn Out) -> Result<(), String> {
     for t in [
-        "lab-runner-cleanup.timer",
-        "lab-runner-recover.timer",
-        "lab-runner-os-update.timer",
+        "runyard-cleanup.timer",
+        "runyard-recover.timer",
+        "runyard-os-update.timer",
     ] {
         run_ok(&mut cmd("systemctl", &["enable", "--now", t]), s)?;
     }
     // The clock timer: enable, and start (its first run is at boot, OnBootSec=0).
-    run_ok(
-        &mut cmd("systemctl", &["enable", "lab-runner-clock.timer"]),
-        s,
-    )?;
-    run_ok(
-        &mut cmd("systemctl", &["start", "lab-runner-clock.timer"]),
-        s,
-    )?;
+    run_ok(&mut cmd("systemctl", &["enable", "runyard-clock.timer"]), s)?;
+    run_ok(&mut cmd("systemctl", &["start", "runyard-clock.timer"]), s)?;
     // The balancer: restarted so that it runs the program of the new release. It changes nothing
     // while this update runs (it sees the drain state), and the restore starts paused runners.
     run_ok(
-        &mut cmd("systemctl", &["enable", "lab-runner-balance.service"]),
+        &mut cmd("systemctl", &["enable", "runyard-balance.service"]),
         s,
     )?;
     run_ok(
-        &mut cmd("systemctl", &["restart", "lab-runner-balance.service"]),
+        &mut cmd("systemctl", &["restart", "runyard-balance.service"]),
         s,
     )
 }
@@ -335,11 +329,11 @@ pub fn migrate_conf(p: &Paths, s: &mut dyn Out) {
     let mut new = text.clone();
     if conf
         .values
-        .get("LAB_RUNNER_SLOT_WAIT_SECONDS")
+        .get("RUNYARD_SLOT_WAIT_SECONDS")
         .map(String::as_str)
         == Some("3600")
     {
-        new = crate::config::edit(&new, "LAB_RUNNER_SLOT_WAIT_SECONDS", "60");
+        new = crate::config::edit(&new, "RUNYARD_SLOT_WAIT_SECONDS", "60");
         s.note("slot-wait-seconds 3600 -> 60 (a job now gets a free slot at once, or is refused)");
     }
     if new != text {
@@ -348,8 +342,8 @@ pub fn migrate_conf(p: &Paths, s: &mut dyn Out) {
 }
 
 fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
-    if super::test_env("LAB_RUNNER_TEST_FAKE_FILES").is_some() {
-        let secs = super::secs_or("LAB_RUNNER_TEST_FAKE_FILES", 0.0);
+    if super::test_env("RUNYARD_TEST_FAKE_FILES").is_some() {
+        let secs = super::secs_or("RUNYARD_TEST_FAKE_FILES", 0.0);
         return if super::nap(secs) {
             Ok(())
         } else {
@@ -357,7 +351,7 @@ fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
         };
     }
     for d in [
-        Path::new("/etc/lab-runner"),
+        Path::new("/etc/runyard"),
         p.records.as_path(),
         p.var_lib.as_path(),
         &p.var_lib.join("slots"),
@@ -396,7 +390,7 @@ fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
     }
     release::prune(p);
     s.note(&format!(
-        "release {id} in use: lab-runner, hooks, maintenance timers and runner service drop-ins"
+        "release {id} in use: runyard, hooks, maintenance timers and runner service drop-ins"
     ));
     if let Some(prev) = release::previous(p, None) {
         s.note(&format!("previous release kept for rollback: {prev}"));
@@ -509,15 +503,28 @@ pub fn main(o: Opts) -> i32 {
     let osr = os_release();
     let pretty = osr.values.get("PRETTY_NAME").cloned().unwrap_or_default();
     if !testing {
-        let expected = std::env::var("LAB_RUNNER_EXPECTED_OS").unwrap_or_else(|_| "26.04".into());
+        let expected = std::env::var("RUNYARD_EXPECTED_OS").unwrap_or_else(|_| "26.04".into());
         let ok = osr.values.get("ID").map(String::as_str) == Some("ubuntu")
             && osr.values.get("VERSION_ID") == Some(&expected);
-        if !ok && std::env::var("LAB_RUNNER_FORCE_OS").as_deref() != Ok("1") {
+        if !ok && std::env::var("RUNYARD_FORCE_OS").as_deref() != Ok("1") {
             eprintln!(
-                "runyard: expected Ubuntu {expected} (same as ubuntu-latest), found {pretty}; set LAB_RUNNER_FORCE_OS=1 to continue anyway"
+                "runyard: expected Ubuntu {expected} (same as ubuntu-latest), found {pretty}; set RUNYARD_FORCE_OS=1 to continue anyway"
             );
             return 1;
         }
+    }
+    // runyard before 0.16 lived under the name lab-runner. Installed beside it, both would run
+    // their own balancer, timers and seats for the same runners: refuse, and say how to move.
+    let legacy = match super::test_env("RUNYARD_LEGACY_OPT") {
+        Some(d) => Some(d),
+        None if testing => None,
+        None => Some("/opt/lab-runner".to_string()),
+    };
+    if let Some(legacy) = legacy.filter(|d| Path::new(d).exists()) {
+        eprintln!(
+            "runyard: {legacy} is runyard before 0.16, under its old name lab-runner. This version does not take it over: remove the runners and the old installation first, then install this one (docs/migrate-0.16.md). Nothing was changed"
+        );
+        return 1;
     }
     let log = p.log_dir.join(format!(
         "bootstrap-{}.log",
@@ -549,7 +556,7 @@ pub fn main(o: Opts) -> i32 {
 }
 
 fn run_steps(p: &Paths, ui: &mut Ui, o: &Opts) -> Result<(), i32> {
-    let only = super::test_env("LAB_RUNNER_TEST_ONLY_STEPS");
+    let only = super::test_env("RUNYARD_TEST_ONLY_STEPS");
     let want = |k: &str| only.as_ref().is_none_or(|o| o.split(',').any(|x| x == k));
     let mut adopted = super::Lines::default();
     drain::adopt_leftover(p, &mut adopted);
@@ -558,7 +565,7 @@ fn run_steps(p: &Paths, ui: &mut Ui, o: &Opts) -> Result<(), i32> {
         say(&format!("  {m} {l}"));
         ui.log(&l);
     }
-    let commit = env!("LAB_RUNNER_COMMIT");
+    let commit = env!("RUNYARD_COMMIT");
     let mut st = State {
         staged: None,
         switched: false,

@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// Free MiB on the file system of `path` (tests may set the answer).
 fn free_mib(path: &Path) -> Option<u64> {
-    if let Some(v) = test_env("LAB_RUNNER_TEST_FREE_MIB") {
+    if let Some(v) = test_env("RUNYARD_TEST_FREE_MIB") {
         return v.parse().ok();
     }
     crate::sys::disk_space(path).map(|(free, _)| free >> 20)
@@ -14,7 +14,7 @@ fn free_mib(path: &Path) -> Option<u64> {
 
 /// Enough free space where the update writes (packages, the build, releases, logs).
 pub fn disk(paths: &[&str], out: &mut dyn Out) -> Result<(), String> {
-    let min: u64 = test_env("LAB_RUNNER_UPDATE_MIN_FREE_MIB")
+    let min: u64 = test_env("RUNYARD_UPDATE_MIN_FREE_MIB")
         .and_then(|v| v.parse().ok())
         .unwrap_or(2048);
     let mut bad = vec![];
@@ -26,7 +26,7 @@ pub fn disk(paths: &[&str], out: &mut dyn Out) -> Result<(), String> {
         match free_mib(path) {
             None => bad.push(format!("could not read the free space of {p}")),
             Some(m) if m < min => bad.push(format!(
-                "only {m} MiB free on the filesystem of {p}; the update needs {min} MiB. Free space first (sudo systemctl start lab-runner-cleanup.service; sudo journalctl --vacuum-size=200M)"
+                "only {m} MiB free on the filesystem of {p}; the update needs {min} MiB. Free space first (sudo systemctl start runyard-cleanup.service; sudo journalctl --vacuum-size=200M)"
             )),
             Some(_) => {}
         }
@@ -44,7 +44,7 @@ pub fn disk(paths: &[&str], out: &mut dyn Out) -> Result<(), String> {
 
 /// Name resolution and HTTPS to the hosts the update downloads from.
 pub fn network(hosts: &[&str], out: &mut dyn Out) -> Result<(), String> {
-    let delay = secs_or("LAB_RUNNER_RETRY_DELAY", 5.0);
+    let delay = secs_or("RUNYARD_RETRY_DELAY", 5.0);
     for h in hosts {
         let mut quiet = super::Lines::default();
         if retry(3, delay, &mut quiet, || cmd("getent", &["hosts", h])).is_err() {

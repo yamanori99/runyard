@@ -1,4 +1,4 @@
-//! `runyard update` on your own machine: bring the lab-runners checkout and the lab-runner
+//! `runyard update` on your own machine: bring the runyard checkout and the runyard
 //! command up to date, report a newer actions/runner than host/runner.lock pins, and with --all
 //! update every host of the declaration file (or, without one, of inventory/hosts.md) as well.
 
@@ -7,30 +7,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The commit this binary was built from (empty if unknown; see build.rs).
-pub const BUILT_FROM: &str = env!("LAB_RUNNER_COMMIT");
+pub const BUILT_FROM: &str = env!("RUNYARD_COMMIT");
 
 pub struct Local {
     pub repo_dir: Option<PathBuf>,
 }
 
-/// --repo-dir, then $LAB_RUNNERS_DIR, then ~/lab-runners.
-/// The checkout runyard is built from: --repo-dir, $RUNYARD_DIR, $LAB_RUNNERS_DIR, else the first
-/// of ~/runyard and ~/lab-runners that is a checkout (~/runyard if neither is).
+/// The checkout runyard is built from: --repo-dir, $RUNYARD_DIR, else ~/runyard.
 pub fn repo_dir(given: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(d) = given {
         return Ok(d.to_path_buf());
     }
-    for var in ["RUNYARD_DIR", "LAB_RUNNERS_DIR"] {
-        if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
-            return Ok(PathBuf::from(d));
-        }
+    if let Some(d) = std::env::var_os("RUNYARD_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(d));
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set; pass --repo-dir")?);
-    Ok(["runyard", "lab-runners"]
-        .iter()
-        .map(|n| home.join(n))
-        .find(|d| d.join(".git").exists())
-        .unwrap_or_else(|| home.join("runyard")))
+    Ok(home.join("runyard"))
 }
 
 /// The URL the checkout was cloned from (its origin): where the hosts get runyard from.
@@ -65,7 +57,7 @@ fn short(c: &str) -> &str {
 }
 
 /// Set in the environment when `update --all` has re-run itself with the newly built command.
-pub const REEXEC_ENV: &str = "LAB_RUNNER_UPDATE_REEXEC";
+pub const REEXEC_ENV: &str = "RUNYARD_UPDATE_REEXEC";
 
 /// Update the checkout and the installed command. Returns the exit code, the checkout directory,
 /// and whether a new command was installed (this process still runs the old one).
@@ -93,7 +85,7 @@ pub fn local(o: &Local, st: Style) -> Result<(i32, PathBuf, bool), String> {
     let new = git(&dir, &["rev-parse", "HEAD"])?;
     let subject = git(&dir, &["log", "-1", "--format=%s"])?;
     if old == new {
-        st.ok(&format!("lab-runners already at {} {subject}", short(&new)));
+        st.ok(&format!("checkout already at {} {subject}", short(&new)));
     } else {
         st.ok(&format!(
             "checkout updated {} -> {} {subject}",
@@ -109,13 +101,13 @@ pub fn local(o: &Local, st: Style) -> Result<(i32, PathBuf, bool), String> {
         st.ok(&format!("runyard {version} is built from this commit"));
     } else if std::env::var_os(REEXEC_ENV).is_some() {
         st.warn(&format!(
-            "this runyard was built from {}, not {}: the command just installed is not the one that runs (check: which lab-runner)",
+            "this runyard was built from {}, not {}: the command just installed is not the one that runs (check: which runyard)",
             if BUILT_FROM.is_empty() { "an unknown commit" } else { short(BUILT_FROM) },
             short(&new)
         ));
     } else {
         // The top directory (runyard 0.8.0 and later); --force takes the commands over from the
-        // package installed under the old name (lab-runner, from cli/).
+        // package installed under the old name (runyard, from cli/).
         let top = dir.join("Cargo.toml").exists();
         let cli = if top { dir.clone() } else { dir.join("cli") };
         let has_cargo = Command::new("cargo")

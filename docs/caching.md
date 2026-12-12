@@ -11,7 +11,7 @@ Every job starts with an empty home directory and an empty tool cache, as on a G
 
 The cache is therefore saved before anything is deleted. Checked in the runner's source (post steps are kept on a stack and the hook is pushed first: actions/runner, `JobExtension.cs`, `ExecutionContext.cs`; design.md section 3.1). Not yet confirmed by a real job.
 
-The hooks set no environment for the job: they do not write `GITHUB_ENV` or `GITHUB_PATH`, and what they export stays in their own process (checked by reading `host/hooks/`). `HOME` is the runner user's home, `/srv/lab-runner/<instance>`, and the depot is the default `~/.julia` unless the workflow sets `JULIA_DEPOT_PATH`.
+The hooks set no environment for the job: they do not write `GITHUB_ENV` or `GITHUB_PATH`, and what they export stays in their own process (checked by reading `host/hooks/`). `HOME` is the runner user's home, `/srv/runyard/<instance>`, and the depot is the default `~/.julia` unless the workflow sets `JULIA_DEPOT_PATH`.
 
 ## julia-actions/cache
 

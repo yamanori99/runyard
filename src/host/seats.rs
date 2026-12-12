@@ -16,7 +16,7 @@
 //!   online goes before one with more. While runners wait, one that has been idle for a while gives
 //!   its seat up and queues again (the balancer, balance.rs), so the repositories take turns.
 //!
-//! State in /run/lab-runner-seats (tmpfs, empty after a reboot): `seat.<unit>` (claimed, uptime),
+//! State in /run/runyard-seats (tmpfs, empty after a reboot): `seat.<unit>` (claimed, uptime),
 //! `wait.<unit>` (waiting since, uptime), `.lock`. A seat or a wait whose unit is no longer starting
 //! or running is stale and dropped.
 
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 pub fn dir() -> PathBuf {
     PathBuf::from(
-        super::test_env("LAB_RUNNER_SEAT_DIR").unwrap_or_else(|| "/run/lab-runner-seats".into()),
+        super::test_env("RUNYARD_SEAT_DIR").unwrap_or_else(|| "/run/runyard-seats".into()),
     )
 }
 
@@ -190,7 +190,7 @@ pub fn wait(unit: &str) -> i32 {
     super::guard_signals();
     let p = Paths::get();
     let d = dir();
-    let poll = super::secs_or("LAB_RUNNER_SEAT_POLL", 1.0);
+    let poll = super::secs_or("RUNYARD_SEAT_POLL", 1.0);
     let mine_seat = d.join(format!("seat.{unit}"));
     let mine_wait = d.join(format!("wait.{unit}"));
     {

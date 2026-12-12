@@ -21,29 +21,29 @@ fn host(name: &str) -> Sandbox {
         &["systemctl", "journalctl", "pgrep", "apt-get", "dpkg"],
     );
     for (k, v) in [
-        ("LAB_RUNNER_CONF", "conf"),
-        ("LAB_RUNNER_VAR", "var"),
-        ("LAB_RUNNER_DRAIN_DIR", "var/maintenance"),
-        ("LAB_RUNNER_DRAIN_LEGACY_DIR", "legacy"),
-        ("LAB_RUNNER_LOCK", "bootstrap.pid"),
-        ("LAB_RUNNER_BALANCE_LOCK", "balance.lock"),
-        ("LAB_RUNNER_OS_DIR", "var/os-update"),
-        ("LAB_RUNNER_LOG_DIR", "logs"),
-        ("LAB_RUNNER_REBOOT_REQUIRED", "reboot-required"),
+        ("RUNYARD_CONF", "conf"),
+        ("RUNYARD_VAR", "var"),
+        ("RUNYARD_DRAIN_DIR", "var/maintenance"),
+        ("RUNYARD_DRAIN_LEGACY_DIR", "legacy"),
+        ("RUNYARD_LOCK", "bootstrap.pid"),
+        ("RUNYARD_BALANCE_LOCK", "balance.lock"),
+        ("RUNYARD_OS_DIR", "var/os-update"),
+        ("RUNYARD_LOG_DIR", "logs"),
+        ("RUNYARD_REBOOT_REQUIRED", "reboot-required"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
     }
     for (k, v) in [
-        ("LAB_RUNNER_TEST_HOSTNAME", "node-alpha"),
-        ("LAB_RUNNER_TEST_BOOT_ID", "boot-1"),
-        ("LAB_RUNNER_DRAIN_POLL", "0.2"),
-        ("LAB_RUNNER_RESTORE_WAIT", "0"),
-        ("LAB_RUNNER_RETRY_DELAY", "0"),
+        ("RUNYARD_TEST_HOSTNAME", "node-alpha"),
+        ("RUNYARD_TEST_BOOT_ID", "boot-1"),
+        ("RUNYARD_DRAIN_POLL", "0.2"),
+        ("RUNYARD_RESTORE_WAIT", "0"),
+        ("RUNYARD_RETRY_DELAY", "0"),
     ] {
         s.setenv(k, v);
     }
-    s.set("conf", "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n");
+    s.set("conf", "RUNYARD_MAX_CONCURRENT_JOBS=2\n");
     s.set("active", "actions.runner.a\nactions.runner.b\n");
     s.set("enabled", "actions.runner.a\nactions.runner.b\n");
     for f in ["busy", "log", "apt", "frozen-units"] {
@@ -56,14 +56,14 @@ fn os(s: &Sandbox, now: i64, args: &[&str], extra: &[(&str, &str)]) -> Run {
     let n = now.to_string();
     let mut a = vec!["host", "os-update"];
     a.extend_from_slice(args);
-    let mut e = vec![("LAB_RUNNER_TEST_NOW", n.as_str())];
+    let mut e = vec![("RUNYARD_TEST_NOW", n.as_str())];
     e.extend_from_slice(extra);
     s.run(BIN, &a, &e)
 }
 
 fn recover(s: &Sandbox, now: i64, extra: &[(&str, &str)]) -> Run {
     let n = now.to_string();
-    let mut e = vec![("LAB_RUNNER_TEST_NOW", n.as_str())];
+    let mut e = vec![("RUNYARD_TEST_NOW", n.as_str())];
     e.extend_from_slice(extra);
     s.run(BIN, &["host", "recover"], &e)
 }
@@ -99,7 +99,7 @@ fn it_runs_only_in_its_part_of_the_window() {
         &s,
         T0 - 1500,
         &["--scheduled"],
-        &[("LAB_RUNNER_TEST_HOSTNAME", "node-beta")],
+        &[("RUNYARD_TEST_HOSTNAME", "node-beta")],
     );
     assert!(
         s.get("apt").is_empty(),
@@ -107,7 +107,7 @@ fn it_runs_only_in_its_part_of_the_window() {
     );
     s.set(
         "conf",
-        "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\nLAB_RUNNER_OS_UPDATE=off\n",
+        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_OS_UPDATE=off\n",
     );
     os(&s, T0, &["--scheduled"], &[]);
     assert!(s.get("apt").is_empty(), "os-update off");
@@ -186,7 +186,7 @@ fn a_reboot_keeps_the_runners_stopped_until_they_come_back() {
     // the boot starts the enabled runners
     s.set("active", "actions.runner.a\nactions.runner.b\n");
     let _ = std::fs::remove_file(s.p("reboot-required"));
-    recover(&s, T0 + 300, &[("LAB_RUNNER_TEST_BOOT_ID", "boot-2")]);
+    recover(&s, T0 + 300, &[("RUNYARD_TEST_BOOT_ID", "boot-2")]);
     assert!(
         all_running(&s) && last(&s).contains(" ok rebooted for updates; all 2 runner(s) came back"),
         "{}",
@@ -248,7 +248,7 @@ fn sigterm_while_draining_upgrades_nothing() {
     c.args(["host", "os-update", "--scheduled"])
         .env("FAKE", s.t.path())
         .env("PATH", &s.path)
-        .env("LAB_RUNNER_TEST_NOW", T0.to_string())
+        .env("RUNYARD_TEST_NOW", T0.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     for (k, v) in &s.env {

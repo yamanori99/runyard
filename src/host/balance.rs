@@ -14,7 +14,7 @@
 //! queue again; a runner with a job keeps its seat until the job ends. No job is cut.
 //!
 //! Nothing is changed while an update or OS maintenance runs. Before 0.8.0 this loop paused idle
-//! runners in /var/lib/lab-runner/paused; such runners are started again (they then wait for a
+//! runners in /var/lib/runyard/paused; such runners are started again (they then wait for a
 //! seat like the others).
 
 use super::{Out, Paths, demand, drain, seats};
@@ -90,11 +90,7 @@ pub fn lock(p: &Paths, wait: bool) -> Option<BalanceLock> {
 pub fn maintenance(p: &Paths) -> bool {
     drain::state_present(p)
         || super::maint::lock_holder(p).is_some()
-        || sys::capture(
-            "systemctl",
-            &["is-active", "-q", "lab-runner-update.service"],
-        )
-        .ok
+        || sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
         || super::osupdate::rebooting(p)
 }
 
@@ -102,7 +98,7 @@ pub fn maintenance(p: &Paths) -> bool {
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
     let on = conf
         .values
-        .get("LAB_RUNNER_PAUSE_WHEN_FULL")
+        .get("RUNYARD_PAUSE_WHEN_FULL")
         .is_none_or(|v| v != "off");
     let max = crate::slots::limit(conf).unwrap_or(2);
     (on && max > 0).then_some(max)
@@ -135,7 +131,7 @@ pub struct Turns {
     groups: demand::GroupCache,
 }
 
-/// Ask GitHub for the demand when it is time (every LAB_RUNNER_DEMAND_POLL s, 15; after the
+/// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
 /// rate limit is used up, after 10 minutes; after another error, after a minute). Not while an
 /// update or OS maintenance runs.
 pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
@@ -143,14 +139,14 @@ pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     if now < t.next_look || maintenance(p) {
         return;
     }
-    let poll = super::secs_or("LAB_RUNNER_DEMAND_POLL", 15.0);
+    let poll = super::secs_or("RUNYARD_DEMAND_POLL", 15.0);
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let served = demand::served(&p.records, &conf);
     let api = demand::Curl {
         dir: demand::tokens_dir(),
     };
     let epoch = demand::now_epoch();
-    let group_secs = super::secs_or("LAB_RUNNER_GROUP_POLL", demand::GROUP_SECS as f64) as i64;
+    let group_secs = super::secs_or("RUNYARD_GROUP_POLL", demand::GROUP_SECS as f64) as i64;
     t.groups
         .0
         .retain(|_, (at, _, _)| epoch - *at < group_secs && epoch >= *at);
@@ -161,7 +157,7 @@ pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .clone()
         .or_else(|| demand::load(&demand::state_path()));
     let unserved_every =
-        super::secs_or("LAB_RUNNER_UNSERVED_POLL", demand::UNSERVED_SECS as f64) as i64;
+        super::secs_or("RUNYARD_UNSERVED_POLL", demand::UNSERVED_SECS as f64) as i64;
     let limited = st
         .fallback
         .as_deref()
@@ -233,7 +229,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     let states = seats::unit_states();
     let holders = seats::holders(&d, &states);
     let now = super::uptime();
-    let dwell = super::secs_or("LAB_RUNNER_SEAT_DWELL", 30.0);
+    let dwell = super::secs_or("RUNYARD_SEAT_DWELL", 30.0);
     for (u, _) in &holders {
         if drain::busy_now(u) {
             t.last_busy.insert(u.clone(), now);
@@ -394,13 +390,13 @@ impl Out for Quiet {
     fn line(&mut self, _: &str) {}
 }
 
-/// lab-runner-balance.service: look every 2 s. On a signal, the paused runners are started
+/// runyard-balance.service: look every 2 s. On a signal, the paused runners are started
 /// before the loop ends (unless an update runs: its restore starts them).
 pub fn main(once: bool) -> i32 {
     super::guard_signals();
     let p = Paths::get();
-    let poll = super::secs_or("LAB_RUNNER_BALANCE_POLL", 2.0);
-    let mut out = super::maint::Prefixed("lab-runner-balance: ");
+    let poll = super::secs_or("RUNYARD_BALANCE_POLL", 2.0);
+    let mut out = super::maint::Prefixed("runyard-balance: ");
     let mut turns = Turns::default();
     loop {
         refresh_demand(&p, &mut turns, &mut out);
@@ -412,21 +408,17 @@ pub fn main(once: bool) -> i32 {
     0
 }
 
-/// For lab-runner-recover.timer: paused runners while the balancer is not running would stay
+/// For runyard-recover.timer: paused runners while the balancer is not running would stay
 /// offline; start them.
 pub fn recover(p: &Paths, out: &mut dyn Out) {
     if paused(p).is_empty()
-        || sys::capture(
-            "systemctl",
-            &["is-active", "-q", "lab-runner-balance.service"],
-        )
-        .ok
+        || sys::capture("systemctl", &["is-active", "-q", "runyard-balance.service"]).ok
     {
         return;
     }
     let Some(_l) = lock(p, false) else { return };
     drain::thaw_single(p, out);
-    resume_all(p, "lab-runner-balance.service is not running", out);
+    resume_all(p, "runyard-balance.service is not running", out);
 }
 
 #[cfg(test)]

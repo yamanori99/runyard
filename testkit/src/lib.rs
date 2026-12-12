@@ -114,7 +114,7 @@ impl Sandbox {
         let bin = fake_bin(t.path(), fakes);
         let path = path_with(&bin);
         Sandbox {
-            env: vec![("LAB_RUNNER_TESTING".into(), "1".into())],
+            env: vec![("RUNYARD_TESTING".into(), "1".into())],
             t,
             path,
         }

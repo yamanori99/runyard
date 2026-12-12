@@ -1,6 +1,6 @@
 [package]
 name = "runyard"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines"
@@ -19,11 +19,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "runyard"
 path = "src/main.rs"
-
-# The name before 0.8.0: the same program, kept so that hooks, timers and habits keep working.
-[[bin]]
-name = "lab-runner"
-path = "src/bin/lab-runner.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
