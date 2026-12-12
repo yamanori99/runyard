@@ -1,0 +1,182 @@
+# Development build: after each successful CI (Lint) of a push to main, build runyard as release.yml
+# does (Linux x86-64 musl, macOS aarch64) from that commit, and replace the pre-release `dev` of
+# GitHub Releases with it: runyard-dev-<commit>-<target>.tar.gz, SHA256SUMS and a signed build
+# provenance (artifact attestation). `runyard update --dev` installs it after the same checks as a
+# release (src/dist.rs); `runyard update --host` gives a host the build the machine runs.
+# There is one development build, the latest: the release `dev` keeps only its archives, and its
+# tag moves to the commit. It is a pre-release, so GitHub's "latest release" (what
+# `runyard update` installs) never names it. Nothing is published when main has moved on in the
+# meantime (the next run publishes the newer commit) or when Cargo.toml has no pre-release
+# version (a release commit: release.yml publishes it). Run by hand (workflow_dispatch) it is a
+# dry run: the same builds and checks, nothing is published.
+name: Development build
+
+on:
+  workflow_run:
+    workflows: [Lint]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: development-build
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: what to build
+    # a push to main whose CI passed (not a pull request's run from a branch named main)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.what.outputs.go }}
+      commit: ${{ steps.what.outputs.commit }}
+      version: ${{ steps.what.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          go=true
+          # the provenance names the commit this workflow runs at: it must be the one CI passed
+          if [[ "${EVENT}" == workflow_run && "${RUN_SHA}" != "${commit}" ]]; then
+            echo "::notice::main is at ${commit:0:7}, CI passed ${RUN_SHA:0:7}: the run for ${commit:0:7} publishes it"
+            go=false
+          fi
+          if [[ "${version}" != *-* ]]; then
+            echo "::notice::Cargo.toml says ${version}, a release (release.yml publishes it); no development build"
+            go=false
+          fi
+          echo "development build of ${commit:0:7}: runyard ${version} (go: ${go})"
+          { echo "go=${go}"; echo "commit=${commit}"; echo "version=${version}"; } >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.commit }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --locked --release --target "${{ matrix.target }}" --bin runyard
+
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin="target/${TARGET}/release/runyard"
+          got="$("${bin}" --version)"
+          want="runyard ${VERSION} (${COMMIT:0:7}, dev build)"
+          if [[ "${got}" != "${want}" ]]; then
+            echo "::error::${bin} --version says '${got}', expected '${want}'"
+            exit 1
+          fi
+          name="runyard-dev-${COMMIT}-${TARGET}"
+          mkdir -p "dist/${name}"
+          cp "${bin}" "dist/${name}/runyard"
+          cp README.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          ls -l "dist/${name}.tar.gz"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runyard-dev-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    if: github.event_name == 'workflow_run' && needs.check.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # the release `dev`, its tag and assets
+      id-token: write        # sign the build provenance
+      attestations: write    # store it
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Replace the release `dev`
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          # an older build never replaces a newer one
+          main="$(gh api "repos/${repo}/commits/main" --jq .sha)"
+          if [[ "${main}" != "${COMMIT}" ]]; then
+            echo "::notice::main moved on to ${main:0:7}; its own run publishes it"
+            exit 0
+          fi
+          notes="The development build of main at ${COMMIT} (runyard ${VERSION}), built after its CI passed. Not a release: install it with \`runyard update --dev\`, and go back to the latest release with \`runyard update\`. Replaced by the next successful commit of main."
+          if gh release view dev --repo "${repo}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${repo}/git/refs/tags/dev" -f sha="${COMMIT}" -F force=true >/dev/null
+          else
+            gh release create dev --repo "${repo}" --target "${COMMIT}" --prerelease --latest=false \
+              --title "Development build (main)" --notes "${notes}"
+          fi
+          gh release edit dev --repo "${repo}" --prerelease --latest=false \
+            --title "Development build (main)" --notes "${notes}"
+          # the new archives first, then SHA256SUMS that names them, then the old archives go:
+          # whoever reads SHA256SUMS finds the archives it lists
+          gh release upload dev --repo "${repo}" --clobber dist/*.tar.gz
+          gh release upload dev --repo "${repo}" --clobber dist/SHA256SUMS
+          keep="$(cd dist && ls -- *.tar.gz)"
+          gh release view dev --repo "${repo}" --json assets --jq '.assets[].name' | while read -r a; do
+            if [[ "${a}" == runyard-dev-*.tar.gz ]] && ! grep -qxF -- "${a}" <<< "${keep}"; then
+              gh release delete-asset dev "${a}" --repo "${repo}" --yes
+            fi
+          done
+          echo "published the development build of ${COMMIT:0:7}"

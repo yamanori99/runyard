@@ -1,8 +1,9 @@
 //! `runyard update` on your own machine installs a release: against releases laid out on disk
 //! (file:// URLs, test mode), it replaces the program only with an archive whose SHA-256 matches
 //! SHA256SUMS and whose program reports the release build of that tag, and changes nothing
-//! otherwise. A development build is installed only with --dev, and gives a host a release only
-//! if it is one. Linux x86-64 only (the archive name is that platform's).
+//! otherwise. With --dev it installs the published development build the same way (a pre-release
+//! version of its commit). A host gets the build this machine runs: a development build only if
+//! it is the published one. Linux x86-64 only (the archive name is that platform's).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -88,6 +89,29 @@ impl T {
             .unwrap_or_else(|e| panic!("{e}"));
         }
         fs::write(rel.join("latest"), format!("{tag}\n")).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The published development build of `commit`, whose program answers --version with `says`.
+    fn dev(&self, commit: &str, says: &str) {
+        let rel = self.dir.join("rel");
+        let d = rel.join("download").join("dev");
+        let name = format!("runyard-dev-{commit}-{TARGET}");
+        let stage = self.dir.join("stage").join(&name);
+        fs::create_dir_all(&stage).unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir_all(&d).unwrap_or_else(|e| panic!("{e}"));
+        let prog = stage.join("runyard");
+        fs::write(&prog, format!("#!/bin/sh\necho '{says}'\n")).unwrap_or_else(|e| panic!("{e}"));
+        fs::set_permissions(&prog, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("{e}"));
+        sh(
+            &format!(
+                "tar -C {} -czf {}/{name}.tar.gz {name} && cd {} && sha256sum {name}.tar.gz > SHA256SUMS",
+                self.dir.join("stage").display(),
+                d.display(),
+                d.display()
+            ),
+            &self.dir,
+        );
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -190,14 +214,77 @@ fn a_development_build_in_a_release_is_refused() {
     assert_eq!(left.len(), 1, "{left:?}");
 }
 
+const C: &str = "0123456789abcdef0123456789abcdef01234567";
+
 #[test]
-fn a_development_build_gives_a_host_no_release() {
+fn the_development_build_is_installed_with_dev() {
+    let Some(t) = T::new("dev") else { return };
+    t.dev(C, "runyard 9.9.0-DEV (0123456, dev build)");
+    let o = t.run(&["update", "--dev"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("SHA-256 matches SHA256SUMS"), "{out}");
+    assert!(
+        out.contains("installed runyard 9.9.0-DEV (0123456, dev build)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("back to the latest release: runyard update"),
+        "{out}"
+    );
+    assert_eq!(t.version(), "runyard 9.9.0-DEV (0123456, dev build)");
+}
+
+#[test]
+fn a_development_build_that_is_not_of_its_commit_is_refused() {
+    for (case, says) in [
+        ("devrel", "runyard 9.9.0 (0123456)"),
+        ("devother", "runyard 9.9.0-DEV (7654321, dev build)"),
+        ("devnopre", "runyard 9.9.0 (0123456, dev build)"),
+    ] {
+        let Some(t) = T::new(case) else { return };
+        let before = t.version();
+        t.dev(C, says);
+        let o = t.run(&["update", "--dev"]);
+        let out = text(&o);
+        assert!(!o.status.success(), "{case}: {out}");
+        assert!(
+            out.contains("not the development build of 0123456"),
+            "{case}: {out}"
+        );
+        assert!(out.contains("nothing was installed"), "{case}: {out}");
+        assert_eq!(t.version(), before, "{case}");
+    }
+}
+
+#[test]
+fn without_a_published_development_build_dev_changes_nothing() {
+    let Some(t) = T::new("nodev") else { return };
+    let before = t.version();
+    let o = t.run(&["update", "--dev"]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("is a development build published?"), "{out}");
+    assert_eq!(t.version(), before);
+}
+
+#[test]
+fn a_development_build_gives_a_host_only_the_published_one() {
     let Some(t) = T::new("devhost") else { return };
+    // this program is a development build of its own commit, not of the published one
+    t.dev(C, "runyard 9.9.0-DEV (0123456, dev build)");
     let o = t.run(&["update", "--host", "host-a"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("is a development build"), "{out}");
-    assert!(out.contains("pass --dev"), "{out}");
+    assert!(out.contains("published now is 0123456"), "{out}");
+    assert!(out.contains("runyard update --dev"), "{out}");
+    let o = t.run(&["update", "--host", "host-a", "--dev"]);
+    assert!(
+        text(&o).contains("--dev is for this machine"),
+        "{}",
+        text(&o)
+    );
     let o = t.run(&["update", "--host", "host-a", "--release", "v9.8.7"]);
     assert!(
         text(&o).contains("--release is for this machine"),

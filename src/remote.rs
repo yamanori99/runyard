@@ -6,7 +6,6 @@ use crate::admin::RUNS_ON;
 use crate::names::Target;
 use crate::run::{Captured, Interactive};
 use crate::token::{self, Kind};
-use std::path::Path;
 
 /// Quote for the remote POSIX shell.
 pub fn sh_quote(s: &str) -> String {
@@ -137,21 +136,6 @@ impl Drop for TokenFile {
     }
 }
 
-/// Where the hosts get runyard's source: --repo-url, else the origin of your own checkout (the
-/// one `update` builds from), so a fork or a private mirror is used without configuration.
-pub fn source_url(explicit: Option<&str>, checkout: Option<&Path>) -> Result<String, String> {
-    if let Some(u) = explicit {
-        return Ok(u.to_string());
-    }
-    let dir = crate::update::repo_dir(checkout)?;
-    crate::update::origin_url(&dir).ok_or_else(|| {
-        format!(
-            "cannot tell where the hosts should get runyard from: {} has no git remote 'origin'. \
-             Pass --repo-url <git URL>, or clone runyard there",
-            dir.display()
-        )
-    })
-}
 pub const SRC: &str = "/opt/runyard/src";
 
 /// Shell script run on the host (as the admin user, with your ssh-agent forwarded) to get or
@@ -160,13 +144,19 @@ pub const SRC: &str = "/opt/runyard/src";
 /// for a password in the middle of the output); its old commit is kept as the branch
 /// `before-<time>`. GitHub's SSH host keys come from https://api.github.com/meta
 /// over HTTPS, so the first clone does not have to trust an unknown key. Prints one summary line.
-pub fn fetch_script(repo_url: &str, tag: Option<&str>) -> String {
+pub fn fetch_script(repo_url: &str, at: Option<&crate::dist::Build>) -> String {
+    use crate::dist::Build;
     // A release: the checkout is put at its tag (detached), so the host's files and the program
-    // come from one commit. A development build: the head of the default branch.
-    let sync = match tag {
-        Some(t) => format!(
+    // come from one commit; a development build: at its commit of the default branch, the same
+    // way. None (no program is delivered): the head of the default branch.
+    let sync = match at {
+        Some(Build::Release(t)) => format!(
             r#"git -C "$d" fetch -q --prune --tags origin
   git -C "$d" checkout -q -f --detach "refs/tags/{t}""#
+        ),
+        Some(Build::Dev(c)) => format!(
+            r#"git -C "$d" fetch -q --prune origin
+  git -C "$d" checkout -q -f --detach {c}"#
         ),
         None => r#"if ! git -C "$d" symbolic-ref -q HEAD >/dev/null; then
     git -C "$d" fetch -q --prune origin
@@ -178,8 +168,11 @@ pub fn fetch_script(repo_url: &str, tag: Option<&str>) -> String {
   git -C "$d" pull -q --ff-only --prune"#
             .to_string(),
     };
-    let after_clone = match tag {
-        Some(t) => format!(r#"git -C "$d" checkout -q -f --detach "refs/tags/{t}""#),
+    let after_clone = match at {
+        Some(Build::Release(t)) => {
+            format!(r#"git -C "$d" checkout -q -f --detach "refs/tags/{t}""#)
+        }
+        Some(Build::Dev(c)) => format!(r#"git -C "$d" checkout -q -f --detach {c}"#),
         None => ":".to_string(),
     };
     format!(
@@ -240,8 +233,9 @@ pub struct Prepare<'a> {
     pub drain_timeout: Option<u64>,
     /// Skip bootstrap.sh when the host has already applied the checkout's commit (update without --full).
     pub skip_if_current: bool,
-    /// The release (vX.Y.Z) the host gets; None: a development build, built on the host.
-    pub release: Option<String>,
+    /// What the host gets: a release, or the development build of a commit; checked here,
+    /// delivered, and checked again on the host (nothing is built there).
+    pub build: crate::dist::Build,
 }
 
 /// `init` and `update --host`: key login, repository, bootstrap (which drains runners first on a
@@ -267,7 +261,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
         ok("SSH key login set up");
     }
 
-    let current = fetch(host, &o.repo_url, o.release.as_deref(), st)?;
+    let current = fetch(host, &o.repo_url, Some(&o.build), st)?;
     if o.skip_if_current && current {
         ok("host has already applied this commit; bootstrap skipped (--full runs it anyway)");
         println!();
@@ -305,10 +299,8 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     }
     // One ssh session, so sudo asks for the password once. run-update.sh starts bootstrap.sh as a
     // unit on the host and shows its output: ending this session does not end the update.
-    if let Some(tag) = &o.release {
-        deliver(host, tag, st)?;
-        flags.insert_str(0, " --prebuilt \"$HOME/.runyard-incoming\"");
-    }
+    deliver(host, &o.build, st)?;
+    flags.insert_str(0, " --prebuilt \"$HOME/.runyard-incoming\"");
     let cmd = format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo runyard doctor");
     let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
@@ -332,7 +324,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
 pub fn fetch(
     host: &str,
     repo_url: &str,
-    tag: Option<&str>,
+    tag: Option<&crate::dist::Build>,
     st: crate::ui::Style,
 ) -> Result<bool, String> {
     // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
@@ -368,11 +360,12 @@ pub fn fetch(
     Err(format!("could not create {SRC} on {host}"))
 }
 
-/// Download the hosts' archive of release `tag` here, check it (SHA-256 and build provenance,
-/// crate::dist), and put it with SHA256SUMS and the tag into ~/.runyard-incoming of the admin
-/// user on the host, where install-cli.sh checks it again and installs it.
-fn deliver(host: &str, tag: &str, st: crate::ui::Style) -> Result<(), String> {
-    let f = crate::dist::fetch(tag, crate::dist::HOST_TARGET, &|s| st.ok(s))
+/// Download the hosts' archive of `build` here, check it (SHA-256 and build provenance,
+/// crate::dist), and put it with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
+/// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
+/// installs it.
+fn deliver(host: &str, build: &crate::dist::Build, st: crate::ui::Style) -> Result<(), String> {
+    let f = crate::dist::fetch_build(build, crate::dist::HOST_TARGET, &|s| st.ok(s))
         .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
     let dir = "\"$HOME/.runyard-incoming\"";
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
@@ -402,7 +395,7 @@ fn deliver(host: &str, tag: &str, st: crate::ui::Style) -> Result<(), String> {
     };
     put(&f.archive, &read(f.dir.join(&f.archive))?)?;
     put("SHA256SUMS", &read(f.dir.join("SHA256SUMS"))?)?;
-    put("tag", format!("{tag}\n").as_bytes())?;
+    put("tag", format!("{}\n", build.token()).as_bytes())?;
     st.ok(&format!("{} copied to {host}", f.archive));
     Ok(())
 }
@@ -415,7 +408,7 @@ enum Fetched {
 fn fetch_once(
     host: &str,
     repo_url: &str,
-    tag: Option<&str>,
+    tag: Option<&crate::dist::Build>,
     st: crate::ui::Style,
 ) -> Result<Fetched, String> {
     let ok = |s: &str| st.ok(s);
@@ -687,11 +680,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_release_puts_the_checkout_at_its_tag_and_a_development_build_back_on_the_branch() {
-        let s = fetch_script("https://example.com/runyard", Some("v1.2.3"));
+    fn a_release_and_a_development_build_put_the_checkout_at_their_commit() {
+        use crate::dist::Build;
+        let s = fetch_script(
+            "https://example.com/runyard",
+            Some(&Build::Release("v1.2.3".into())),
+        );
         assert!(s.contains(r#"checkout -q -f --detach "refs/tags/v1.2.3""#));
         assert!(s.contains("fetch -q --prune --tags origin"));
         assert!(!s.contains("pull -q"));
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        let s = fetch_script("https://example.com/runyard", Some(&Build::Dev(c.into())));
+        assert!(s.contains(&format!("checkout -q -f --detach {c}")));
+        assert!(!s.contains("pull -q") && !s.contains("refs/tags/"));
         let s = fetch_script("https://example.com/runyard", None);
         assert!(s.contains("symbolic-ref -q HEAD"));
         assert!(s.contains("pull -q --ff-only --prune"));

@@ -1337,15 +1337,17 @@ fn prebuilt(c: &mut Check, root: &Path) -> R<()> {
     let head = must("git -C /root/rsrc rev-parse --short=7 HEAD")?
         .trim()
         .to_string();
-    let pack = |says: &str, dir: &str| -> R<()> {
+    let full = must("git -C /root/rsrc rev-parse HEAD")?.trim().to_string();
+    let pack_as = |name: &str, tag: &str, says: &str, dir: &str| -> R<()> {
         must(&format!(
             "rm -rf /root/stage {dir} && mkdir -p /root/stage/{name} {dir} \
              && printf '#!/bin/sh\\necho \"{says}\"\\n' > /root/stage/{name}/runyard && chmod 755 /root/stage/{name}/runyard \
              && tar -C /root/stage -czf {dir}/{name}.tar.gz {name} \
-             && (cd {dir} && sha256sum {name}.tar.gz > SHA256SUMS) && echo v9.8.7 > {dir}/tag"
+             && (cd {dir} && sha256sum {name}.tar.gz > SHA256SUMS) && echo {tag} > {dir}/tag"
         ))
         .map(|_| ())
     };
+    let pack = |says: &str, dir: &str| pack_as(name, "v9.8.7", says, dir);
     let before = || sh("sha256sum /opt/runyard/build/runyard 2>/dev/null").map(|r| r.1);
     let install = |dir: &str| {
         sh(&format!(
@@ -1393,6 +1395,55 @@ fn prebuilt(c: &mut Check, root: &Path) -> R<()> {
         ));
     }
     c.ok("a delivered release is checked and installed without building; the delivery is removed");
+
+    // the development build of the checkout's commit (runyard update --host from a dev build)
+    let dev = format!("runyard-dev-{full}-x86_64-unknown-linux-musl");
+    let dev_tag = format!("dev@{full}");
+    let was = before()?;
+    pack_as(
+        &dev,
+        &dev_tag,
+        &format!("runyard 9.8.8 ({head})"),
+        "/root/inc",
+    )?;
+    let (ok, out) = install("/root/inc")?;
+    if ok || !out.contains("expected a development build") || before()? != was {
+        return Err(format!(
+            "a release build was installed as a development build:\n{out}"
+        ));
+    }
+    let other = format!("dev@{}", "0".repeat(40));
+    pack_as(
+        &dev,
+        &other,
+        &format!("runyard 9.8.8-DEV ({head}, dev build)"),
+        "/root/inc",
+    )?;
+    let (ok, out) = install("/root/inc")?;
+    if ok || !out.contains("not at 0000000") || before()? != was {
+        return Err(format!(
+            "a development build of another commit was installed:\n{out}"
+        ));
+    }
+    pack_as(
+        &dev,
+        &dev_tag,
+        &format!("runyard 9.8.8-DEV ({head}, dev build)"),
+        "/root/inc",
+    )?;
+    let (ok, out) = install("/root/inc")?;
+    let v = must("/opt/runyard/build/runyard --version")?;
+    let tag = must("cat /opt/runyard/build/release-tag")?;
+    if !ok
+        || v.trim() != format!("runyard 9.8.8-DEV ({head}, dev build)")
+        || tag.trim() != dev_tag
+        || !out.contains("development build")
+    {
+        return Err(format!(
+            "the development build was not installed as delivered:\n{out}\n{v}"
+        ));
+    }
+    c.ok("a delivered development build (dev@<commit>) is installed only at that commit and only if it says it is a development build of it; nothing is built");
 
     // a checkout at a release whose program was not delivered is not built
     must("echo two > /root/rsrc/src/lib.rs")?;

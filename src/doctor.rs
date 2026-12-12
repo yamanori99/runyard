@@ -523,7 +523,7 @@ fn check_version() -> Check {
             Level::Warn,
             "version",
             format!(
-                "runyard {v} is a development build, not a release; to put a release here, run runyard update --host <this host> from a release of runyard on your machine"
+                "runyard {v} is a development build (of the default branch), not a release; to put the latest release here: runyard update, then runyard update --host <this host>, on your machine"
             ),
         )
     }
