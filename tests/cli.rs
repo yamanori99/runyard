@@ -13,6 +13,10 @@ struct Fake {
 
 impl Fake {
     fn new(name: &str) -> Fake {
+        // files as root installs them (umask 022), whatever the umask of the user running the
+        // tests (Ubuntu gives users 002), since doctor checks their modes
+        // SAFETY: umask has no preconditions.
+        unsafe { libc::umask(0o022) };
         let dir = std::env::temp_dir().join(format!("lab-runner-it-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("bin")).unwrap();
