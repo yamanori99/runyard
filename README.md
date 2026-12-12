@@ -8,7 +8,7 @@
 runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of your private repositories can run there with the workflows you already have for GitHub-hosted runners.
 
 > [!CAUTION]
-> runyard is experimental software developed by one person for a small set of their own machines. It runs as root on its hosts and changes systemd units, users and packages there. Some failure modes have been checked only against stand-ins and a containerised systemd, not on real hosts (see [docs/failure-modes.md](docs/failure-modes.md)), and its commands, settings and host layout may still change incompatibly between 0.x versions. Please bear this in mind before you put it on machines you care about.
+> Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/failure-modes.md](docs/failure-modes.md)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python, R and Lean: problems seen only with other toolchains may take longer to fix.
 
 <p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the five steps listed below"></a></p>
 
