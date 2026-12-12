@@ -145,4 +145,26 @@ mod tests {
         assert!(super::runner_lock().is_ok());
         assert!(super::RUNNER_UNIT_TEMPLATE.contains("{{RunnerRoot}}"));
     }
+
+    #[test]
+    fn runyard_master_is_watched_for_hangs() {
+        // the loop pings after every stage (master.rs); a hang is caught by systemd, not only an
+        // end (runyard-wreck sees only whether it is active)
+        let unit = super::UNITS
+            .iter()
+            .find(|(n, _)| *n == "runyard-master.service")
+            .map(|(_, u)| *u)
+            .unwrap_or_default();
+        for line in [
+            "Type=notify",
+            "NotifyAccess=main",
+            "WatchdogSec=",
+            "Restart=always",
+        ] {
+            assert!(
+                unit.lines().any(|l| l.starts_with(line)),
+                "runyard-master.service lacks {line}"
+            );
+        }
+    }
 }

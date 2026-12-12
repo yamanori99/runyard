@@ -160,6 +160,8 @@ pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     let served = demand::served(&p.records, &conf);
     let api = demand::Curl {
         dir: demand::tokens_dir(),
+        // a look at GitHub holds up the seats; it is cut at a minute (the watchdog)
+        until: Some(std::time::Instant::now() + std::time::Duration::from_secs(50)),
     };
     let epoch = demand::now_epoch();
     let group_secs = super::secs_or("RUNYARD_GROUP_POLL", demand::GROUP_SECS as f64) as i64;
@@ -579,17 +581,32 @@ pub fn main(once: bool) -> i32 {
     let poll = super::secs_or("RUNYARD_MASTER_POLL", 2.0);
     let mut out = super::maint::Prefixed("runyard-master: ");
     let mut turns = Turns::default();
+    // Type=notify: systemd counts the service started once this is said, and restarts it when
+    // the pings stop (WatchdogSec): a loop stuck anywhere, not only one that ended. Outside
+    // systemd (no NOTIFY_SOCKET) these do nothing.
+    let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     loop {
+        // a ping after every stage: each is bounded (the network check, GitHub) well below
+        // WatchdogSec, so a missing ping means a stage that hangs
         network(&p, &mut turns, &mut out);
+        alive();
         refresh_demand(&p, &mut turns, &mut out);
+        alive();
         step(&p, &mut turns, &mut out);
+        alive();
         split(&p, &mut turns);
         memory(&p, &mut turns, &mut out);
+        alive();
         if once || !super::nap(poll) {
             break;
         }
     }
     0
+}
+
+/// Tell systemd's watchdog that the loop goes on.
+fn alive() {
+    let _ = sd_notify::notify(&[sd_notify::NotifyState::Watchdog]);
 }
 
 /// For runyard-wreck.timer (every 2 minutes, not during an update or OS maintenance):

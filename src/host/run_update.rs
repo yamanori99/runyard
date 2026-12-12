@@ -101,6 +101,7 @@ fn follow(p: &Paths, host: &str, from: u64) -> Result<(), i32> {
 /// Err(130) (the unit goes on).
 pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Result<(), i32> {
     super::guard_signals();
+    let mut view = View::new(std::io::IsTerminal::is_terminal(&std::io::stdout()));
     loop {
         let alive = unit_running(unit);
         if let Ok(mut f) = fs::File::open(out) {
@@ -108,21 +109,133 @@ pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Resul
             let mut buf = vec![];
             if f.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 from += buf.len() as u64;
+                let shown = view.feed(&buf);
                 let mut o = std::io::stdout().lock();
-                let _ = o.write_all(&buf);
+                let _ = o.write_all(shown.as_bytes());
                 let _ = o.flush();
             }
         }
         if super::interrupted().is_some() {
+            print!("{}", view.end());
             say("");
             say(closed);
             return Err(130);
         }
         if !alive {
+            print!("{}", view.end());
             return Ok(());
         }
         super::nap(0.3);
     }
+}
+
+/// The output of an update as it is shown. The update runs as a unit and writes a file, so a step
+/// that takes a while says "... <step>" on a line of its own and "✓ <step>" when done. Shown on a
+/// terminal, the "..." line is replaced by the one that ends its step, unless the step said
+/// something in between; elsewhere (a log, a pipe) every line stays.
+pub struct View {
+    tty: bool,
+    /// What came after the last full line.
+    rest: Vec<u8>,
+    /// The step whose "..." line was shown last, without its newline.
+    open: Option<String>,
+    /// The terminal's width: longer lines are wrapped, indented as they began.
+    width: usize,
+}
+
+impl View {
+    pub fn new(tty: bool) -> View {
+        View {
+            tty,
+            rest: vec![],
+            open: None,
+            width: if tty { crate::ui::columns() } else { 0 },
+        }
+    }
+
+    /// What to write for `bytes` of the output.
+    pub fn feed(&mut self, bytes: &[u8]) -> String {
+        if !self.tty {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        self.rest.extend_from_slice(bytes);
+        let mut shown = String::new();
+        while let Some(i) = self.rest.iter().position(|&b| b == b'\n') {
+            let mut line: Vec<u8> = self.rest.drain(..=i).collect();
+            line.pop();
+            let line = String::from_utf8_lossy(&line).into_owned();
+            shown.push_str(&self.line(&line));
+        }
+        shown
+    }
+
+    /// What is left to write when the output ends.
+    pub fn end(&mut self) -> String {
+        let mut shown = String::new();
+        if !self.rest.is_empty() {
+            let rest = std::mem::take(&mut self.rest);
+            shown.push_str(&self.line(&String::from_utf8_lossy(&rest)));
+        }
+        if self.open.take().is_some() {
+            shown.push('\n');
+        }
+        shown
+    }
+
+    fn line(&mut self, line: &str) -> String {
+        let plain = plain(line);
+        let plain = plain.trim_start();
+        let mut shown = String::new();
+        if let Some(step) = self.open.take() {
+            let done = ["✓ ", "✗ ", "ok ", "XX "].iter().any(|m| {
+                plain.strip_prefix(m).is_some_and(|r| {
+                    r.strip_prefix(step.as_str())
+                        .is_some_and(|t| t.is_empty() || t.starts_with(' '))
+                })
+            });
+            shown.push_str(if done { "\r\x1b[K" } else { "\n" });
+        }
+        match plain.strip_prefix("... ") {
+            Some(step) => {
+                self.open = Some(step.trim_end().to_string());
+                shown.push_str(line);
+            }
+            None if self.width > 0 && textwrap::core::display_width(line) > self.width => {
+                let indent = " ".repeat(line.len() - line.trim_start().len());
+                let more = format!("{indent}  ");
+                let o = textwrap::Options::new(self.width)
+                    .initial_indent(&indent)
+                    .subsequent_indent(&more);
+                for l in textwrap::wrap(line.trim_start(), o) {
+                    shown.push_str(&l);
+                    shown.push('\n');
+                }
+            }
+            None => {
+                shown.push_str(line);
+                shown.push('\n');
+            }
+        }
+        shown
+    }
+}
+
+/// A line without its colours (ESC [ ... m).
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for d in chars.by_ref() {
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub struct Opts {
@@ -294,4 +407,59 @@ pub fn run_logged(out: &str, cmd: &[String]) -> i32 {
         .exec();
     eprintln!("runyard: cannot run {prog}: {err}");
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::View;
+
+    #[test]
+    fn on_a_terminal_a_step_that_ends_replaces_its_running_line() {
+        let mut v = View::new(true);
+        let mut shown = v.feed(b"  \x1b[36m...\x1b[0m clock\n");
+        shown += &v.feed(b"  \x1b[32m\xe2\x9c\x93\x1b[0m clock (31s)\n      it was 11 s behind\n");
+        shown += &v.end();
+        assert_eq!(
+            shown,
+            "  \x1b[36m...\x1b[0m clock\r\x1b[K  \x1b[32m✓\x1b[0m clock (31s)\n      it was 11 s behind\n"
+        );
+    }
+
+    #[test]
+    fn a_step_that_says_something_keeps_its_running_line() {
+        let mut v = View::new(true);
+        let shown = v.feed(
+            b"  ... drain runners\n      waiting for a/b #1: test\n  ok drain runners (60s)\n",
+        ) + &v.end();
+        assert_eq!(
+            shown,
+            "  ... drain runners\n      waiting for a/b #1: test\n  ok drain runners (60s)\n"
+        );
+    }
+
+    #[test]
+    fn a_line_split_across_reads_and_another_step_are_kept() {
+        let mut v = View::new(true);
+        let shown = v.feed(b"  ... clo") + &v.feed(b"ck\n  ok clockwork\n") + &v.end();
+        assert_eq!(shown, "  ... clock\n  ok clockwork\n", "not the same step");
+    }
+
+    #[test]
+    fn a_long_line_is_wrapped_to_the_terminal_indented_as_it_began() {
+        let mut v = View::new(true);
+        v.width = 40;
+        let shown =
+            v.feed(b"      still waiting after 5 min for 3 job(s): a/b #1, a/b #2, a/b #3\n");
+        for l in shown.lines() {
+            assert!(l.len() <= 40 && l.starts_with("      "), "{shown}");
+        }
+        assert!(shown.lines().count() > 1);
+    }
+
+    #[test]
+    fn elsewhere_every_line_stays() {
+        let mut v = View::new(false);
+        let shown = v.feed(b"  ... clock\n  ok clock\n") + &v.end();
+        assert_eq!(shown, "  ... clock\n  ok clock\n");
+    }
 }

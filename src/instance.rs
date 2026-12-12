@@ -105,6 +105,14 @@ pub fn display_of(inst: &str) -> String {
     }
 }
 
+/// `owner/repo #n` for a runner unit (runyard-runner@<key>.service); the unit name otherwise.
+pub fn display_of_unit(unit: &str) -> String {
+    unit.strip_prefix(crate::runner_name::UNIT_PREFIX)
+        .and_then(|r| r.strip_suffix(".service"))
+        .filter(|k| crate::names::valid_key(k))
+        .map_or_else(|| unit.to_string(), display_of)
+}
+
 /// The unit a new instance gets: runyard-runner@<key>.service for a runner key, the unit name
 /// of runyard before 0.10 otherwise.
 pub fn unit_for(inst: &str) -> String {

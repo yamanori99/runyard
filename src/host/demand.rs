@@ -157,6 +157,9 @@ pub fn read_token(dir: &Path, owner: &str) -> Result<String, ApiError> {
 /// The API through curl, with the token from tokens_dir().
 pub struct Curl {
     pub dir: PathBuf,
+    /// No request is started after this: the rest of a look waits for the next one (each request
+    /// takes at most 10 s, so a look ends by the deadline plus 10 s; runyard-master's watchdog).
+    pub until: Option<std::time::Instant>,
 }
 
 /// A path for the API: only the characters our requests use, so it is safe in curl's config.
@@ -171,11 +174,16 @@ impl Api for Curl {
         if !safe_path(path) {
             return Err(ApiError::BadReply(format!("refusing the path {path}")));
         }
+        if self.until.is_some_and(|t| std::time::Instant::now() >= t) {
+            return Err(ApiError::Unreachable(
+                "GitHub answered too slowly for this look; the rest is asked at the next".into(),
+            ));
+        }
         let token = read_token(&self.dir, owner)?;
         let base = super::test_env("RUNYARD_GITHUB_API")
             .unwrap_or_else(|| "https://api.github.com".into());
         let config = format!(
-            "silent\nshow-error\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nurl = \"{base}{path}\"\nwrite-out = \"\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n%{{http_code}}\"\n"
+            "silent\nshow-error\nconnect-timeout = 5\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nurl = \"{base}{path}\"\nwrite-out = \"\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n%{{http_code}}\"\n"
         );
         let mut child = Command::new("curl")
             .args(["--config", "-"])

@@ -105,6 +105,87 @@ pub fn capture(prog: &str, args: &[&str]) -> Out {
     }
 }
 
+/// `capture`, but given up after `limit`: the program is killed and the result says so. For
+/// calls in a loop that must go on (runyard-master's watchdog), where the program waits on
+/// something else (systemd-run --wait).
+pub fn capture_for(prog: &str, args: &[&str], limit: std::time::Duration) -> Out {
+    use std::io::Read;
+    let mut child = match Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return Out {
+                ok: false,
+                stdout: String::new(),
+                stderr: format!("cannot run {prog}: {e}"),
+            };
+        }
+    };
+    // read both pipes beside the wait, so that a full pipe does not hold the program up
+    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let out = reader(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = reader(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let end = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    match status {
+        Some(st) => Out {
+            ok: st.success(),
+            stdout,
+            stderr,
+        },
+        None => Out {
+            ok: false,
+            stdout,
+            stderr: format!(
+                "{prog} did not end within {} s and was stopped{}",
+                limit.as_secs(),
+                if stderr.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", stderr.trim())
+                }
+            ),
+        },
+    }
+}
+
 pub fn have(prog: &str) -> bool {
     std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).any(|d| d.join(prog).is_file()))
@@ -186,5 +267,22 @@ mod tests {
         assert_eq!(h.p("/etc/a"), PathBuf::from("/tmp/x/etc/a"));
         assert!(h.is_fake());
         assert_eq!(Host::new(None).p("/etc/a"), PathBuf::from("/etc/a"));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_program_that_does_not_end_is_stopped_at_the_limit() {
+        let t = Instant::now();
+        let o = super::capture_for("sleep", &["30"], Duration::from_secs(1));
+        assert!(!o.ok);
+        assert!(o.stderr.contains("did not end within 1 s"), "{}", o.stderr);
+        assert!(t.elapsed() < Duration::from_secs(10));
+        let o = super::capture_for("echo", &["hi"], Duration::from_secs(10));
+        assert!(o.ok);
+        assert_eq!(o.stdout, "hi\n");
     }
 }

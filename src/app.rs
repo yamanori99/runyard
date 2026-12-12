@@ -753,7 +753,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::RunLogged { out, cmd } => host::run_update::run_logged(&out, &cmd),
         HostCmd::Drain { timeout, force } => {
             host::guard_signals();
-            match drain::drain_all(&p, timeout, force, &mut Stdout) {
+            match drain::drain_all(&p, timeout, force, "", &mut Stdout) {
                 Ok(()) => 0,
                 Err(_) => 1,
             }

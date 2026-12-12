@@ -417,9 +417,7 @@ fn rollback_to_the_shell_release_drains_first() {
         .collect();
     s.set("active", &rest);
     assert!(
-        r.ok()
-            && r.out
-                .contains("waiting for the running job of actions.runner.a"),
+        r.ok() && r.out.contains("waiting for actions.runner.a"),
         "{}",
         r.out
     );
