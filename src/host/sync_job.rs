@@ -85,9 +85,14 @@ impl JobStep {
                 let _ = instance;
                 format!("add {repo}: {count} runner(s) #1..{count}")
             }
-            JobStep::Remove { instance, .. } => format!("remove {instance}"),
+            JobStep::Remove { instance, .. } => {
+                format!("remove {}", crate::instance::display_of(instance))
+            }
             JobStep::Forget { instance } => {
-                format!("forget {instance} (deleted on GitHub by sync)")
+                format!(
+                    "forget {} (deleted on GitHub by sync)",
+                    crate::instance::display_of(instance)
+                )
             }
             JobStep::Update => "update this host".into(),
         }
@@ -492,6 +497,7 @@ pub fn run(file: &Path) -> i32 {
                     token,
                     "--removal-token-file",
                     removal_token,
+                    "--from-sync",
                 ];
                 if let Some(l) = labels {
                     a.extend(["--labels", l]);
@@ -511,7 +517,8 @@ pub fn run(file: &Path) -> i32 {
                 ..
             } if not_added.contains(&r.to_ascii_lowercase()) => {
                 say(&format!(
-                    "{instance} is kept: the runners that replace it ({r}) could not be added (see above); the next sync removes it once they run"
+                    "{} is kept: the runners that replace it ({r}) could not be added (see above); the next sync removes it once they run",
+                    crate::instance::display_of(instance)
                 ));
                 false
             }
@@ -528,7 +535,7 @@ pub fn run(file: &Path) -> i32 {
             JobStep::Forget { instance } => {
                 let f = crate::admin::deregister_dir().join(format!("{instance}.json"));
                 let _ = fs::remove_file(&f);
-                say(&format!("forgot {instance}"));
+                say(&format!("forgot {}", crate::instance::display_of(instance)));
                 true
             }
             JobStep::Update => {

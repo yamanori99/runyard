@@ -102,7 +102,9 @@ fn section_of(name: &str) -> (&'static str, String) {
         "disk" | "memory" | "temperature" | "scratch" => ("Resources", name.to_string()),
         n if n.starts_with("admin home") => ("Resources", n.to_string()),
         "network" => ("Network", "network".to_string()),
-        "job slots" | "seats" | "instances" | "maintenance" => ("Runners", name.to_string()),
+        "package" | "job slots" | "seats" | "instances" | "maintenance" => {
+            ("Runners", name.to_string())
+        }
         n => ("System", n.to_string()),
     }
 }
@@ -124,38 +126,79 @@ fn mark(st: crate::ui::Style, l: Level) -> String {
     }
 }
 
-/// Grouped by section, one line per check (instances collapsed to one line when all is well),
-/// with guidance on an indented second line.
-pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose: bool) {
-    let host_name = crate::status::hostname(host);
-    println!(
-        "{}",
-        st.bold(&format!("{host_name}{}runyard doctor", st.sep()))
-    );
-    // (section, label, level, detail)
-    let mut rows: Vec<(&str, String, Level, String)> = vec![];
+/// Split at the first "; " that is not inside parentheses: a detail's parts go on lines of their
+/// own, a parenthesized remark stays whole.
+fn top_level_split(s: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ';' if depth <= 0 && s[i..].starts_with("; ") => {
+                return Some((&s[..i], &s[i + 2..]));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// One line for a runner whose checks all passed: its name on GitHub, whether its repository is
+/// private, and what its service is doing.
+fn runner_summary(label: &str, group: &[Check], st: crate::ui::Style) -> String {
+    let mut parts = vec![];
+    // a runner named before 0.10 does not show its repository in its name
+    if let Some(to) = group
+        .iter()
+        .find_map(|c| c.detail.strip_prefix("registered to "))
+        .and_then(|d| d.split_once(" as "))
+        .map(|(to, _)| to)
+        && !label.starts_with(to)
+    {
+        parts.push(to.to_string());
+    }
+    if let Some(as_name) = group
+        .iter()
+        .find_map(|c| c.detail.strip_prefix("registered to "))
+        .and_then(|d| d.split_once(" as "))
+        .map(|(_, n)| n)
+    {
+        parts.push(format!("on GitHub as {as_name}"));
+    }
+    if group.iter().any(|c| c.detail.ends_with(" is not public")) {
+        parts.push("private".to_string());
+    }
+    let svc = group.iter().find_map(|c| {
+        if c.detail.contains("waiting for one of this host's seats") {
+            Some("waiting for a seat (offline on purpose)".to_string())
+        } else {
+            c.detail
+                .split_once(" active (")
+                .map(|(_, after)| format!("service active ({after}"))
+        }
+    });
+    parts.push(svc.unwrap_or_else(|| "ok".to_string()));
+    parts.join(st.sep())
+}
+
+/// (section, label, level, detail) per line of the pretty output.
+fn rows_of(
+    checks: &[Check],
+    st: crate::ui::Style,
+    verbose: bool,
+) -> Vec<(&'static str, String, Level, String)> {
+    let mut rows: Vec<(&'static str, String, Level, String)> = vec![];
     let mut rest = checks;
     while let Some(first) = rest.first() {
         let (sec, label) = section_of(&first.name);
-        if sec == "Runners" && !verbose {
+        // A runner's checks share one name: all well, they collapse to one line.
+        if first.name.starts_with("runner ") && !verbose {
             let n = rest.iter().take_while(|c| c.name == first.name).count();
             let (group, tail) = rest.split_at(n);
             rest = tail;
             if group.iter().all(|c| c.level == Level::Ok) {
-                let reg = first
-                    .detail
-                    .strip_prefix("registered to ")
-                    .unwrap_or(&first.detail);
-                let reg = reg.split(" as ").next().unwrap_or(reg);
-                let svc = group
-                    .iter()
-                    .find_map(|c| {
-                        c.detail
-                            .split_once(" active (")
-                            .map(|(_, after)| format!("active ({after}"))
-                    })
-                    .unwrap_or_else(|| "active".into());
-                rows.push((sec, label, Level::Ok, format!("{reg}{}{svc}", st.sep())));
+                let line = runner_summary(&label, group, st);
+                rows.push((sec, label, Level::Ok, line));
             } else {
                 for c in group.iter().filter(|c| c.level != Level::Ok) {
                     rows.push((sec, label.clone(), c.level, c.detail.clone()));
@@ -166,6 +209,18 @@ pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose
         rows.push((sec, label, first.level, first.detail.clone()));
         rest = rest.get(1..).unwrap_or_default();
     }
+    rows
+}
+
+/// Grouped by section, one line per check (instances collapsed to one line when all is well),
+/// with guidance on an indented second line.
+pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose: bool) {
+    let host_name = crate::status::hostname(host);
+    println!(
+        "{}",
+        st.bold(&format!("{host_name}{}runyard doctor", st.sep()))
+    );
+    let rows = rows_of(checks, st, verbose);
     let width = rows
         .iter()
         .map(|r| r.1.chars().count())
@@ -183,7 +238,7 @@ pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose
             let (first, rest) = if *level == Level::Ok {
                 (detail.as_str(), None)
             } else {
-                match detail.split_once("; ") {
+                match top_level_split(detail) {
                     Some((a, b)) => (a, Some(b)),
                     None => (detail.as_str(), None),
                 }
@@ -202,9 +257,12 @@ pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose
             );
             if let Some(rest) = rest {
                 let indent = 2 + if st.unicode { 1 } else { 2 } + 1 + width + 2;
-                for part in rest.split("; ") {
+                let mut rest = rest;
+                while let Some((part, more)) = top_level_split(rest) {
                     println!("{:indent$}{}", "", st.dim(part), indent = indent);
+                    rest = more;
                 }
+                println!("{:indent$}{}", "", st.dim(rest), indent = indent);
             }
         }
     }
@@ -302,9 +360,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.extend(check_admin_homes(host));
     out.push(check_stale_scratch(host));
     match instance::discover(host) {
-        Ok(list) if list.is_empty() => {
-            out.push(c(Level::Warn, "instances", "no runner instances yet"))
-        }
+        Ok(list) if list.is_empty() => out.push(c(Level::Warn, "instances", "no runners yet")),
         Ok(list) => {
             for i in &list {
                 out.extend(check_instance(host, i, opts.offline));
@@ -633,16 +689,16 @@ fn check_runner_package(host: &Host) -> Check {
     if found.is_empty() {
         c(
             Level::Fail,
-            "runner package",
+            "package",
             format!(
-                "no actions-runner tarball in {}; run sudo ./host/bootstrap.sh",
+                "no actions-runner tarball in {}; reinstall it with runyard update --host <this host> from your machine",
                 sys::DIST
             ),
         )
     } else {
         c(
             Level::Ok,
-            "runner package",
+            "package",
             format!(
                 "{} in {} (new instances unpack it)",
                 found.join(", "),
@@ -1145,7 +1201,7 @@ fn check_credentials(i: &Instance, name: &str) -> Check {
                     name,
                     format!(
                         "sign-in file {f} is missing ({e}); register again: runyard add {} --reregister",
-                        i.target_display()
+                        i.target_arg()
                     ),
                 );
             }
@@ -1159,7 +1215,7 @@ fn check_credentials(i: &Instance, name: &str) -> Check {
                         format!(
                             "sign-in file {f} is damaged ({} bytes, not valid JSON); register again: runyard add {} --reregister",
                             b.len(),
-                            i.target_display()
+                            i.target_arg()
                         ),
                     );
                 }
@@ -1236,7 +1292,7 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
                      (\"registration has been deleted\"). A wrong clock causes this too: fix the clock first \
                      (see the time checks), then run sudo runyard start {}; if it fails the same way, \
                      re-register with runyard add {} --reregister",
-                    s.active, s.sub, i.name, i.target_display()
+                    s.active, s.sub, i.name, i.target_arg()
                 ),
             )),
             Ok(s) => out.push(c(
@@ -1262,7 +1318,6 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
         && let Some((owner, repo)) = crate::visibility::repo_of_url(&r.url)
     {
         use crate::visibility::Visibility;
-        let name = format!("runner {}: repository", i.name);
         out.push(match crate::visibility::of_repo(&owner, &repo) {
             Visibility::NotPublic => c(Level::Ok, &name, format!("{owner}/{repo} is not public")),
             Visibility::Public => c(
@@ -1323,6 +1378,55 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_healthy_runner_is_one_line_with_its_github_name_visibility_and_service() {
+        let st = crate::ui::Style {
+            color: false,
+            unicode: false,
+        };
+        let n = "runner o/r #1";
+        let checks = vec![
+            super::c(super::Level::Ok, "package", "x.tar.gz in /opt/runyard/dist"),
+            super::c(super::Level::Ok, n, "registered to o/r as h-1"),
+            super::c(
+                super::Level::Ok,
+                n,
+                "service runyard-runner@o.r.1.service active (running)",
+            ),
+            super::c(super::Level::Ok, n, "o/r is not public"),
+            super::c(super::Level::Ok, n, "cleanup hooks configured in .env"),
+            super::c(
+                super::Level::Ok,
+                "runner o/r #2",
+                "registered to o/r as h-2",
+            ),
+            super::c(
+                super::Level::Ok,
+                "runner o/r #2",
+                "service u is activating (start-pre): offline on purpose, waiting for one of this host's seats (...)",
+            ),
+        ];
+        let rows = super::rows_of(&checks, st, false);
+        let lines: Vec<String> = rows.iter().map(|r| format!("{}: {}", r.1, r.3)).collect();
+        assert_eq!(
+            lines,
+            [
+                "package: x.tar.gz in /opt/runyard/dist",
+                "o/r #1: on GitHub as h-1 | private | service active (running)",
+                "o/r #2: on GitHub as h-2 | waiting for a seat (offline on purpose)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_remark_in_parentheses_is_not_split_into_lines() {
+        assert_eq!(
+            super::top_level_split("a (b; c); d; e"),
+            Some(("a (b; c)", "d; e"))
+        );
+        assert_eq!(super::top_level_split("a (b; c)"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -22,6 +22,8 @@ pub struct AddOpts {
     /// Runners for this repository (instances <base>-1 ... <base>-N). None: the host's limit on
     /// concurrent jobs, so that one busy repository can use every slot.
     pub count: Option<u32>,
+    /// Run by `sync`, which sets CI_RUNS_ON itself: no hint about it.
+    pub from_sync: bool,
 }
 
 /// Lab runners do not serve public repositories (see visibility.rs).
@@ -132,8 +134,8 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             && r.url != url
         {
             return Err(format!(
-                "instance {} is registered to {}, not {url}; choose another --instance",
-                m.name, r.url
+                "runner {} is registered to {}, not {url}; remove it first: sudo runyard remove {}",
+                m.name, r.url, m.name
             ));
         }
     }
@@ -270,7 +272,9 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         o.target.display(),
         crate::slots::limit(&conf).unwrap_or(2)
     );
-    if let Target::Repo { owner, repo } = &o.target {
+    if let Target::Repo { owner, repo } = &o.target
+        && !o.from_sync
+    {
         println!(
             "runyard: to send this repository's jobs here, set its variable CI_RUNS_ON (README section 2.1):"
         );
@@ -550,7 +554,7 @@ pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
         );
     }
     if chosen.is_empty() {
-        println!("runyard: no instances to start");
+        println!("runyard: no runners to start");
         return Ok(0);
     }
     let all_chosen = names.is_empty();
@@ -618,11 +622,9 @@ pub const KEPT_BUSY: i32 = 3;
 /// `remove` without --purge leaves behind.
 pub fn no_service_hint(i: &Instance) -> String {
     match &i.registration {
-        Ok(r) => format!(
-            "install it with: sudo runyard add {} --instance <name> (it keeps the registration)",
-            crate::names::Target::from_url(&r.url)
-                .map(|t| t.display())
-                .unwrap_or_else(|| r.url.clone())
+        Ok(_) => format!(
+            "install it with: sudo runyard start {} (it keeps the registration)",
+            i.name
         ),
         Err(_) => format!(
             "not registered: a removed instance whose user and files were kept. Delete them with: sudo runyard remove {} --purge",
@@ -685,13 +687,13 @@ pub fn select(host: &Host, what: &str) -> Result<Vec<Instance>, String> {
     }
     if !names::valid_instance(what) {
         return Err(format!(
-            "'{what}' is neither <owner>/<repo> nor an instance name"
+            "'{what}' is neither <owner>/<repo> nor a runner's name"
         ));
     }
     all.into_iter()
         .find(|i| i.name == what)
         .map(|i| vec![i])
-        .ok_or_else(|| format!("no instance {what} (see runyard status --verbose)"))
+        .ok_or_else(|| format!("no runner {what} (see runyard status --verbose)"))
 }
 
 pub fn remove(host: &Host, o: &RemoveOpts) -> Result<i32, String> {
