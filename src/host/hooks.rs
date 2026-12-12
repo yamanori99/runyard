@@ -717,6 +717,14 @@ pub fn job_started() -> i32 {
             b as f64 / super::share::GIB as f64
         ));
     }
+    // Only a message: the value comes from the environment, which the workflow can set.
+    if let Ok(n) = std::env::var("RUNYARD_THREADS")
+        && n.parse::<u32>().is_ok()
+    {
+        log(&format!(
+            "threads: tools default to {n} here (JULIA_NUM_THREADS, OMP_NUM_THREADS, OPENBLAS_NUM_THREADS, RAYON_NUM_THREADS, ...), this host's CPUs divided by the jobs expected beside this one; a value in the workflow's env: wins"
+        ));
+    }
     let _ = fs::write(
         oom_file(&me.user),
         format!("{}\n", super::share::own_oom_kills().unwrap_or(0)),

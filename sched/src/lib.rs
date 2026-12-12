@@ -21,11 +21,13 @@
 //! - [`seats`]: which waiting runner gets a free job slot, and which online runner gives its
 //!   seat up (the limit was lowered, or another repository needs it).
 //! - [`memory`]: what a job may use of the host's memory.
+//! - [`threads`]: how many threads a job's tools use by default.
 //! - [`sim`]: a simulator of one host, to compare policies on the same workload and to check
 //!   invariants over whole runs.
 
 pub mod memory;
 pub mod seats;
 pub mod sim;
+pub mod threads;
 
 pub use seats::Need;

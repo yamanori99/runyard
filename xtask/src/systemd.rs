@@ -449,6 +449,26 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             ));
         }
     }
+    // the thread default of a runner's jobs reaches its processes (EnvironmentFile, from seat-check)
+    let cpus: u32 = must("nproc")?
+        .trim()
+        .parse()
+        .map_err(|e| format!("nproc: {e}"))?;
+    for u in &running()? {
+        let pid = must(&format!("systemctl show -p MainPID --value {u}"))?;
+        let env = must(&format!("tr '\\0' '\\n' < /proc/{}/environ", pid.trim()))?;
+        let n: u32 = env
+            .lines()
+            .find_map(|l| l.strip_prefix("JULIA_NUM_THREADS="))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if n == 0 || n > cpus || !env.lines().any(|l| l == format!("OMP_NUM_THREADS={n}")) {
+            return Err(format!(
+                "{u}: no thread default in its environment (JULIA_NUM_THREADS={n}, {cpus} CPUs):\n{env}"
+            ));
+        }
+    }
+    c.ok("a runner that takes a seat gets the thread default of its jobs' tools (JULIA_NUM_THREADS, OMP_NUM_THREADS, ...) in its environment, between 1 and the CPUs");
     let st = must("runyard status")?;
     if !st.contains("per job: ") || !st.contains("GiB memory; CPU and disk I/O shared evenly") {
         return Err(format!("status does not show the share of a job:\n{st}"));
