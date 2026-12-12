@@ -576,10 +576,22 @@ fn names(c: &mut Check) -> R<()> {
     ))?;
     // the stand-ins of the scenarios before step aside, so that the seat stays with this runner
     must("systemctl stop 'actions.runner.lab-*'")?;
+    // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
+    // in its queue ("inactive (dead)", nothing in its journal), which is no failure
+    must(
+        "printf '[Unit]\nDescription=stand-in clock check\n[Service]\nType=oneshot\nExecStart=/bin/sleep 12\n' > /etc/systemd/system/lab-runner-clock.service && systemctl daemon-reload && systemctl --no-block start lab-runner-clock.service && sleep 1",
+    )?;
     let (ok, started) = sh("runyard start 'acme/Delta.jl#1'")?;
+    must("rm -f /etc/systemd/system/lab-runner-clock.service && systemctl daemon-reload")?;
     if !ok {
         return Err(format!("runyard start acme/Delta.jl#1 failed:\n{started}"));
     }
+    if !started.contains("still queued to start") {
+        return Err(format!(
+            "the start was not held behind the clock check, so the case was not tried:\n{started}"
+        ));
+    }
+    c.ok("a start that systemd holds in its queue (behind the clock check) is waited for, not taken for a failure");
     let rec = must(&format!("cat /etc/lab-runner/instances/{key}.unit"))?;
     if rec.trim() != unit {
         return Err(format!("the record names {} instead of {unit}", rec.trim()));

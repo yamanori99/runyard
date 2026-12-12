@@ -426,34 +426,93 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
             o.stderr.trim()
         ));
     }
-    std::thread::sleep(std::time::Duration::from_secs(5));
-    match instance::service_state(unit) {
-        Ok(s) if s.active == "active" => {
+    // systemd may hold the start in its queue for a while (behind the clock check the runner is
+    // ordered after, or other queued jobs): the unit is "inactive (dead)" then, yet starting. Only a
+    // unit that is down with no start queued has failed to start.
+    let wait = crate::host::secs_or("LAB_RUNNER_START_WAIT", 120.0);
+    let begun = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let s = instance::service_state(unit)
+            .map_err(|e| format!("could not determine whether {unit} is running: {e}"))?;
+        if s.active == "active" {
             println!("runyard: {unit} is enabled and {} ({})", s.active, s.sub);
-            Ok(())
+            return Ok(());
         }
-        Ok(s) if s.active == "activating" && s.sub == "start-pre" => {
+        if s.active == "activating" && s.sub == "start-pre" {
             println!(
                 "runyard: {unit} is enabled and waits offline for a free job slot (every slot of this host is taken by an online runner); it goes online when one is free"
             );
-            Ok(())
+            return Ok(());
         }
-        Ok(s) => {
-            let log = sys::capture(
-                "journalctl",
-                &["-u", unit, "-n", "40", "--no-pager", "-o", "cat"],
-            );
-            eprintln!("runyard: last journal lines of {unit}:");
-            eprintln!("{}", log.stdout.trim_end());
-            Err(format!(
-                "{unit} is {} ({}) 5 s after starting; see the journal lines above",
-                s.active, s.sub
-            ))
+        let queued = queued_jobs(unit);
+        let starting = s.active == "activating" || queued.iter().any(|j| j.starts_with(unit));
+        let waited = begun.elapsed().as_secs_f64();
+        if starting && waited < wait {
+            if !said && waited >= 5.0 {
+                println!(
+                    "runyard: {unit} is still queued to start ({}); waiting up to {} s",
+                    if queued.is_empty() {
+                        format!("{} ({})", s.active, s.sub)
+                    } else {
+                        format!("systemd jobs: {}", queued.join("; "))
+                    },
+                    wait as u64
+                );
+                said = true;
+            }
+            continue;
         }
-        Err(e) => Err(format!(
-            "could not determine whether {unit} is running: {e}"
-        )),
+        if !starting && waited < 5.0 {
+            continue;
+        }
+        let log = sys::capture(
+            "journalctl",
+            &["-u", unit, "-n", "40", "--no-pager", "-o", "cat"],
+        );
+        eprintln!("runyard: last journal lines of {unit}:");
+        eprintln!("{}", log.stdout.trim_end());
+        return Err(if starting {
+            format!(
+                "{unit} has not started {} s after `systemctl start` (still {} ({}), queued: {}); it starts when systemd gets to it: check with `systemctl list-jobs`",
+                wait as u64,
+                s.active,
+                s.sub,
+                if queued.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    queued.join("; ")
+                }
+            )
+        } else {
+            format!(
+                "{unit} is {} ({}) {} s after starting, with no start queued; see the journal lines above",
+                s.active, s.sub, waited as u64
+            )
+        });
     }
+}
+
+/// systemd's queued jobs (`unit type state`), for saying what a start waits behind.
+fn queued_jobs(unit: &str) -> Vec<String> {
+    let o = sys::capture("systemctl", &["list-jobs", "--no-legend", "--no-pager"]);
+    let all: Vec<String> = o
+        .stdout
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace().skip(1);
+            Some(format!("{} {} {}", f.next()?, f.next()?, f.next()?))
+        })
+        .collect();
+    // the unit's own job first, then the few it may wait behind
+    let mut v: Vec<String> = all
+        .iter()
+        .filter(|j| j.starts_with(unit))
+        .cloned()
+        .collect();
+    v.extend(all.iter().filter(|j| !j.starts_with(unit)).take(3).cloned());
+    v
 }
 
 /// `runyard start [instance...]`: enable and start the named instances (all if none).
