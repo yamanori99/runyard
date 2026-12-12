@@ -647,7 +647,18 @@ fn run_steps(p: &Paths, ui: &mut Ui, o: &Opts) -> Result<(), i32> {
         ui.step(
             "drain runners (wait for running jobs, then stop)",
             true,
-            |s| drain::drain_all(p, o.drain_timeout, o.force, s),
+            |s| {
+                let host = super::hostname();
+                drain::drain_all(
+                    p,
+                    o.drain_timeout,
+                    o.force,
+                    &format!(
+                        "closing this view (Ctrl-C) leaves the update running; to stop it and start the runners again: runyard update --host {host} --cancel"
+                    ),
+                    s,
+                )
+            },
         )?;
     }
     if want("files") {
@@ -696,7 +707,7 @@ pub fn rollback(drain_timeout: u64) -> i32 {
         ui.step(
             "drain runners (wait for running jobs, then stop)",
             true,
-            |s| drain::drain_all(&p, drain_timeout, false, s),
+            |s| drain::drain_all(&p, drain_timeout, false, "", s),
         )?;
         ui.step("switch back to the previous release", false, |s| {
             let id = release::rollback(&p)?;
