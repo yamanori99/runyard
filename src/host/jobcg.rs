@@ -172,6 +172,58 @@ pub fn kill_job(unit: &str) -> Option<usize> {
     killed.then_some(n)
 }
 
+/// The processes (pid, comm) a finished job left in `job`: those no process of the listener
+/// started, directly or through others (a job's process that outlived its parent is given to
+/// PID 1). None while a Runner.Worker is in the unit, so a running job's are never counted.
+pub fn leftovers(unit: &str) -> Vec<(i32, String)> {
+    let Some(d) = unit_cgroup(unit) else {
+        return vec![];
+    };
+    if !d.join(LISTENER).is_dir() || super::share::busy(&d) {
+        return vec![];
+    }
+    let listener: Vec<i32> = procs_in(&d.join(LISTENER)).iter().map(|x| x.0).collect();
+    procs_in(&d.join(JOB))
+        .into_iter()
+        .filter(|(pid, _, _)| !started_by(*pid, &listener))
+        .map(|(pid, _, comm)| (pid, comm))
+        .collect()
+}
+
+/// Is one of `ancestors` the parent of `pid`, or its parent's parent, and so on?
+fn started_by(pid: i32, ancestors: &[i32]) -> bool {
+    let mut p = pid;
+    // (a bound, in case /proc changes under us into a loop)
+    for _ in 0..64 {
+        let Some(pp) = parent(p) else {
+            return false;
+        };
+        if ancestors.contains(&pp) {
+            return true;
+        }
+        if pp <= 1 {
+            return false;
+        }
+        p = pp;
+    }
+    false
+}
+
+fn parent(pid: i32) -> Option<i32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// End what a finished job left behind (SIGKILL to each of `left`, as leftovers gave them). The
+/// number ended.
+pub fn end_leftovers(left: &[(i32, String)]) -> usize {
+    left.iter()
+        // SAFETY: kill(2) with a pid read from the unit's `job` cgroup and a valid signal.
+        .filter(|(pid, _)| *pid > 1 && unsafe { libc::kill(*pid, libc::SIGKILL) } == 0)
+        .count()
+}
+
 /// For a process inside a runner unit: its unit's cgroup (the parent of `listener`, `job` or
 /// `.control`), where the unit's limits and counters are.
 pub fn unit_of(own: &Path) -> &Path {

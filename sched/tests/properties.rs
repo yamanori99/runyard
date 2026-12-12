@@ -262,6 +262,7 @@ fn jobs_strategy() -> impl Strategy<Value = (Vec<Job>, u64, u64)> {
                 0..=budget / MIB,
                 any::<bool>(),
                 any::<bool>(),
+                0..=budget * 3 / 2 / MIB,
             ),
             0..=6,
         )
@@ -269,12 +270,13 @@ fn jobs_strategy() -> impl Strategy<Value = (Vec<Job>, u64, u64)> {
             let jobs = v
                 .into_iter()
                 .enumerate()
-                .map(|(i, (c, h, busy, waiting))| Job {
+                .map(|(i, (c, h, busy, waiting, e))| Job {
                     unit: format!("u{i}"),
                     current: c * MIB,
                     high: (h * MIB).max(share),
                     busy,
                     waiting,
+                    expected: if busy { e * MIB } else { 0 },
                 })
                 .collect();
             (jobs, share, budget)
@@ -309,12 +311,29 @@ proptest! {
     /// M4 never stops a job within its share or an idle runner, and stops nothing unless another
     /// job, within its share, waits for memory.
     #[test]
-    fn only_a_job_beyond_its_share_is_ever_stopped((jobs, share, _b) in jobs_strategy(), t in 0.0f64..120.0) {
-        if let Some(v) = memory::victim(&jobs, share, t) {
+    fn only_a_job_beyond_its_share_is_ever_stopped((jobs, share, _b) in jobs_strategy(), t in 0.0f64..120.0, short in any::<bool>()) {
+        if let Some(v) = memory::victim(&jobs, share, t, short) {
+            prop_assert!(short, "M4 acted with memory left in the budget");
             prop_assert!(v.busy && v.current > share);
             prop_assert!(t >= memory::STALL_SECS);
             prop_assert!(jobs.iter().any(|j| j.unit != v.unit && j.busy && j.waiting && j.current <= share));
             prop_assert!(jobs.iter().filter(|j| j.busy).all(|j| j.current.saturating_sub(share) <= v.current - share));
+        }
+    }
+
+    /// Admission (M1) never lets the online runners need more than the budget, and a runner
+    /// with a job never gives its seat up; shedding brings the need down by idle runners only.
+    #[test]
+    fn admission_keeps_the_known_needs_within_the_budget((jobs, share, budget) in jobs_strategy(), avail in 0u64..=64 * 1024) {
+        let need: u64 = jobs.iter().map(|j| memory::committed(j, share)).sum();
+        if memory::admit(avail * MIB, budget, &jobs, share).is_ok() {
+            prop_assert!(need + share <= budget);
+        }
+        if let Some(s) = memory::shed(budget, &jobs, share) {
+            prop_assert!(!s.busy && need > budget);
+        }
+        if need > budget && jobs.iter().any(|j| !j.busy) {
+            prop_assert!(memory::shed(budget, &jobs, share).is_some());
         }
     }
 
@@ -326,7 +345,7 @@ proptest! {
         for (i, j) in jobs.iter_mut().enumerate() {
             j.busy = i == 0;
         }
-        prop_assert!(memory::victim(&jobs, share, t).is_none());
+        prop_assert!(memory::victim(&jobs, share, t, true).is_none());
         let others: u64 = jobs.iter().skip(1).map(|j| j.current).sum();
         if let Some(j) = jobs.first()
             && j.current.saturating_add(others) <= budget

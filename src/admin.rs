@@ -297,7 +297,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         && !o.from_sync
     {
         println!(
-            "runyard: to send this repository's jobs here, set its variable CI_RUNS_ON (README section 2.1):"
+            "runyard: to send this repository's jobs here, set its variable CI_RUNS_ON (README, Getting started, step 4):"
         );
         println!("  gh variable set CI_RUNS_ON --repo {owner}/{repo} --body '{RUNS_ON}'");
     }
