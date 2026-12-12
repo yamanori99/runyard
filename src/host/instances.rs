@@ -107,6 +107,32 @@ pub fn instance_dropin(inst: &str, runner_dir: &Path, start: listener::Start) ->
     )
 }
 
+/// Write the drop-in of an installed template runner again from its record, as this release
+/// writes it (an update changes how runners start). A unit without the drop-in is left alone.
+pub fn refresh_dropin(p: &Paths, unit: &str) -> Result<(), String> {
+    let Some(inst) = unit
+        .strip_prefix(crate::runner_name::UNIT_PREFIX)
+        .and_then(|r| r.strip_suffix(".service"))
+        .filter(|k| crate::names::valid_key(k))
+    else {
+        return Ok(());
+    };
+    let f = p
+        .systemd_dir
+        .join(format!("{unit}.d"))
+        .join("instance.conf");
+    if !f.is_file() {
+        return Ok(());
+    }
+    let rd = runner_root(p)?.join(inst).join("actions-runner");
+    let text = instance_dropin(inst, &rd, listener::info(p, inst).start);
+    if fs::read_to_string(&f).ok().as_deref() != Some(text.as_str()) {
+        write_atomic(&f, text.as_bytes(), 0o644)
+            .map_err(|e| format!("cannot write {}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
 /// Write the unit file (if missing) and the record; the unit name.
 pub fn install_unit(p: &Paths, root: &Path, inst: &str) -> Result<String, String> {
     let rd = root.join(inst).join("actions-runner");

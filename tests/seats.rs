@@ -277,6 +277,47 @@ fn without_a_limit_every_runner_goes_online() {
 }
 
 #[test]
+fn a_runner_that_ended_after_its_job_takes_no_next_one_during_an_update() {
+    // A runner ends after each job (run --once) and systemd starts it again: during an update
+    // that start is refused, with a limit and without one, so a drain never waits for a job
+    // taken after it began (seen with 0.19.2: two runners took a next job while draining).
+    for (name, conf) in [
+        ("once-limit", "RUNYARD_MAX_CONCURRENT_JOBS=2\n"),
+        ("once-nolimit", "RUNYARD_MAX_CONCURRENT_JOBS=0\n"),
+    ] {
+        let s = S::new(name);
+        s.conf(conf);
+        assert!(s.gate("a-1").ok(), "{name}: online before the update");
+        s.s.set("var/maintenance/state", "draining since now\n");
+        let r = s.gate("a-1");
+        assert!(
+            !r.ok(),
+            "{name}: started again during the update: {}",
+            r.out
+        );
+        assert!(
+            r.out.contains("an update or OS maintenance runs"),
+            "{name}: {}",
+            r.out
+        );
+        assert!(s.standing_by("a-1"), "{name}: not on standby");
+        // runyard-master leaves it on standby until the update is over, then starts it
+        s.master(&[]);
+        assert!(
+            !s.logged(&format!("start {}", u("a-1"))),
+            "{name}: started during the update"
+        );
+        let _ = fs::remove_dir_all(s.s.p("var/maintenance"));
+        s.master(&[]);
+        assert!(
+            s.logged(&format!("start {}", u("a-1"))),
+            "{name}: not started after the update: {}",
+            s.s.get("log")
+        );
+    }
+}
+
+#[test]
 fn only_runner_units_are_checked_and_the_old_name_still_works() {
     let s = S::new("names");
     let r = s.s.run(

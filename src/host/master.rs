@@ -246,8 +246,23 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     // runners paused by an earlier version: they queue for a seat like the others
     resume_all(p, "runners are no longer paused; they take turns", out);
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-    let Some(limit) = enabled(&conf) else { return };
     let d = seats::dir();
+    let Some(limit) = enabled(&conf) else {
+        // No limit: every runner on standby goes online again (it was kept back by an update or
+        // OS maintenance, or by a network check that had not passed yet).
+        let states = seats::unit_states();
+        if super::network::state() == super::network::State::Ok {
+            for (u, _) in seats::waiters(&d, &states) {
+                if states.contains_key(&u) || seats::exists(&d, &u) {
+                    let _ = sys::capture("systemctl", &["--no-block", "start", &u]);
+                    out.line(&format!(
+                        "{u} goes online again (no limit on concurrent jobs)"
+                    ));
+                }
+            }
+        }
+        return;
+    };
     let states = seats::unit_states();
     let holders = seats::holders(&d, &states);
     let now = super::uptime();

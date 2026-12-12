@@ -351,6 +351,8 @@ pub fn apply_dropins(p: &Paths, id: &str) -> Result<usize, String> {
             .map_err(|e| e.to_string())?;
     }
     for unit in template_units(p) {
+        // how each runner starts is part of the release too (run --once since 0.21)
+        super::instances::refresh_dropin(p, &unit)?;
         super::slices::place(p, &unit)?;
     }
     super::slices::prune(p);

@@ -137,18 +137,28 @@ pub const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:
 
 /// The [Service] lines that start a runner directly, as the upstream service wrapper does
 /// (actions/runner src/Misc/layoutbin/RunnerService.js, checked 2026-12-12): SIGINT to stop
-/// (the wrapper turns SIGTERM into SIGINT); no restart after 0 (done), 1 (terminated), 5 (session
-/// conflict) or 7 (version deprecated: runner-follow installs a newer one); a restart after 5
-/// seconds otherwise, at most 10 within 10 minutes.
+/// (the wrapper turns SIGTERM into SIGINT); no restart after 1 (terminated), 5 (session conflict)
+/// or 7 (version deprecated: runner-follow installs a newer one).
+///
+/// One job per start (`run --once`): the listener takes one job, leaves any other job request for
+/// another runner (src/Runner.Listener/Runner.cs: `skipMessageDeletion` once its job is received)
+/// and ends with 0 when the job is done. systemd then starts it again after 5 seconds, and every
+/// start passes the seat check (ExecCondition): during an update or OS maintenance it is refused,
+/// so a drain never sees a runner take a next job (0.19 runners took one in the moment between
+/// the end of a job and the drain's next look, seen on a host with a busy queue). The seat, the
+/// share of memory and the thread count are also decided for each job. A stop by systemctl is
+/// never followed by a restart.
 pub fn direct_service_lines(runner_dir: &Path) -> String {
     format!(
-        "ExecStart={}/bin/Runner.Listener run --startuptype service\nEnvironment=PATH={PATH}\nKillSignal=SIGINT\nRestartSec=5s\nRestartPreventExitStatus=1 5 7\n",
+        "ExecStart={}/bin/Runner.Listener run --startuptype service --once\nEnvironment=PATH={PATH}\nKillSignal=SIGINT\nRestart=always\nRestartSec=5s\nRestartPreventExitStatus=1 5 7\n",
         runner_dir.display()
     )
 }
 
-/// The [Unit] lines of a directly started runner.
-pub const DIRECT_UNIT_LINES: &str = "StartLimitIntervalSec=10min\nStartLimitBurst=10\n";
+/// The [Unit] lines of a directly started runner. Each job is a start (run --once), and a start
+/// with its job takes 10 s or more (5 s to restart, the listener's session, the job), so 60 starts
+/// within 10 minutes are a listener that fails at once, as RunnerService.js's 10 were.
+pub const DIRECT_UNIT_LINES: &str = "StartLimitIntervalSec=10min\nStartLimitBurst=60\n";
 
 // ---- versions on this host --------------------------------------------------------------------
 
@@ -771,8 +781,9 @@ mod tests {
     fn direct_unit_lines() {
         let s = direct_service_lines(Path::new("/srv/runyard/a.b.1/actions-runner"));
         assert!(s.contains(
-            "ExecStart=/srv/runyard/a.b.1/actions-runner/bin/Runner.Listener run --startuptype service\n"
+            "ExecStart=/srv/runyard/a.b.1/actions-runner/bin/Runner.Listener run --startuptype service --once\n"
         ));
+        assert!(s.contains("Restart=always\n"));
         assert!(s.contains("KillSignal=SIGINT\n"));
         assert!(s.contains("RestartPreventExitStatus=1 5 7\n"));
         assert!(!s.contains("runsvc"));

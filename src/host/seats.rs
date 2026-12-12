@@ -257,10 +257,12 @@ pub fn check(unit: &str) -> i32 {
         (super::network::State::Unknown, _) => Err(
             "network: what jobs may reach has not been checked since boot; runyard-master checks it and starts the runners".into(),
         ),
-        (_, None) => Ok(()),
-        (_, Some(_)) if super::master::maintenance(&p) => {
+        // also without a limit: a runner that ended after its job (run --once) and is started
+        // again by systemd must not take another one while an update drains the runners
+        _ if super::master::maintenance(&p) => {
             Err("an update or OS maintenance runs; the runners start again when it ends".into())
         }
+        (_, None) => Ok(()),
         (_, Some(limit)) => {
             let h = holders(&d, &states);
             let others: Vec<String> = grants(&d)
