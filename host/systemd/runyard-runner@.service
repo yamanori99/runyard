@@ -18,6 +18,23 @@ KillSignal=SIGTERM
 TimeoutStopSec=5min
 NoNewPrivileges=yes
 PrivateTmp=yes
+# Jobs of other runners and the host stay out of sight and out of reach (0.18): other users'
+# processes (their command lines can hold secrets), shared memory, devices, admins' homes, and
+# the kernel's settings. What a job may reach on the network: network.conf, written by runyard.
+ProtectProc=invisible
+ProtectHome=yes
+ProtectSystem=full
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
 MemoryMax=85%
 TasksMax=4096
 CPUWeight=100

@@ -355,6 +355,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
         "runner follow timer",
     ));
     out.push(check_runner_versions(host));
+    out.push(check_job_network(&conf));
     let slots = crate::slots::doctor(host, &conf);
     out.push(c(slots.level, "job slots", slots.detail));
     let (warn, share) = crate::host::share::report(&conf);
@@ -701,6 +702,39 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
         }
     }
     out
+}
+
+/// What jobs may reach (host/network.rs): the last check by the allocator, which runners wait for.
+fn check_job_network(conf: &sys::Conf) -> Check {
+    use crate::host::network::{State, parse_allow, state};
+    let except = conf
+        .values
+        .get("RUNYARD_ALLOW_NETWORKS")
+        .and_then(|v| parse_allow(v).ok())
+        .filter(|a| !a.is_empty())
+        .map(|a| {
+            format!(
+                "; exceptions: {}",
+                a.iter()
+                    .map(|x| format!("{} ({})", x.net, x.reason))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .unwrap_or_default();
+    match state() {
+        State::Ok => c(
+            Level::Ok,
+            "job network",
+            format!("jobs reach the internet, not the LAN (tried out){except}"),
+        ),
+        State::Fail(e) => c(Level::Fail, "job network", e),
+        State::Unknown => c(
+            Level::Warn,
+            "job network",
+            "not checked since boot, so no runner goes online yet; runyard-balance checks it (sudo runyard host network-check does it now)",
+        ),
+    }
 }
 
 /// How the runners start and which actions/runner they run (host/listener.rs): those registered

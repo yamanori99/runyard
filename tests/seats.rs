@@ -42,6 +42,8 @@ impl S {
         s.set("busy", "");
         s.set("log", "");
         s.set("conf", "RUNYARD_MAX_CONCURRENT_JOBS=2\n");
+        // what jobs may reach was checked (host/network.rs); see no_runner_goes_online_unchecked
+        s.set("seats/network", "ok\n");
         S { s }
     }
     fn conf(&self, text: &str) {
@@ -169,6 +171,29 @@ fn a_granted_seat_is_not_taken_by_a_runner_started_by_hand() {
     assert!(!s.gate(other).ok(), "the seat is kept for {first}");
     assert!(s.gate(first).ok());
     assert_eq!(s.seated(), format!("b-1 {first}"));
+}
+
+#[test]
+fn no_runner_goes_online_before_the_network_check_passed() {
+    let s = S::new("network");
+    let _ = fs::remove_file(s.s.p("seats/network"));
+    let r = s.gate("a-1");
+    assert!(!r.ok() && s.seated().is_empty() && s.standing_by("a-1"));
+    assert!(
+        r.out.contains("has not been checked since boot"),
+        "{}",
+        r.out
+    );
+    s.s.set("seats/network", "fail the access lists do not hold here\n");
+    let r = s.gate("a-1");
+    assert!(
+        !r.ok() && r.out.contains("the access lists do not hold"),
+        "{}",
+        r.out
+    );
+    s.s.set("seats/network", "ok\n");
+    assert!(s.gate("a-1").ok());
+    assert_eq!(s.seated(), "a-1");
 }
 
 #[test]

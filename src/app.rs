@@ -279,6 +279,16 @@ enum HostCmd {
         #[arg(long, conflicts_with = "version")]
         back: bool,
     },
+    /// Write what jobs may reach on the network, try it out, and record the result (runners go
+    /// online only after a check passed).
+    NetworkCheck,
+    /// In a unit with the access lists: A must be refused, B reachable.
+    NetProbe {
+        #[arg(long)]
+        denied: Vec<std::net::IpAddr>,
+        #[arg(long)]
+        allowed: Vec<std::net::IpAddr>,
+    },
     /// runyard-runner-follow.timer: install a new actions/runner on idle runners that start
     /// directly (a canary first).
     RunnerFollow {
@@ -819,6 +829,18 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             (false, Some(v), Some(s)) => host::listener::swap(&v, &s)?,
             _ => return Err("--version and --sha256, or --back".into()),
         },
+        HostCmd::NetworkCheck => match host::network::check(&p, &mut Stdout) {
+            host::network::State::Ok => {
+                println!("network: jobs reach the internet, not the LAN (checked)");
+                0
+            }
+            host::network::State::Fail(e) => {
+                eprintln!("network: {e}");
+                1
+            }
+            host::network::State::Unknown => 1,
+        },
+        HostCmd::NetProbe { denied, allowed } => host::network::probe(&denied, &allowed),
         HostCmd::RunnerFollow { release } => {
             host::listener::follow(&host::listener::FollowOpts { release })
         }

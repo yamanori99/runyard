@@ -251,12 +251,17 @@ pub fn check(unit: &str) -> i32 {
     drop_stale(&d, &states, unit);
     // a seat left from this unit's previous run (a restart after a crash) is taken again below
     let _ = fs::remove_file(&mine_seat);
-    let take = match super::balance::enabled(&conf) {
-        None => Ok(()),
-        Some(_) if super::balance::maintenance(&p) => {
+    let take = match (super::network::state(), super::balance::enabled(&conf)) {
+        // fail-closed: a job must not run where it could reach the LAN (network.rs)
+        (super::network::State::Fail(e), _) => Err(format!("network: {e}")),
+        (super::network::State::Unknown, _) => Err(
+            "network: what jobs may reach has not been checked since boot; the allocator checks it and starts the runners".into(),
+        ),
+        (_, None) => Ok(()),
+        (_, Some(_)) if super::balance::maintenance(&p) => {
             Err("an update or OS maintenance runs; the runners start again when it ends".into())
         }
-        Some(limit) => {
+        (_, Some(limit)) => {
             let h = holders(&d, &states);
             let others: Vec<String> = grants(&d)
                 .into_iter()

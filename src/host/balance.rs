@@ -139,6 +139,8 @@ pub struct Turns {
     memory: super::share::Watch,
     /// Why no runner was started for a free slot at the last look (said once, not every look).
     held_back: Option<String>,
+    /// When to try the network access lists again (uptime).
+    next_network: f64,
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
@@ -264,10 +266,15 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             .filter(|(u, _)| states.contains_key(u) || seats::exists(&d, u))
             .collect();
         let free = (limit as usize).saturating_sub(holders.len() + granted.len());
-        // M1: a slot is free only if memory for a job's share can be had
+        // M1: a slot is free only if memory for a job's share can be had; and none while what
+        // jobs may reach is not known to hold
         let online: Vec<String> = holders.iter().map(|x| x.0.clone()).collect();
         let memory = if free > 0 && !waiters.is_empty() {
-            super::share::admission(&conf, &online)
+            match super::network::state() {
+                super::network::State::Ok => super::share::admission(&conf, &online),
+                super::network::State::Fail(e) => Err(format!("network: {e}")),
+                super::network::State::Unknown => Err("network: not checked yet".into()),
+            }
         } else {
             Ok(())
         };
@@ -331,6 +338,37 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
 }
 
+/// Try what jobs may reach after boot and every 10 minutes (subnets change with DHCP and Wi-Fi);
+/// runners go online only after a check passed. Not while an update or OS maintenance runs.
+fn network(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
+    let now = super::uptime();
+    let before = super::network::state();
+    if before != super::network::State::Unknown && t.next_network == 0.0 {
+        // a check since boot (the state is under /run): the next one in its time
+        t.next_network = now + super::secs_or("RUNYARD_NETWORK_POLL", 600.0);
+        return;
+    }
+    if (before != super::network::State::Unknown && now < t.next_network) || maintenance(p) {
+        return;
+    }
+    let after = super::network::check(p, out);
+    if before != after {
+        match &after {
+            super::network::State::Ok => {
+                out.line("network: jobs reach the internet, not the LAN (checked)")
+            }
+            super::network::State::Fail(e) => out.line(&format!("network: {e}")),
+            super::network::State::Unknown => {}
+        }
+    }
+    // after a failure sooner: a network that comes up late (Wi-Fi) should not keep CI off long
+    let wait = match after {
+        super::network::State::Ok => super::secs_or("RUNYARD_NETWORK_POLL", 600.0),
+        _ => 60.0,
+    };
+    t.next_network = now + wait;
+}
+
 /// M2-M4 for the online runners. Not while an update or OS maintenance runs.
 fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     if maintenance(p) {
@@ -358,6 +396,7 @@ pub fn main(once: bool) -> i32 {
     let mut out = super::maint::Prefixed("runyard-balance: ");
     let mut turns = Turns::default();
     loop {
+        network(&p, &mut turns, &mut out);
         refresh_demand(&p, &mut turns, &mut out);
         step(&p, &mut turns, &mut out);
         memory(&p, &mut turns, &mut out);

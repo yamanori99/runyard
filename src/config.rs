@@ -32,6 +32,8 @@ pub enum Kind {
     Labels,
     /// auto, off, or a size like 6G.
     Memory,
+    /// none, or CIDR:reason,... (host/network.rs).
+    Networks,
 }
 
 pub const KEYS: &[Key] = &[
@@ -79,6 +81,15 @@ pub const KEYS: &[Key] = &[
         max: 0,
         kind: Kind::Memory,
         about: "memory a job may use, enforced by the host: auto ((host memory - reserve) / max-concurrent-jobs), a size like 6G or 4096M, or off (no division)",
+    },
+    Key {
+        name: "allow-networks",
+        var: "RUNYARD_ALLOW_NETWORKS",
+        default: "none",
+        min: 0,
+        max: 0,
+        kind: Kind::Networks,
+        about: "address ranges on the LAN that jobs may reach, each with a reason: CIDR:reason,... (none: the internet only)",
     },
     Key {
         name: "labels",
@@ -203,6 +214,18 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                     k.name
                 )
             }),
+        Kind::Networks => crate::host::network::parse_allow(v)
+            .map(|a| {
+                if a.is_empty() {
+                    "none".to_string()
+                } else {
+                    a.iter()
+                        .map(|x| format!("{}:{}", x.net, x.reason))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            })
+            .map_err(|e| format!("{}: {e}", k.name)),
         Kind::Offset => {
             if v == "auto" || v.parse::<u32>().is_ok_and(|m| m < 1440) {
                 Ok(v.to_string())
@@ -337,6 +360,28 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
     if k.kind == Kind::Labels {
         println!(
             "runyard: applies to runners added from now on; runners already registered keep their labels"
+        );
+    } else if k.kind == Kind::Networks {
+        if host.is_fake() {
+            return Ok(0);
+        }
+        // the allocator would pick the lists up within 10 minutes; a change to what jobs may
+        // reach is tried out now, and runners stay offline if it does not hold
+        let p = crate::host::Paths::get();
+        return Ok(
+            match crate::host::network::check(&p, &mut crate::host::Stdout) {
+                crate::host::network::State::Ok => {
+                    println!(
+                        "runyard: checked; runners online get the new lists when they next go online (systemctl restart applies them at once)"
+                    );
+                    0
+                }
+                crate::host::network::State::Fail(e) => {
+                    eprintln!("runyard: network: {e}");
+                    1
+                }
+                crate::host::network::State::Unknown => 1,
+            },
         );
     } else if k.name == "max-concurrent-jobs" {
         println!(
