@@ -121,7 +121,7 @@ pub fn describe_skew(skew: i64) -> String {
 }
 
 pub const FIX: &str = "fix with: sudo timedatectl set-local-rtc 0 && sudo timedatectl set-ntp true, wait until `timedatectl` shows \
-                       'System clock synchronized: yes', then sudo hwclock --systohc (docs/troubleshooting.md, section 7)";
+                       'System clock synchronized: yes', then sudo hwclock --systohc";
 
 /// Refuse to register or start runners while the clock is wrong.
 pub fn require_good_clock() -> Result<(), String> {

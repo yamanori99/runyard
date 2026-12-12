@@ -336,8 +336,10 @@ pub fn main(o: Opts) -> i32 {
         say("runyard: an update or OS maintenance is running; trying again at the next check");
         return 0;
     }
-    if sys::capture("pgrep", &["-x", "unattended-upgr"]).ok {
-        say("runyard: unattended-upgrades is running; trying again at the next check (15 minutes)");
+    if super::unattended_upgrade_running() {
+        say(
+            "runyard: unattended-upgrades is installing updates; trying again at the next check (15 minutes)",
+        );
         return 0;
     }
     super::guard_signals();

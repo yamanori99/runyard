@@ -281,7 +281,7 @@ pub fn check(unit: &str) -> i32 {
                 let mut taken: Vec<&str> = h.iter().map(|x| x.0.as_str()).collect();
                 taken.extend(others.iter().map(String::as_str));
                 Err(format!(
-                    "all {limit} job slots of this host are taken ({}); runyard-master starts this runner when a slot is for it",
+                    "all {limit} seats of this host are held ({}); runyard-master starts this runner when a seat is free for it",
                     taken.join(" ")
                 ))
             }
@@ -314,11 +314,11 @@ pub fn check(unit: &str) -> i32 {
                 .collect();
             match super::share::apply(unit, &conf, &online) {
                 Ok(s) => say(&format!(
-                    "took a job slot: going online; a job here gets: {}",
+                    "took a seat: going online; a job here gets: {}",
                     super::share::describe(&s)
                 )),
                 Err(e) => say(&format!(
-                    "took a job slot: going online; could not set the limits of a job ({e}); the limit of the unit file holds"
+                    "took a seat: going online; could not set the limits of a job ({e}); the limit of the unit file holds"
                 )),
             }
             0

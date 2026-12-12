@@ -102,7 +102,7 @@ fn section_of(name: &str) -> (&'static str, String) {
         "disk" | "memory" | "temperature" | "scratch" => ("Resources", name.to_string()),
         n if n.starts_with("admin home") => ("Resources", n.to_string()),
         "network" => ("Network", "network".to_string()),
-        "package" | "job slots" | "seats" | "instances" | "maintenance" => {
+        "package" | "seats held" | "seats" | "instances" | "maintenance" => {
             ("Runners", name.to_string())
         }
         n => ("System", n.to_string()),
@@ -192,7 +192,11 @@ fn rows_of(
     while let Some(first) = rest.first() {
         let (sec, label) = section_of(&first.name);
         // A runner's checks share one name: all well, they collapse to one line.
-        if first.name.starts_with("runner ") && !verbose {
+        // (the checks about all runners, "runner version" and the like, keep their own detail)
+        if first.name.starts_with("runner ")
+            && !["runner version", "runner follow timer"].contains(&first.name.as_str())
+            && !verbose
+        {
             let n = rest.iter().take_while(|c| c.name == first.name).count();
             let (group, tail) = rest.split_at(n);
             rest = tail;
@@ -243,26 +247,47 @@ pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose
                     None => (detail.as_str(), None),
                 }
             };
-            let first = if *level == Level::Ok {
-                st.dim(first)
-            } else {
-                first.to_string()
-            };
-            println!(
-                "  {} {:<width$}  {}",
-                mark(st, *level),
-                label,
-                first,
-                width = width
-            );
-            if let Some(rest) = rest {
-                let indent = 2 + if st.unicode { 1 } else { 2 } + 1 + width + 2;
-                let mut rest = rest;
-                while let Some((part, more)) = top_level_split(rest) {
-                    println!("{:indent$}{}", "", st.dim(part), indent = indent);
-                    rest = more;
+            let indent = 2 + if st.unicode { 1 } else { 2 } + 1 + width + 2;
+            let room = crate::ui::columns().saturating_sub(indent);
+            let paint = |t: &str| {
+                if *level == Level::Ok {
+                    st.dim(t)
+                } else {
+                    t.to_string()
                 }
-                println!("{:indent$}{}", "", st.dim(rest), indent = indent);
+            };
+            let mut lines = crate::ui::wrap(first, room).into_iter();
+            if label.chars().count() > width {
+                // a name longer than the column: the text starts on the next line
+                println!("  {} {}", mark(st, *level), label);
+            } else {
+                let head = lines.next().unwrap_or_default();
+                println!(
+                    "  {} {:<width$}  {}",
+                    mark(st, *level),
+                    label,
+                    paint(&head),
+                    width = width
+                );
+            }
+            for l in lines {
+                println!("{:indent$}{}", "", paint(&l), indent = indent);
+            }
+            if let Some(rest) = rest {
+                let mut rest = rest;
+                loop {
+                    let (part, more) = match top_level_split(rest) {
+                        Some((a, b)) => (a, Some(b)),
+                        None => (rest, None),
+                    };
+                    for l in crate::ui::wrap(part, room) {
+                        println!("{:indent$}{}", "", st.dim(&l), indent = indent);
+                    }
+                    match more {
+                        Some(m) => rest = m,
+                        None => break,
+                    }
+                }
             }
         }
     }
@@ -361,7 +386,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.push(check_last_online(host));
     out.push(check_job_network(&conf));
     let slots = crate::slots::doctor(host, &conf);
-    out.push(c(slots.level, "job slots", slots.detail));
+    out.push(c(slots.level, "seats held", slots.detail));
     let (warn, share) = crate::host::share::report(&conf);
     out.push(c(
         if warn { Level::Warn } else { Level::Ok },
@@ -917,7 +942,7 @@ fn check_last_online(host: &Host) -> Check {
         return c(
             Level::Ok,
             "last online",
-            "every runner has been online within 10 days (one on standby for 7 gets a turn)",
+            "every runner has been online within the last 10 days (a runner on standby for 7 days is given a turn)",
         );
     };
     let list = late
@@ -1236,7 +1261,8 @@ fn check_temperature(host: &Host) -> Check {
                 Level::Warn => "; high, check airflow",
                 _ => "",
             };
-            c(level, "temperature", format!("CPU {t:.0} C ({src}){note}"))
+            let _ = src;
+            c(level, "temperature", format!("CPU {t:.0} C{note}"))
         }
     }
 }
@@ -1375,7 +1401,7 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
                     Level::Fail,
                     "time",
                     format!(
-                        "clock not synchronized although network time is on (time zone {tz}); the network may block NTP or NTS, see docs/troubleshooting.md section 4"
+                        "clock not synchronized although network time is on (time zone {tz}); the network may block NTP (UDP 123) or NTS (TCP 4460)"
                     ),
                 ),
                 (None, _) => c(Level::Unknown, "time", "could not determine NTP state"),
@@ -1508,7 +1534,7 @@ fn check_reboot(host: &Host) -> Check {
         let pkgs: Vec<&str> = pkgs.split_whitespace().collect();
         c(
             Level::Warn,
-            "updates",
+            "reboot",
             format!(
                 "a reboot is required to finish updates ({}); OS maintenance does it in its next window, drained (or now: sudo runyard os-update)",
                 if pkgs.is_empty() {
@@ -1519,7 +1545,7 @@ fn check_reboot(host: &Host) -> Check {
             ),
         )
     } else {
-        c(Level::Ok, "updates", "no reboot required")
+        c(Level::Ok, "reboot", "no reboot required")
     }
 }
 

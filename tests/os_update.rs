@@ -263,3 +263,28 @@ fn sigterm_while_draining_upgrades_nothing() {
     assert!(!s.get("apt").contains("--force-confold") && all_running(&s));
     assert!(!s.exists("var/maintenance/state"));
 }
+
+/// unattended-upgrades keeps a helper running all the time (`unattended-upgrade-shutdown
+/// --wait-for-signal`, process name `unattended-upgr`, as of a run). Only a run holds OS
+/// maintenance back, not the helper: before 0.19.1 the helper alone made every cycle wait.
+#[test]
+fn the_resident_unattended_upgrades_helper_does_not_hold_maintenance_back() {
+    let s = host("uu-helper");
+    s.set("upgradable", LIBFOO);
+    let helper = s.p("unattended-upgrade-shutdown");
+    std::os::unix::fs::symlink("/bin/sleep", &helper).unwrap_or_else(|e| panic!("{e}"));
+    let mut h = std::process::Command::new(&helper)
+        .arg("60")
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let r = os(&s, T0, &["--scheduled"], &[]);
+    let _ = h.kill();
+    let _ = h.wait();
+    assert!(!r.out.contains("unattended-upgrades"), "{}", r.out);
+    assert!(
+        last(&s).contains(" ok 1 package(s) upgraded"),
+        "{}\n{}",
+        r.out,
+        last(&s)
+    );
+}

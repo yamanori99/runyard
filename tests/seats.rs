@@ -128,7 +128,7 @@ fn seats_go_to_the_first_runners_and_the_others_stand_by() {
     assert_eq!(r.code, 1, "no seat: the start is skipped, not failed");
     assert!(
         r.out
-            .contains("on standby, offline on purpose: all 2 job slots of this host are taken"),
+            .contains("on standby, offline on purpose: all 2 seats of this host are held"),
         "the runner on standby says why: {}",
         r.out
     );
@@ -145,7 +145,7 @@ fn runyard_master_starts_a_runner_on_standby_when_a_seat_is_free() {
     s.state("a-1", "inactive");
     let r = s.master(&[]);
     assert!(s.logged(&format!("start {}", u("c-1"))), "{}", r.out);
-    assert!(r.out.contains("takes a free job slot"), "{}", r.out);
+    assert!(r.out.contains("takes a free seat"), "{}", r.out);
     assert!(s.gate("c-1").ok(), "the granted runner takes its seat");
     assert_eq!(s.seated(), "b-1 c-1");
     assert!(!s.standing_by("c-1"));
@@ -233,7 +233,7 @@ fn no_runner_goes_online_without_the_disk_space_a_job_needs() {
     );
     assert!(
         r.out
-            .contains("a job slot is free but no runner goes online: disk:"),
+            .contains("a seat is free but no runner goes online: disk:"),
         "{}",
         r.out
     );
@@ -395,6 +395,41 @@ fn a_runner_on_standby_for_a_week_gets_a_seat_so_that_github_keeps_it() {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     assert!(now - t < 60, "seen {t}, now {now}");
+}
+
+/// Free seats held back (here by the disk; on a host, mostly by memory) do not stop the
+/// keepalive: an idle runner's seat still goes to a runner on standby for a week.
+#[test]
+fn a_runner_on_standby_for_a_week_gets_a_seat_while_free_seats_are_held_back() {
+    let s = S::new("keepalive-held");
+    let conf = |min: &str| {
+        format!(
+            "RUNYARD_MAX_CONCURRENT_JOBS=3\nRUNYARD_ROOT={}\nRUNYARD_MIN_FREE_GIB={min}\n",
+            s.s.p("").display()
+        )
+    };
+    s.conf(&conf("0"));
+    assert!(s.gate("a-1").ok());
+    assert!(s.gate("b-1").ok());
+    s.conf(&conf("999999999"));
+    assert!(!s.gate("a-2").ok());
+    s.seen("a-2", 8);
+    let r = s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
+    assert!(
+        r.out
+            .contains("a seat is free but no runner goes online: disk:"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains(&format!(
+            "gave its seat to {}, which has not been online for 8 days",
+            u("a-2")
+        )),
+        "{}",
+        r.out
+    );
+    assert!(s.logged(&format!("start {}", u("a-2"))));
 }
 
 #[test]

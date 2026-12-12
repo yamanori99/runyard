@@ -643,7 +643,7 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
             out.line(&format!("started {u}; it is still starting"));
         } else if st.trim() == "inactive" && super::seats::is_standby(u) {
             out.line(&format!(
-                "started {u}; on standby, offline until a job slot is free for it"
+                "started {u}; on standby, offline until runyard-master gives it a seat"
             ));
         } else {
             out.line(&format!("NOT running: {u} (see journalctl -u {u} -n 50)"));

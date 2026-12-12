@@ -485,7 +485,7 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
             && crate::host::seats::is_standby(unit)
         {
             println!(
-                "runyard: {unit} is enabled and on standby, offline until a job slot is free for it (every slot of this host is taken by an online runner); runyard-master starts it then"
+                "runyard: {unit} is enabled and on standby, offline until runyard-master gives it a seat (every seat of this host is held by an online runner)"
             );
             return Ok(());
         }

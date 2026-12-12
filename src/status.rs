@@ -351,7 +351,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         ),
         None => println!("memory: could not determine"),
     }
-    println!("job slots: {}", crate::slots::doctor(host, &conf).detail);
+    println!("seats held: {}", crate::slots::doctor(host, &conf).detail);
     let (warn, share) = crate::host::share::report(&conf);
     let line = format!("per job: {share}");
     println!("{}", if warn { st.yellow(&line) } else { line });

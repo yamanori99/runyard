@@ -102,9 +102,8 @@ impl Out for Prefixed {
 // ---- clock ----------------------------------------------------------------------------------
 
 /// Keep the clock right even where NTP cannot get through. A clock that is off makes GitHub
-/// reject the runners' sign-in, and a rejected runner stops for good (docs/troubleshooting.md,
-/// section 7). If NTP reports the clock synchronized, nothing is changed; otherwise the time is
-/// taken from GitHub's HTTPS Date header (1 s resolution).
+/// reject the runners' sign-in, and a rejected runner stops for good. If NTP reports the clock
+/// synchronized, nothing is changed; otherwise the time is taken from GitHub's HTTPS Date header (1 s resolution).
 pub fn clock() -> i32 {
     let say = |s: &str| super::say(&format!("runyard-clock: {s}"));
     let wait = super::secs_or("RUNYARD_CLOCK_WAIT", 30.0) as u64;
@@ -152,7 +151,8 @@ pub fn clock() -> i32 {
         }
         let _ = sys::capture("hwclock", &["--systohc"]);
         say(&format!(
-            "NTP not synchronized; set the clock from GitHub's Date header ({hdr}); it was {skew} s off"
+            "NTP not synchronized; set the clock from GitHub's Date header ({hdr}); it was {}",
+            crate::clock::describe_skew(skew)
         ));
     } else {
         say(&format!(

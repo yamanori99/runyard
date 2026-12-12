@@ -11,11 +11,11 @@ pub fn run(runs: u64) -> Result<i32, String> {
         ("demand, poll 60 s", Some(60)),
     ];
     println!(
-        "{runs} runs of 8 h each: 3 repositories x 3 runners, 3 job slots (sched/src/sim.rs, lab_like)\n"
+        "{runs} runs of 8 h each: 3 repositories x 3 runners, 3 seats (sched/src/sim.rs, lab_like)\n"
     );
     println!(
         "{:<20} {:>6} {:>10} {:>9} {:>9} {:>8} {:>14}",
-        "policy", "jobs", "wait mean", "wait p90", "wait max", "moves", "wasted slot-h"
+        "policy", "jobs", "wait mean", "wait p90", "wait max", "moves", "wasted seat-h"
     );
     let mut bad = 0;
     for (name, poll) in policies {
@@ -42,7 +42,7 @@ pub fn run(runs: u64) -> Result<i32, String> {
         );
     }
     println!(
-        "\n(means over the runs; wasted slot-h: slot hours offline or idle while a job was queued)"
+        "\n(means over the runs; wasted seat-h: seat hours offline or idle while a job was queued)"
     );
     if bad > 0 {
         println!("sim: FAIL: {bad} broken invariant(s)");

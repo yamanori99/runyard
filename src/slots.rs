@@ -61,14 +61,13 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
     }
     let held = seats(host);
     let detail = format!(
-        "limit {max} concurrent job(s) (max-concurrent-jobs{}); {} of {max} seats held, so at most {} job(s) can run now",
+        "{} of {max} (max-concurrent-jobs{}); a runner holding a seat is online and may take a job",
+        held.len(),
         if conf.values.contains_key("RUNYARD_MAX_CONCURRENT_JOBS") {
             ""
         } else {
-            " not set, default"
+            ", not set: the default"
         },
-        held.len(),
-        held.len().min(max as usize),
     );
     if held.len() > max as usize {
         return Report {

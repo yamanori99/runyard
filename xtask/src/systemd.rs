@@ -523,7 +523,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         }
     }
     c.ok("each runner runs in its repository's slice under runyard.slice");
-    // memory is shared with a share per job slot, set when a runner takes its seat (share.rs)
+    // memory is shared with a share per seat, set when a runner takes its seat (share.rs)
     let total: u64 = must("awk '/^MemTotal:/ {print $2}' /proc/meminfo")?
         .trim()
         .parse::<u64>()
@@ -597,7 +597,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if !st.contains("per job: ") || !st.contains("GiB memory kept for each job, up to") {
         return Err(format!("status does not show the share of a job:\n{st}"));
     }
-    c.ok("a runner that takes a seat gets (memory - reserve) / job slots as its protected share (MemoryLow), may grow to memory - reserve (MemoryMax, MemoryHigh between the two), a quarter of the share in swap, the same I/O weight and task limit as every runner; status shows it");
+    c.ok("a runner that takes a seat gets (memory - reserve) / seats as its protected share (MemoryLow), may grow to memory - reserve (MemoryMax, MemoryHigh between the two), a quarter of the share in swap, the same I/O weight and task limit as every runner; status shows it");
     wait_for("runyard-master asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;

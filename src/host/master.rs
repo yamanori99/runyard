@@ -134,8 +134,9 @@ pub struct Turns {
     groups: demand::GroupCache,
     /// The jobs' memory (M2-M4).
     memory: super::share::Watch,
-    /// Why no runner was started for a free slot at the last look (said once, not every look).
-    held_back: Option<String>,
+    /// Why no runner was started for a free seat at the last look, and when that was said: said
+    /// again when the kind of reason changes (memory, disk, network), or after 10 minutes.
+    held_back: Option<(String, f64)>,
     /// When to try the network access lists again (uptime).
     next_network: f64,
     /// The cgroup directories of the runner units seen running (jobcg.rs).
@@ -293,21 +294,25 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             Ok(())
         };
         if let Err(why) = &memory {
-            if t.held_back.as_ref() != Some(why) {
-                out.line(&format!(
-                    "a job slot is free but no runner goes online: {why}"
-                ));
-                t.held_back = Some(why.clone());
+            let kind = why.split(':').next().unwrap_or_default().to_string();
+            let now = super::uptime();
+            let said = t
+                .held_back
+                .as_ref()
+                .is_some_and(|(k, at)| *k == kind && now - at < 600.0);
+            if !said {
+                out.line(&format!("a seat is free but no runner goes online: {why}"));
+                t.held_back = Some((kind, now));
             }
-            return;
+        } else {
+            t.held_back = None;
         }
-        t.held_back = None;
-        if free > 0 && !waiters.is_empty() {
+        if memory.is_ok() && free > 0 && !waiters.is_empty() {
             let order = seats::ranked(&waiters, &holders, known.as_ref());
             for u in order.iter().take(free) {
                 seats::grant(&d, u);
                 let _ = sys::capture("systemctl", &["--no-block", "start", u]);
-                out.line(&format!("{u} takes a free job slot: going online"));
+                out.line(&format!("{u} takes a free seat: going online"));
             }
             return;
         }
@@ -315,8 +320,9 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             // a runner is being started for a seat: look again once it is online
             return;
         }
-        waiters
+        (waiters, memory.is_err())
     };
+    let (waiters, held_back) = waiters;
     let started: BTreeSet<String> = holders
         .iter()
         .filter(|(u, _)| states.get(u).map(String::as_str) == Some("active"))
@@ -343,8 +349,15 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         now,
         offline: &offline,
     };
-    let Some(decision) = runyard_sched::seats::decide(&look, limit as usize, known.as_ref(), dwell)
-    else {
+    // While free seats stay empty (memory, disk or network say no), a runner on standby for 7 days
+    // still gets an idle runner's seat for a while, so that GitHub does not remove it: a swap of
+    // two runners without a job changes what the online runners need by nothing.
+    let decision = if held_back {
+        runyard_sched::seats::keepalive(&look, known.as_ref(), dwell)
+    } else {
+        runyard_sched::seats::decide(&look, limit as usize, known.as_ref(), dwell)
+    };
+    let Some(decision) = decision else {
         return;
     };
     let u = decision.unit().to_string();
@@ -442,7 +455,7 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
             continue;
         };
         let busy = super::share::busy(&d);
-        let current = super::share::read_bytes(&d.join("memory.current")).unwrap_or(0);
+        let current = super::share::working_set(&d).unwrap_or(0);
         if busy {
             let r = t.running.entry(u.clone()).or_insert_with(|| {
                 let key = weights::running_job(u).map(|j| weights::key(u, &j));
@@ -482,6 +495,11 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
             let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
             weights::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
             changed = true;
+            out.line(&format!(
+                "{u}: {} used up to {:.1} GiB; kept for its next runs",
+                k.split_once('\t').map_or(k.as_str(), |x| x.1),
+                r.peak as f64 / super::share::GIB as f64
+            ));
         }
     }
     if changed && let Some(b) = &book {

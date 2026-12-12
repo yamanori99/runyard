@@ -2,6 +2,19 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.19.1] - 2026-12-13
+
+### Fixed
+
+- OS maintenance never ran: it waits while unattended-upgrades installs updates, but it took the helper unattended-upgrades keeps running all the time (`unattended-upgrade-shutdown`, the same process name) for an installation. It now looks for an installation itself. `update` no longer says "unattended-upgrades is running" every time for the same reason.
+- `doctor` wraps its text to the width of the terminal (else 100 columns), and a check whose name is longer than the name column starts its text on the next line. `--help` wraps to the terminal too.
+- `doctor` shows what `runner version` and `runner follow timer` found, not "ok".
+- Wording left from before 0.19: "job slot" is now "seat" everywhere (`doctor` and `status` say `seats held`); `doctor`'s `updates` check is called `reboot`; the CPU temperature no longer names the sensor it came from (it changed from run to run); the clock fallback says how far the clock was ahead of or behind GitHub instead of a signed number; messages no longer point to a troubleshooting document that runyard does not have.
+- `update` suggests `runyard add` only on a host that has no runners yet.
+- A job's memory is counted without the file cache the kernel drops first (memory.current less inactive_file, the working set): a job that reads many files no longer looks several GiB bigger than it is, which held seats back and would bring the last resort (M4) closer than needed.
+- While free seats stay empty for lack of memory, disk or network, a runner on standby for 7 days still gets an idle runner's seat for a while, so that GitHub does not remove it after 14 days.
+- runyard-master says why a free seat stays empty once for each kind of reason (memory, disk, network) and again after 10 minutes, not at every look; and it says how much a finished job used when it records it.
+
 ## [0.19.0] - 2026-12-12
 
 ### Changed
@@ -130,6 +143,7 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.19.1]: https://github.com/yamanori99/runyard/releases/tag/v0.19.1
 [0.19.0]: https://github.com/yamanori99/runyard/releases/tag/v0.19.0
 [0.18.3]: https://github.com/yamanori99/runyard/releases/tag/v0.18.3
 [0.18.2]: https://github.com/yamanori99/runyard/releases/tag/v0.18.2
