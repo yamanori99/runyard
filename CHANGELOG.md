@@ -2,6 +2,22 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.18.1] - 2026-12-12
+
+### Fixed
+
+- The check of what jobs may reach took the LAN as reachable on a real host, so no runner went online (fail closed). The access lists held; the check did not see it. It made a TCP connection and counted only "operation not permitted" as refused, but when the filter drops the SYN, the kernel retries it and the connection only times out. The check now sends a UDP datagram, which the filter refuses at once. It first sends one from a unit without the lists: if that is refused too, something else on the host refuses the address, and the check says it cannot judge the lists instead of passing.
+- `doctor`'s `unexpected` reported the check's own short units as an unknown service (`run-p...`). They are now named `runyard-netcheck-*` and run in `runyard-system.slice`.
+- `doctor` takes `netplan-wpa-<interface>.service` (`wpa_supplicant`), which netplan starts for a Wi-Fi interface, as part of a stock Ubuntu Server.
+
+### Upgrading
+
+- `runyard update`, then `runyard update --host <host>`. Runners go online once the allocator's next check passes (at its start), or at once with `sudo runyard host network-check`.
+
+### Verification
+
+- The refusal of the LAN is now tested against the real systemd 259 in the test container, which does apply the lists: the earlier "not verified" came from the same mistake in the check. A Wi-Fi host is not checked yet.
+
 ## [0.18.0] - 2026-12-12
 
 ### Upgrading
@@ -57,6 +73,7 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.18.1]: https://github.com/yamanori99/runyard/releases/tag/v0.18.1
 [0.18.0]: https://github.com/yamanori99/runyard/releases/tag/v0.18.0
 [0.17.1]: https://github.com/yamanori99/runyard/releases/tag/v0.17.1
 [0.17.0]: https://github.com/yamanori99/runyard/releases/tag/v0.17.0
