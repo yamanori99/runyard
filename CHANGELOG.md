@@ -2,6 +2,22 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.18.2] - 2026-12-12
+
+### Fixed
+
+- Jobs could not unpack tar archives with nested directories: `actions/checkout` and other steps failed in seconds with `Cannot mkdir: Function not implemented`. The runner unit of 0.18.0 set `RestrictSUIDSGID`, with which systemd refuses the `openat2` system call; GNU tar of Ubuntu 26.04 makes nested directories with `openat2` and does not fall back. The setting is removed. A set-user-ID file a job makes still gives its processes nothing (`NoNewPrivileges`), and the hooks remove it with the job's files.
+- After an update, the allocator kept a failed network check of the previous release for 10 minutes, so the runners stayed offline that long. It now tries again at once unless the last check passed.
+- `doctor` asks GitHub whether a repository is public once per repository instead of once per runner, and names GitHub's rate limit for requests without credentials (60 an hour per address) when it is used up; the `https` check counts api.github.com as reached then.
+
+### Upgrading
+
+- `runyard update`, then `runyard update --host <host>`. The update restarts the runners with the new unit.
+
+### Verification
+
+- The real-systemd test (Ubuntu 26.04, systemd 259) unpacks a nested tar archive in a runner's job; it failed with the setting and passes without it.
+
 ## [0.18.1] - 2026-12-12
 
 ### Fixed
@@ -73,6 +89,7 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.18.2]: https://github.com/yamanori99/runyard/releases/tag/v0.18.2
 [0.18.1]: https://github.com/yamanori99/runyard/releases/tag/v0.18.1
 [0.18.0]: https://github.com/yamanori99/runyard/releases/tag/v0.18.0
 [0.17.1]: https://github.com/yamanori99/runyard/releases/tag/v0.17.1
