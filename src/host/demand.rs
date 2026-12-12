@@ -813,9 +813,25 @@ pub fn interval(poll: f64, repos: usize) -> f64 {
     poll.max((repos as f64 * 2.4).min((FRESH_SECS - 10) as f64))
 }
 
+/// Where runyard-master writes the time (Unix seconds) it started: a look older than that is
+/// from before it, and is not a sign of a stuck runyard-master while its first look runs.
+pub fn started_path() -> PathBuf {
+    super::seats::dir().join("master.started")
+}
+
+pub fn mark_started(path: &Path, epoch: i64) {
+    let _ = fs::write(path, format!("{epoch}\n"));
+}
+
+pub fn load_started(path: &Path) -> Option<i64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
 /// How seats are given, in one line, and whether that needs a look (a token GitHub refuses, or
-/// no look for a while). A missing token is not a problem: turns are the default.
-pub fn summary(st: Option<&State>, now: i64) -> (String, bool) {
+/// no look for a while). A missing token is not a problem: turns are the default. `started`:
+/// when runyard-master started (started_path); right after a start, its first look at GitHub
+/// may still run (the network check comes first), and an older look is no problem then.
+pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, bool) {
     let Some(st) = st else {
         return (
             "by turns: an idle runner gives its seat up after 30 s (runyard-master has not asked GitHub for queued jobs yet)".into(),
@@ -833,6 +849,15 @@ pub fn summary(st: Option<&State>, now: i64) -> (String, bool) {
     }
     let age = now - st.at;
     if st.fresh(now).is_none() {
+        if let Some(s) = started.filter(|s| st.at < *s && now >= *s && now - s <= FRESH_SECS) {
+            return (
+                format!(
+                    "by turns until runyard-master's first look at queued jobs (it started {} s ago; the last look, {age} s old, is from before)",
+                    now - s
+                ),
+                false,
+            );
+        }
         return (
             format!(
                 "by turns: the last look at queued jobs is {age} s old (is runyard-master.service running?)"
@@ -1181,6 +1206,38 @@ mod tests {
         ));
         assert!(!safe_path("/repos/a\"\nurl=evil"));
     }
+    #[test]
+    fn an_old_look_from_before_the_masters_start_is_no_problem_for_a_while() {
+        let st = State {
+            at: 100,
+            ..State::default()
+        };
+        // stale, and runyard-master has not started since: something is wrong
+        let (line, problem) = summary(Some(&st), 100 + FRESH_SECS + 1000, None);
+        assert!(problem, "{line}");
+        assert!(
+            line.contains("is runyard-master.service running?"),
+            "{line}"
+        );
+        let (_, problem) = summary(Some(&st), 1200, Some(50));
+        assert!(problem);
+        // it started 10 s ago, after that look: its first look may still run
+        let (line, problem) = summary(Some(&st), 1200, Some(1190));
+        assert!(!problem, "{line}");
+        assert!(line.contains("it started 10 s ago"), "{line}");
+        // and long after its start, still no look: a problem again
+        let (_, problem) = summary(Some(&st), 1200 + FRESH_SECS + 1, Some(1190));
+        assert!(problem);
+        // a load of what mark_started wrote
+        let d = std::env::temp_dir().join(format!("runyard-started-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let f = d.join("master.started");
+        mark_started(&f, 1190);
+        assert_eq!(load_started(&f), Some(1190));
+        assert_eq!(load_started(&d.join("none")), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn finds_queued_jobs_of_repositories_without_runners() {
         let mut answers = BTreeMap::new();

@@ -635,6 +635,7 @@ pub fn main(once: bool) -> i32 {
     let mut out = super::maint::Prefixed("runyard-master: ");
     let mut turns = Turns::default();
     super::jobref::forget_all();
+    demand::mark_started(&demand::started_path(), demand::now_epoch());
     // Type=notify: systemd counts the service started once this is said, and restarts it when
     // the pings stop (WatchdogSec): a loop stuck anywhere, not only one that ended. Outside
     // systemd (no NOTIFY_SOCKET) these do nothing.
