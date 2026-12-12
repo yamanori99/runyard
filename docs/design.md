@@ -127,6 +127,10 @@ A job runs code from the repository, its dependencies and, for pull requests fro
 
 The runner unit is hardened with systemd's sandboxing options that do not change what a workflow on a GitHub-hosted runner may expect from the filesystem it can write (its home, its work directory, `/tmp`). `ProcSubset=pid` is not set: it hides `/proc/meminfo` and `/proc/cpuinfo`, by which tools size their threads and memory.
 
+### 2.16 Limits of GitHub's that the host keeps to (0.18)
+
+GitHub removes a self-hosted runner after 14 days without a connection, runs a self-hosted job for at most 5 days, keeps a job queued for at most 24 hours, and requires a runner version within 30 days of its release. Seats keep runners offline on purpose, so the first is runyard's to prevent: a runner on standby for 7 days gets a seat for a while (`runyard_sched::seats::keepalive`), only from an idle runner that no queued job needs, and `doctor` reports 10 and 12 days. The time last online is kept on the wall clock in `/var/lib/runyard/seen/` (it outlives reboots); a runner never seen counts from the first record, so that installing 0.18 moves no seat by itself. The version is §2.14. The 5-day and 24-hour limits are GitHub's to enforce and not changed here.
+
 ## 3. Verified and unverified items
 
 ### 3.1 Checked against primary sources (2026-12-11)

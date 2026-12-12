@@ -175,7 +175,7 @@ impl Api for Curl {
         let base = super::test_env("RUNYARD_GITHUB_API")
             .unwrap_or_else(|| "https://api.github.com".into());
         let config = format!(
-            "silent\nshow-error\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nurl = \"{base}{path}\"\nwrite-out = \"\\n%{{http_code}}\"\n"
+            "silent\nshow-error\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nurl = \"{base}{path}\"\nwrite-out = \"\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n%{{http_code}}\"\n"
         );
         let mut child = Command::new("curl")
             .args(["--config", "-"])
@@ -192,8 +192,17 @@ impl Api for Curl {
             .wait_with_output()
             .map_err(|e| ApiError::Unreachable(format!("curl: {e}")))?;
         let out = String::from_utf8_lossy(&o.stdout);
-        let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
+        let (rest, code) = out.rsplit_once('\n').unwrap_or(("", &out));
         let status: u16 = code.trim().parse().unwrap_or(0);
+        let (body, expiry) = match rest.rsplit_once(&format!("\n{EXPIRY_MARK}")) {
+            Some((b, e)) => (b, Some(e.trim())),
+            None => (rest, None),
+        };
+        if status == 200
+            && let Some(e) = expiry
+        {
+            note_expiry(&expiry_dir(), owner, e);
+        }
         if !o.status.success() || status == 0 {
             let err = String::from_utf8_lossy(&o.stderr);
             return Err(ApiError::Unreachable(
@@ -202,6 +211,121 @@ impl Api for Curl {
         }
         classify(owner, path, status, body)
     }
+}
+
+/// Precedes the token's expiry (a response header) in curl's output.
+const EXPIRY_MARK: &str = "runyard-token-expiry:";
+
+/// When each owner's read token expires, as GitHub says with every answer (unix seconds; the
+/// header is absent for a token without an expiry).
+pub fn expiry_dir() -> PathBuf {
+    super::Paths::get().var_lib.join("token-expiry")
+}
+
+/// Keep what GitHub said of the owner's token: the time, or nothing for a token that does not
+/// expire.
+pub fn note_expiry(dir: &Path, owner: &str, header: &str) {
+    if !valid_owner(owner) {
+        return;
+    }
+    let path = dir.join(owner);
+    match parse_expiry(header) {
+        Some(t) => {
+            if fs::read_to_string(&path).ok().as_deref().map(str::trim) != Some(&t.to_string()) {
+                let _ = super::mkdir_mode(dir, 0o755);
+                let _ = super::write_atomic(&path, format!("{t}\n").as_bytes(), 0o644);
+            }
+        }
+        None if header.is_empty() => {
+            let _ = fs::remove_file(&path);
+        }
+        None => {}
+    }
+}
+
+/// The tokens that expire, as (owner, unix seconds), soonest first.
+pub fn expiries(dir: &Path) -> Vec<(String, i64)> {
+    let mut v: Vec<(String, i64)> = fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    let o = e.file_name().to_string_lossy().to_string();
+                    let t = fs::read_to_string(e.path()).ok()?.trim().parse().ok()?;
+                    valid_owner(&o).then_some((o, t))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    v
+}
+
+/// GitHub's `github-authentication-token-expiration`: "2026-12-31 09:00:00 UTC" (or with an
+/// offset such as "+0900" in place of UTC).
+pub fn parse_expiry(h: &str) -> Option<i64> {
+    let mut w = h.split_whitespace();
+    let (date, time, zone) = (w.next()?, w.next()?, w.next().unwrap_or("UTC"));
+    let d: Vec<i64> = date
+        .split('-')
+        .map(|x| x.parse().ok())
+        .collect::<Option<_>>()?;
+    let t: Vec<i64> = time
+        .split(':')
+        .map(|x| x.parse().ok())
+        .collect::<Option<_>>()?;
+    let [y, m, dd] = <[i64; 3]>::try_from(d).ok()?;
+    let [hh, mm, ss] = <[i64; 3]>::try_from(t).ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&dd) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let offset = match zone {
+        "UTC" | "GMT" | "Z" => 0,
+        z if z.len() == 5 && (z.starts_with('+') || z.starts_with('-')) => {
+            let n: i64 = z.get(1..)?.parse().ok()?;
+            let secs = (n / 100) * 3600 + (n % 100) * 60;
+            if z.starts_with('-') { -secs } else { secs }
+        }
+        _ => return None,
+    };
+    Some(days_from_civil(y, m, dd) * 86400 + hh * 3600 + mm * 60 + ss - offset)
+}
+
+/// (year, month, day) to days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// For doctor and status: tokens that expire within 14 days or have expired, said in words, and
+/// whether any has expired.
+pub fn expiry_summary(dir: &Path, now: i64) -> Option<(String, bool)> {
+    let soon: Vec<String> = expiries(dir)
+        .into_iter()
+        .filter(|(_, t)| t - now < 14 * 86400)
+        .map(|(o, t)| {
+            if t <= now {
+                format!("{o}'s expired")
+            } else {
+                format!("{o}'s expires in {} day(s)", (t - now + 86399) / 86400)
+            }
+        })
+        .collect();
+    if soon.is_empty() {
+        return None;
+    }
+    let gone = expiries(dir).iter().any(|(_, t)| *t <= now);
+    Some((
+        format!(
+            "read token: {}; create a new one and run `runyard token set OWNER --host <host>` (until then seats go by turns)",
+            soon.join(", ")
+        ),
+        gone,
+    ))
 }
 
 /// An HTTP answer as a value or the error it means.
@@ -1234,5 +1358,38 @@ mod tests {
             "lab",
         );
         assert!(none.is_err());
+    }
+
+    #[test]
+    fn token_expiry_from_githubs_header() {
+        assert_eq!(parse_expiry("1970-01-02 00:00:00 UTC"), Some(86400));
+        assert_eq!(
+            parse_expiry("2026-12-31 09:00:00 +0900"),
+            parse_expiry("2026-12-31 00:00:00 UTC")
+        );
+        assert_eq!(
+            parse_expiry("2026-12-31 00:00:00 UTC"),
+            Some(days_from_civil(2026, 12, 31) * 86400)
+        );
+        let (y, m, d) = crate::host::civil_from_days(days_from_civil(2028, 2, 29));
+        assert_eq!((y, m, d), (2028, 2, 29));
+        assert_eq!(parse_expiry(""), None);
+        assert_eq!(parse_expiry("next week"), None);
+        assert_eq!(parse_expiry("2026-13-01 00:00:00 UTC"), None);
+        let dir = std::env::temp_dir().join(format!("runyard-expiry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        note_expiry(&dir, "acme", "1970-01-11 00:00:00 UTC");
+        note_expiry(&dir, "../x", "1970-01-11 00:00:00 UTC");
+        assert_eq!(expiries(&dir), vec![("acme".to_string(), 10 * 86400)]);
+        assert_eq!(expiry_summary(&dir, 0), Some(("read token: acme's expires in 10 day(s); create a new one and run `runyard token set OWNER --host <host>` (until then seats go by turns)".into(), false)));
+        assert!(
+            expiry_summary(&dir, 11 * 86400)
+                .is_some_and(|(t, gone)| gone && t.contains("acme's expired"))
+        );
+        assert_eq!(expiry_summary(&dir, -30 * 86400), None);
+        // a new token without an expiry: the note goes
+        note_expiry(&dir, "acme", "");
+        assert_eq!(expiries(&dir), vec![]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

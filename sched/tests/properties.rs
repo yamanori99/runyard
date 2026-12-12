@@ -16,6 +16,8 @@ struct Host {
     busy: BTreeSet<String>,
     last_busy: BTreeMap<String, f64>,
     now: f64,
+    /// waiters offline for a week or longer (the keepalive); empty unless a test sets it
+    offline: BTreeMap<String, u64>,
     limit: usize,
     demand: Option<BTreeMap<String, Need>>,
     dwell: f64,
@@ -30,6 +32,7 @@ impl Host {
             busy: &self.busy,
             last_busy: &self.last_busy,
             now: self.now,
+            offline: &self.offline,
         }
     }
 }
@@ -63,6 +66,7 @@ fn host() -> impl Strategy<Value = Host> {
                 busy: BTreeSet::new(),
                 last_busy: BTreeMap::new(),
                 now: f64::from(now),
+                offline: BTreeMap::new(),
                 limit,
                 demand: demand.map(|d| {
                     d.into_iter()
@@ -148,7 +152,41 @@ proptest! {
                 let ug = h.holders.iter().find(|s| s.unit == unit).map(|s| s.group.clone());
                 prop_assert!(tg.is_some() && tg != &ug, "a seat moved within one repository");
             }
+            Some(Decision::Keepalive { .. }) => {
+                prop_assert!(false, "a keepalive without a runner offline for a week");
+            }
             None => {}
+        }
+    }
+
+    /// A runner on standby for a week or longer gets a seat only from an idle runner, of a
+    /// repository with no job queued for it; and the seat goes to the one offline longest.
+    #[test]
+    fn the_keepalive_cuts_no_job_and_takes_no_needed_seat(
+        mut h in host(),
+        off in prop::collection::vec(0u64..(20 * 86400), 0..12),
+    ) {
+        for (w, o) in h.waiters.iter().zip(off) {
+            h.offline.insert(w.unit.clone(), o);
+        }
+        if let Some(d) = seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell) {
+            let u = d.unit();
+            prop_assert!(h.started.contains(u) && !h.busy.contains(u), "{u} is not idle");
+            if let Decision::Keepalive { to, .. } = &d {
+                let longest = h.offline.values().max().copied().unwrap_or(0);
+                prop_assert!(longest >= seats::KEEPALIVE);
+                prop_assert_eq!(h.offline.get(to).copied(), Some(longest));
+                if let Some(need) = &h.demand {
+                    let g = h.holders.iter().find(|s| s.unit == u).map(|s| s.group.clone());
+                    let q = g.as_ref().and_then(|g| need.get(g)).map_or(0, |n| n.queued);
+                    let idle = h.holders.iter().filter(|s| Some(&s.group) == g.as_ref()
+                        && h.started.contains(&s.unit) && !h.busy.contains(&s.unit)).count();
+                    prop_assert!(idle > q as usize, "took a seat its repository needs");
+                }
+            } else {
+                prop_assert!(h.offline.values().all(|o| *o < seats::KEEPALIVE) || h.holders.len() > h.limit
+                    || seats::keepalive(&h.look(), h.demand.as_ref(), h.dwell).is_none());
+            }
         }
     }
 

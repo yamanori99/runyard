@@ -296,6 +296,28 @@ fn recover_thaws_a_runner_left_frozen_by_a_killed_drain() {
     assert!(h.empty("frozen-units"));
 }
 
+#[test]
+fn recover_starts_the_allocator_when_it_is_not_running() {
+    let h = Host::new("allocator");
+    h.set("enabled", "runyard-balance.service\n");
+    let r = h.run(&["host", "recover"], &[]);
+    assert!(
+        h.get("log").contains("start runyard-balance.service"),
+        "{}\n{}",
+        h.get("log"),
+        r.out
+    );
+    assert!(
+        r.out.contains("runyard-balance.service was not running"),
+        "{}",
+        r.out
+    );
+    // running: left alone
+    h.set("log", "");
+    let _ = h.run(&["host", "recover"], &[]);
+    assert!(!h.get("log").contains("start runyard-balance.service"));
+}
+
 // ---- frozen units and stops (first real host, systemd 259, 2026-12-11) ----
 
 #[test]

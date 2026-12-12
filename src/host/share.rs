@@ -110,8 +110,12 @@ pub fn observe(units: &[String]) -> Vec<Job> {
 }
 
 /// M1: may a runner go online now, given the online ones (`others`)? Ok when memory is not
-/// divided or cannot be read.
+/// divided or cannot be read. Also the disk: the free space a job needs to start
+/// (runyard_sched::disk).
 pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
+    if let Some((free, _)) = crate::sys::disk_space(std::path::Path::new(&conf.runner_root())) {
+        runyard_sched::disk::admit(free, conf.min_free_gib())?;
+    }
     let s = of_host(conf);
     let (Some(share), Some(avail)) = (s.memory, memory_available()) else {
         return Ok(());

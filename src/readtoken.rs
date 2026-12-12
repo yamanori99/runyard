@@ -133,6 +133,7 @@ pub fn remove(owner: &str) -> Result<i32, String> {
     }
     require_root()?;
     let f = demand::tokens_dir().join(owner);
+    let _ = fs::remove_file(demand::expiry_dir().join(owner));
     match fs::remove_file(&f) {
         Ok(()) => {
             println!(

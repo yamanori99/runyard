@@ -249,6 +249,17 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
     t.last_busy
         .retain(|u, _| holders.iter().any(|(h, _)| h == u));
+    // when each runner was last online (keepalive.rs)
+    let active: Vec<String> = holders
+        .iter()
+        .filter(|(u, _)| states.get(u).map(String::as_str) == Some("active"))
+        .map(|(u, _)| u.clone())
+        .collect();
+    super::keepalive::mark(
+        &super::keepalive::dir(&p.var_lib),
+        &active,
+        demand::now_epoch(),
+    );
     let known = t
         .demand
         .as_ref()
@@ -314,6 +325,12 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .map(|(u, _)| u.clone())
         .collect();
     let (w, h) = (seats::as_seats(&waiters), seats::as_seats(&holders));
+    let names: Vec<String> = waiters.iter().map(|x| x.0.clone()).collect();
+    let offline = super::keepalive::offline(
+        &super::keepalive::dir(&p.var_lib),
+        &names,
+        demand::now_epoch(),
+    );
     let look = Look {
         waiters: &w,
         holders: &h,
@@ -321,6 +338,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         busy: &busy,
         last_busy: &t.last_busy,
         now,
+        offline: &offline,
     };
     let Some(decision) = runyard_sched::seats::decide(&look, limit as usize, known.as_ref(), dwell)
     else {
@@ -407,9 +425,44 @@ pub fn main(once: bool) -> i32 {
     0
 }
 
-/// For runyard-recover.timer: paused runners while the balancer is not running would stay
-/// offline; start them.
+/// For runyard-recover.timer (every 2 minutes, not during an update or OS maintenance):
+///
+/// - The allocator is the only one that starts runners on standby. If it is not running (it
+///   failed past its restarts, or was stopped and the host is not in maintenance), runners on
+///   standby would stay offline: it is started again, and the journal says so.
+/// - Paused runners of before 0.8.0 while it is not running would stay offline: start them.
 pub fn recover(p: &Paths, out: &mut dyn Out) {
+    let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+    let installed = sys::capture("systemctl", &["is-enabled", "runyard-balance.service"]).ok;
+    if installed
+        && enabled(&conf).is_some()
+        && !maintenance(p)
+        && !sys::capture("systemctl", &["is-active", "-q", "runyard-balance.service"]).ok
+    {
+        let state = sys::capture(
+            "systemctl",
+            &[
+                "show",
+                "-p",
+                "ActiveState",
+                "--value",
+                "runyard-balance.service",
+            ],
+        )
+        .stdout
+        .trim()
+        .to_string();
+        let _ = sys::capture("systemctl", &["reset-failed", "runyard-balance.service"]);
+        let started = sys::capture(
+            "systemctl",
+            &["--no-block", "start", "runyard-balance.service"],
+        )
+        .ok;
+        out.line(&format!(
+            "runyard-balance.service was not running ({state}); {}: runners on standby go online only through it",
+            if started { "started it" } else { "could not start it" }
+        ));
+    }
     if paused(p).is_empty()
         || sys::capture("systemctl", &["is-active", "-q", "runyard-balance.service"]).ok
     {

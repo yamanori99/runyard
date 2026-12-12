@@ -355,6 +355,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
         "runner follow timer",
     ));
     out.push(check_runner_versions(host));
+    out.push(check_last_online(host));
     out.push(check_job_network(&conf));
     let slots = crate::slots::doctor(host, &conf);
     out.push(c(slots.level, "job slots", slots.detail));
@@ -643,6 +644,13 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
             chk.level = Level::Warn;
             chk.detail = format!("{}; {u}", chk.detail);
         }
+        if let Some((e, _)) = crate::host::demand::expiry_summary(
+            &host.p("/var/lib/runyard/token-expiry"),
+            crate::host::demand::now_epoch(),
+        ) {
+            chk.level = Level::Warn;
+            chk.detail = format!("{}; {e}", chk.detail);
+        }
         if let Some(o) =
             crate::host::demand::org_summary(d.as_ref(), crate::host::demand::now_epoch())
         {
@@ -836,6 +844,61 @@ fn check_runner_versions(host: &Host) -> Check {
         Level::Ok,
         "runner version",
         format!("actions/runner {have}, kept by runyard (latest known here: {t})"),
+    )
+}
+
+/// Runners on standby long enough that GitHub would soon remove them (14 days without a
+/// connection): the allocator brings each online after 7 days (host/keepalive.rs), so this is
+/// reached only when that cannot happen (no idle runner for days, the allocator stopped).
+fn check_last_online(host: &Host) -> Check {
+    use crate::host::keepalive::{FAIL_DAYS, dir, overdue};
+    let names: Vec<String> = fs::read_dir(host.p(sys::RECORDS))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".json")
+                        .map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let offline: Vec<String> = names
+        .iter()
+        .map(|n| instance::unit_for(n))
+        .filter(|u| !sys::capture("systemctl", &["is-active", "-q", u.as_str()]).ok)
+        .collect();
+    let now = crate::host::demand::now_epoch();
+    let late = overdue(&dir(&host.p("/var/lib/runyard")), &offline, now);
+    let shown = |u: &str| {
+        names
+            .iter()
+            .find(|n| instance::unit_for(n) == u)
+            .map_or(u.to_string(), |n| instance::display_of(n))
+    };
+    let Some((_, worst)) = late.first() else {
+        return c(
+            Level::Ok,
+            "last online",
+            "every runner has been online within 10 days (one on standby for 7 gets a turn)",
+        );
+    };
+    let list = late
+        .iter()
+        .map(|(u, d)| format!("{} ({d} days)", shown(u)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    c(
+        if *worst >= FAIL_DAYS {
+            Level::Fail
+        } else {
+            Level::Warn
+        },
+        "last online",
+        format!(
+            "{list} offline; GitHub removes a runner after 14 days without a connection. The allocator gives such a runner a seat once another is idle; `runyard start` brings it online now"
+        ),
     )
 }
 

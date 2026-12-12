@@ -84,6 +84,10 @@ pub struct Look<'a> {
     pub last_busy: &'a BTreeMap<String, f64>,
     /// Now, on the same clock as `since` and `last_busy`.
     pub now: f64,
+    /// For runners waiting: seconds since each was last online, on the wall clock (it survives
+    /// reboots). A waiter missing here has been online recently enough; one never seen online
+    /// is given as `u64::MAX`.
+    pub offline: &'a BTreeMap<String, u64>,
 }
 
 impl Look<'_> {
@@ -114,6 +118,11 @@ impl Look<'_> {
 /// A runner that just came online needs a moment to be handed the job it came for.
 pub const MIN_HOLD: f64 = 10.0;
 
+/// GitHub removes a self-hosted runner that has not connected for 14 days. A runner on standby
+/// this long (7 days) gets a seat for a while even when nothing asks for it, so that it signs in
+/// and keeps its registration.
+pub const KEEPALIVE: u64 = 7 * 86400;
+
 /// An online runner gives its seat up, and why.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
@@ -131,6 +140,13 @@ pub enum Decision {
         to: String,
         queued: u32,
     },
+    /// A runner has been on standby for [`KEEPALIVE`] or longer: it goes online for a while so
+    /// that GitHub does not remove it (`days` is None when it was never seen online).
+    Keepalive {
+        unit: String,
+        to: String,
+        days: Option<u64>,
+    },
 }
 
 impl Decision {
@@ -138,7 +154,9 @@ impl Decision {
     pub fn to(&self) -> Option<&str> {
         match self {
             Decision::Shed { .. } => None,
-            Decision::Idle { to, .. } | Decision::Demand { to, .. } => Some(to),
+            Decision::Idle { to, .. }
+            | Decision::Demand { to, .. }
+            | Decision::Keepalive { to, .. } => Some(to),
         }
     }
 
@@ -147,7 +165,8 @@ impl Decision {
         match self {
             Decision::Shed { unit, .. }
             | Decision::Idle { unit, .. }
-            | Decision::Demand { unit, .. } => unit,
+            | Decision::Demand { unit, .. }
+            | Decision::Keepalive { unit, .. } => unit,
         }
     }
 }
@@ -168,6 +187,16 @@ impl fmt::Display for Decision {
                 f,
                 "gave its seat to {to}: {queued} job(s) queued for that repository and none waiting for this runner; it waits for its next turn"
             ),
+            Decision::Keepalive { to, days, .. } => match days {
+                Some(d) => write!(
+                    f,
+                    "gave its seat to {to}, which has not been online for {d} days (GitHub removes a runner after 14 days offline); it waits for its next turn"
+                ),
+                None => write!(
+                    f,
+                    "gave its seat to {to}, which runyard has not seen online (GitHub removes a runner after 14 days offline); it waits for its next turn"
+                ),
+            },
         }
     }
 }
@@ -199,10 +228,48 @@ pub fn decide(
     if look.waiters.is_empty() || look.holders.len() < limit {
         return None;
     }
+    if let Some(d) = keepalive(look, demand, dwell) {
+        return Some(d);
+    }
     match demand {
         Some(need) => by_demand(look, need),
         None => by_turns(look, dwell),
     }
+}
+
+/// A runner on standby for [`KEEPALIVE`] or longer (the longest first) gets the seat of the
+/// runner idle longest, from a repository that does not need it: with the demand, one with more
+/// idle runners online than jobs queued; without, any idle at least `dwell`. A runner with a job
+/// is never chosen; with no idle runner the keepalive waits (it has 7 days of margin).
+pub fn keepalive(
+    look: &Look,
+    demand: Option<&BTreeMap<String, Need>>,
+    dwell: f64,
+) -> Option<Decision> {
+    let mut stale: Vec<(u64, &Seat)> = look
+        .waiters
+        .iter()
+        .filter_map(|w| {
+            let off = *look.offline.get(&w.unit)?;
+            (off >= KEEPALIVE).then_some((off, w))
+        })
+        .collect();
+    stale.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.unit.cmp(&b.1.unit)));
+    let (off, target) = stale.first()?;
+    let queued = |g: &str| demand.and_then(|d| d.get(g)).map_or(0, |n| n.queued);
+    let mut idle: Vec<(f64, &Seat)> = look
+        .idle()
+        .into_iter()
+        .filter(|(since, _)| look.now - since >= if demand.is_some() { MIN_HOLD } else { dwell })
+        .filter(|(_, s)| demand.is_none() || look.idle_of(&s.group) > queued(&s.group) as usize)
+        .collect();
+    idle.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.unit.cmp(&b.1.unit)));
+    let (_, s) = idle.first()?;
+    Some(Decision::Keepalive {
+        unit: s.unit.clone(),
+        to: target.unit.clone(),
+        days: (*off != u64::MAX).then_some(off / 86400),
+    })
 }
 
 /// Without the demand, a repository with no runner online gets a turn once its runners have
@@ -323,6 +390,7 @@ mod tests {
         started: BTreeSet<String>,
         busy: BTreeSet<String>,
         last_busy: BTreeMap<String, f64>,
+        offline: BTreeMap<String, u64>,
     }
 
     impl Case {
@@ -334,6 +402,7 @@ mod tests {
                 busy: &self.busy,
                 last_busy: &self.last_busy,
                 now,
+                offline: &self.offline,
             }
         }
     }
@@ -349,6 +418,7 @@ mod tests {
             started,
             busy: BTreeSet::new(),
             last_busy: BTreeMap::new(),
+            offline: BTreeMap::new(),
         }
     }
 
@@ -513,5 +583,53 @@ mod tests {
                 s("a-2")
             )
         );
+    }
+
+    #[test]
+    fn a_runner_offline_for_a_week_gets_a_seat_from_an_idle_one() {
+        let mut c = case();
+        // b-2 has been offline 8 days, c-2 never seen; a-1 idle longest
+        c.offline.insert(s("b-2"), 8 * 86400);
+        c.offline.insert(s("c-2"), u64::MAX);
+        c.offline.insert(s("a-2"), 86400);
+        c.last_busy.insert(s("b-1"), 50.0);
+        c.last_busy.insert(s("c-1"), 60.0);
+        let d = decide(&c.look(100.0), 3, None, 30.0);
+        assert_eq!(
+            d,
+            Some(Decision::Keepalive {
+                unit: s("a-1"),
+                to: s("c-2"),
+                days: None
+            })
+        );
+        // with nothing queued anywhere: the keepalive still moves a seat
+        let quiet = need(&[("a", 0), ("b", 0), ("c", 0)]);
+        assert!(matches!(
+            decide(&c.look(100.0), 3, Some(&quiet), 30.0),
+            Some(Decision::Keepalive { .. })
+        ));
+        // never from a busy runner, and not from a repository whose jobs need its runner
+        c.busy = c.started.clone();
+        assert_eq!(decide(&c.look(100.0), 3, None, 30.0), None);
+        c.busy.clear();
+        let wanted = need(&[("a", 1), ("b", 1), ("c", 1)]);
+        assert_eq!(keepalive(&c.look(100.0), Some(&wanted), 30.0), None);
+        // under a week: nothing
+        c.offline.clear();
+        c.offline.insert(s("b-2"), KEEPALIVE - 1);
+        assert_eq!(keepalive(&c.look(100.0), None, 30.0), None);
+    }
+
+    #[test]
+    fn the_keepalive_says_why() {
+        let d = Decision::Keepalive {
+            unit: s("a-1"),
+            to: s("b-2"),
+            days: Some(8),
+        };
+        assert!(format!("{d}").contains(
+            "has not been online for 8 days (GitHub removes a runner after 14 days offline)"
+        ));
     }
 }
