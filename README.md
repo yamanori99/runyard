@@ -22,13 +22,13 @@ Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so 
 
 A host runs runners for one or more repositories. Each repository gets several runners per host (by default as many as the host may run jobs at once, `max-concurrent-jobs`), so a matrix runs side by side. Each runner has its own Unix user and directory under `/srv/runyard`, and every name is derived from the repository: `status` shows `owner/repo #n`, GitHub `<host>-<n>`, systemd `runyard-runner@owner.repo.n` in the slice `runyard-owner_repo.slice`. Only as many runners as jobs may run are online at a time; the others wait offline for a seat. With a read token on the host, seats go to the repositories whose jobs are queued; without one, runners take turns ([docs/cli.md](docs/cli.md), "Seats").
 
-What runs on a host (a host with three runners of one repository, one of them online). Every process of runyard carries the name of its role: the program is one file, and `runyard-master`, `runyard-wreck` and `runyard-clerk` are links to it. Lines drawn with `┊` are not processes: runners on standby have none, so a process viewer (`ps -ef --forest`, `top`, `systemd-cgls`) does not show them; `runyard status` does.
+What runs on a host (a host with n runners of one repository, one of them online). Every process of runyard carries the name of its role: the program is one file, and `runyard-master`, `runyard-wreck` and `runyard-clerk` are links to it. Lines drawn with `┊` are not processes: runners on standby have none, so a process viewer (`ps -ef --forest`, `top`, `systemd-cgls`) does not show them; `runyard status` does.
 
 ```
 systemd
 ├─ runyard-master                      resident (runyard-master.service): gives the seats,
 │  │                                   checks that jobs cannot reach the LAN, shares memory
-│  ┊ standby: owner.repo.2, .3         not processes: runners offline on GitHub, waiting for
+│  ┊ standby: owner.repo.2 … .n        not processes: runners offline on GitHub, waiting for
 │  ┊                                   a seat; runyard-master starts one when a seat frees
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
