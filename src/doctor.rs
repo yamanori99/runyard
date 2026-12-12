@@ -350,6 +350,11 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
         ));
     }
     out.push(check_unit_active("runyard-recover.timer", "recover timer"));
+    out.push(check_unit_active(
+        "runyard-runner-follow.timer",
+        "runner follow timer",
+    ));
+    out.push(check_runner_versions(host));
     let slots = crate::slots::doctor(host, &conf);
     out.push(c(slots.level, "job slots", slots.detail));
     let (warn, share) = crate::host::share::report(&conf);
@@ -696,6 +701,108 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
         }
     }
     out
+}
+
+/// How the runners start and which actions/runner they run (host/listener.rs): those registered
+/// before 0.18 update themselves until a sync registers them again; the others get new versions
+/// from runyard-runner-follow. One that GitHub turned away as too old (exit status 7) fails.
+fn check_runner_versions(host: &Host) -> Check {
+    use crate::host::listener::{self, Start, Version};
+    let dir = host.p(sys::RECORDS);
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".json")
+                        .map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    if names.is_empty() {
+        return c(Level::Ok, "runner version", "no runners recorded");
+    }
+    let target = fs::read_to_string(host.p("/var/lib/runyard/runner/target"))
+        .ok()
+        .and_then(|t| listener::parse_target(&t))
+        .map(|t| t.version)
+        .into_iter()
+        .chain(listener::pinned().ok().map(|p| p.version))
+        .max();
+    let mut own: Vec<String> = vec![];
+    let mut behind: Vec<String> = vec![];
+    let mut refused: Vec<String> = vec![];
+    let mut versions: std::collections::BTreeMap<Version, u32> = Default::default();
+    for n in &names {
+        let i = listener::parse_info(
+            &fs::read_to_string(dir.join(format!("{n}.json"))).unwrap_or_default(),
+        );
+        let shown = instance::display_of(n);
+        match i.start {
+            Start::Service => own.push(shown),
+            Start::Direct => {
+                if let Some(v) = i.version {
+                    *versions.entry(v).or_default() += 1;
+                    if target.is_some_and(|t| v < t) {
+                        behind.push(format!("{shown} ({v})"));
+                    }
+                }
+                let unit = instance::unit_for(n);
+                let o = sys::capture(
+                    "systemctl",
+                    &["show", "-p", "ActiveState", "-p", "ExecMainStatus", &unit],
+                );
+                if o.stdout.contains("ExecMainStatus=7") && !o.stdout.contains("ActiveState=active")
+                {
+                    refused.push(shown);
+                }
+            }
+        }
+    }
+    let have = versions
+        .iter()
+        .map(|(v, k)| format!("{v} ({k})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let t = target.map(|t| t.to_string()).unwrap_or_else(|| "?".into());
+    if !refused.is_empty() {
+        return c(
+            Level::Fail,
+            "runner version",
+            format!(
+                "GitHub turned {} away as too old (exit status 7); runyard-runner-follow installs {t} within the hour (sudo systemctl start runyard-runner-follow.service does it now)",
+                refused.join(", ")
+            ),
+        );
+    }
+    if !own.is_empty() {
+        return c(
+            Level::Warn,
+            "runner version",
+            format!(
+                "{} still update(s) themselves (registered before 0.18); the next sync registers them again so that runyard keeps their version (runyard sync --apply)",
+                own.join(", ")
+            ),
+        );
+    }
+    if !behind.is_empty() {
+        return c(
+            Level::Warn,
+            "runner version",
+            format!(
+                "{} not on actions/runner {t} yet; each moves when idle (runyard-runner-follow, hourly)",
+                behind.join(", ")
+            ),
+        );
+    }
+    c(
+        Level::Ok,
+        "runner version",
+        format!("actions/runner {have}, kept by runyard (latest known here: {t})"),
+    )
 }
 
 fn check_runner_package(host: &Host) -> Check {

@@ -167,6 +167,27 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             forget_local_registration(&existing)?;
             existing = instance::load(host, &inst, home.clone());
         }
+        // Registered before 0.18: it runs runsvc.sh and updates itself. Register it again with
+        // --disableupdate (same name; GitHub replaces the old registration), only while it is
+        // idle: a busy one keeps its job and switches at the next sync.
+        if existing.registration.is_ok()
+            && crate::host::listener::info(&p, &inst).start != crate::host::listener::Start::Direct
+        {
+            let idle = existing.unit.as_deref().is_none_or(|u| {
+                crate::host::drain::stop_for_removal(&p, u, &mut crate::host::Stdout)
+            });
+            if idle {
+                println!(
+                    "runyard: {inst}: registering again so that runyard keeps its version (systemd starts its listener; it no longer updates itself)"
+                );
+                forget_local_registration(&existing)?;
+                existing = instance::load(host, &inst, home.clone());
+            } else {
+                println!(
+                    "runyard: {inst} is running a job; it is registered again for runyard to keep its version at the next sync"
+                );
+            }
+        }
         let r = if existing.registration.is_ok() {
             println!("runyard: {inst} is already registered to {url}");
             ensure_service(&p, &inst)
@@ -292,7 +313,12 @@ fn ensure_service(p: &crate::host::Paths, inst: &str) -> Result<(), String> {
 
 /// `host prepare-runner` as the runner's user (it writes into the runner directory, which root
 /// must not do: any job of the runner can change that directory).
+/// A runner whose listener systemd starts directly needs no runsvc.sh.
 fn prepare_as_runner(inst: &str) -> Result<(), String> {
+    let p = crate::host::Paths::get();
+    if crate::host::listener::info(&p, inst).start == crate::host::listener::Start::Direct {
+        return Ok(());
+    }
     crate::host::instances::as_runner(inst, &["prepare-runner"])
 }
 
@@ -317,6 +343,9 @@ fn register(
     let n = inst.rsplit(['.', '-']).next().unwrap_or("1");
     let runner_name = format!("{}-{n}", crate::host::hostname());
     let all_labels = labels.unwrap_or("").to_string();
+    // registered with --disableupdate: systemd starts its listener and runyard keeps its version
+    let pick = crate::host::listener::target(p)?;
+    let version = pick.version.to_string();
     let st = Command::new("runuser")
         .args(["-u", &user, "--"])
         .arg(&exe)
@@ -329,6 +358,10 @@ fn register(
             &all_labels,
             "--name",
             &runner_name,
+            "--version",
+            &version,
+            "--sha256",
+            &pick.sha256,
         ])
         .current_dir(home)
         .env_clear()
@@ -343,6 +376,7 @@ fn register(
             "registering failed ({st}). The token may have expired (1 hour); run the same command again. The user {user} was kept; `sudo runyard remove {inst} --purge` deletes it."
         ));
     }
+    crate::host::listener::set_info(p, inst, crate::host::listener::Start::Direct, pick.version)?;
     ensure_service(p, inst)
 }
 

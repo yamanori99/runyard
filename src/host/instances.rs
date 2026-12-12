@@ -7,7 +7,7 @@
 //!   /etc/runyard/instances/<inst>.unit   root-owned record of the unit name
 //!   /etc/systemd/system/<unit>              written from systemd/runner.service.in
 
-use super::{Paths, SAFE_PATH, embedded, mkdir_mode, write_atomic};
+use super::{Paths, SAFE_PATH, embedded, listener, mkdir_mode, write_atomic};
 use crate::instance::{unit_in, valid_unit};
 use crate::sys;
 use std::fs;
@@ -83,16 +83,27 @@ fn release_file(p: &Paths, name: &str, fallback: &str) -> String {
     fs::read_to_string(p.opt.join("current/systemd").join(name)).unwrap_or_else(|_| fallback.into())
 }
 
-/// The drop-in of a template runner: what differs per runner (user, directory), written by root
-/// from the instance name, never from the runner's directory.
-pub fn instance_dropin(inst: &str, runner_dir: &Path) -> String {
+/// The drop-in of a template runner: what differs per runner (user, directory, how it starts),
+/// written by root from the instance name and its root-owned record, never from the runner's
+/// directory. A runner registered with --disableupdate runs its listener directly (listener.rs);
+/// one registered before 0.18 runs runsvc.sh and updates itself.
+pub fn instance_dropin(inst: &str, runner_dir: &Path, start: listener::Start) -> String {
+    let (unit_extra, service) = match start {
+        listener::Start::Direct => (
+            listener::DIRECT_UNIT_LINES.to_string(),
+            listener::direct_service_lines(runner_dir),
+        ),
+        listener::Start::Service => (
+            String::new(),
+            format!("ExecStart={}/runsvc.sh\n", runner_dir.display()),
+        ),
+    };
     format!(
-        "# runyard: {} (written by root; see runyard-runner@.service)\n[Unit]\nDescription=GitHub Actions runner for {} (runyard)\n\n[Service]\nUser={}\nWorkingDirectory={}\nExecStart={}/runsvc.sh\n",
+        "# runyard: {} (written by root; see runyard-runner@.service)\n[Unit]\nDescription=GitHub Actions runner for {} (runyard)\n{unit_extra}\n[Service]\nUser={}\nWorkingDirectory={}\n{service}",
         crate::instance::display_of(inst),
         crate::instance::display_of(inst),
         crate::instance::user_of(inst),
         runner_dir.display(),
-        runner_dir.display()
     )
 }
 
@@ -114,7 +125,7 @@ pub fn install_unit(p: &Paths, root: &Path, inst: &str) -> Result<String, String
         mkdir_mode(&d, 0o755).map_err(|e| e.to_string())?;
         write_atomic(
             &d.join("instance.conf"),
-            instance_dropin(inst, &rd).as_bytes(),
+            instance_dropin(inst, &rd, listener::info(p, inst).start).as_bytes(),
             0o644,
         )
         .map_err(|e| e.to_string())?;
@@ -233,7 +244,14 @@ pub fn base_labels(conf: &crate::sys::Conf) -> String {
 /// As the instance user (gha-<inst>): unpack the runner and register it. The token comes from
 /// RUNNER_REG_TOKEN or a prompt and reaches config.sh through ACTIONS_RUNNER_INPUT_TOKEN, never
 /// as an argument (it would show in the process list).
-pub fn install_runner(url: &str, labels: Option<&str>, name: Option<&str>) -> Result<i32, String> {
+/// With `direct` (version and SHA-256 from root), the runner is registered with
+/// --disableupdate and unpacked from that version: runyard keeps its version (listener.rs).
+pub fn install_runner(
+    url: &str,
+    labels: Option<&str>,
+    name: Option<&str>,
+    direct: Option<(&str, &str)>,
+) -> Result<i32, String> {
     let me = crate::host::hooks::user_name().ok_or("cannot determine the current user")?;
     let inst = crate::instance::instance_of_user(&me)
         .ok_or_else(|| format!("must run as a runner user of runyard (current: {me})"))?;
@@ -261,7 +279,13 @@ pub fn install_runner(url: &str, labels: Option<&str>, name: Option<&str>) -> Re
             rd.display()
         ));
     }
-    let (version, sha) = embedded::runner_lock()?;
+    let (version, sha) = match direct {
+        Some((v, s)) => {
+            let v = listener::Version::parse(v).ok_or("--version must look like 2.339.0")?;
+            (v.to_string(), s.to_string())
+        }
+        None => embedded::runner_lock()?,
+    };
     let tarball = format!("/opt/runyard/dist/actions-runner-linux-x64-{version}.tar.gz");
     verify_sha256(Path::new(&tarball), &sha)?;
     println!("runyard: unpacking actions/runner {version}");
@@ -324,6 +348,11 @@ pub fn install_runner(url: &str, labels: Option<&str>, name: Option<&str>) -> Re
             &all,
         ])
         .args(group)
+        .args(if direct.is_some() {
+            &["--disableupdate"][..]
+        } else {
+            &[][..]
+        })
         .arg("--work")
         .arg(&wd)
         .arg("--replace")

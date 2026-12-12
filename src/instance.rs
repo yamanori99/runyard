@@ -377,8 +377,18 @@ pub fn write_record(
 ) -> Result<(), String> {
     let dir = host.p(sys::RECORDS);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let v = serde_json::json!({ "instance": inst, "url": url, "runner_name": runner_name, "labels": labels });
     let path = record_path(host, inst);
+    // how the runner starts and its version (host/listener.rs) stay as recorded
+    let old: serde_json::Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let mut v = serde_json::json!({ "instance": inst, "url": url, "runner_name": runner_name, "labels": labels });
+    for k in ["start", "runner_version"] {
+        if let (Some(x), Some(o)) = (old.get(k), v.as_object_mut()) {
+            o.insert(k.into(), x.clone());
+        }
+    }
     fs::write(&path, format!("{v:#}\n"))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }

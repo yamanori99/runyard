@@ -286,6 +286,7 @@ fn enable_timers(s: &mut dyn Out) -> Result<(), String> {
         "runyard-cleanup.timer",
         "runyard-recover.timer",
         "runyard-os-update.timer",
+        "runyard-runner-follow.timer",
     ] {
         run_ok(&mut cmd("systemctl", &["enable", "--now", t]), s)?;
     }
