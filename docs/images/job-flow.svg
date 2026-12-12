@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 580" width="1040" height="580" role="img" aria-labelledby="t d">
+  <title id="t">runyard: how a job reaches a host</title>
+  <desc id="d">You push. GitHub queues the job for your hosts. runyard-master on a host sees the queued job and gives a free seat to a runner of that repository. The runner comes online, takes the job and runs it; runyard-clerk checks it before and cleans up after. The log and result go back to GitHub.</desc>
+  <style>
+    svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#8c959f;
+          --you:#0969da; --you-bg:#ddf4ff; --gh:#8250df; --gh-bg:#fbefff; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg:#0d1117; --fg:#e6edf3; --muted:#9198a1; --line:#6e7681;
+            --you:#4493f8; --you-bg:#0c2d6b; --gh:#ab7df8; --gh-bg:#2d1f4d; --host:#3fb950; --host-bg:#0f3a1d; --card:#161b22; }
+    }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--fg); }
+    .bg { fill: var(--bg); }
+    .h { font-size: 21px; font-weight: 600; }
+    .b { font-size: 16px; }
+    .s { font-size: 14px; fill: var(--muted); }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14.5px; }
+    .you  { fill: var(--you-bg);  stroke: var(--you);  stroke-width: 2; }
+    .gh   { fill: var(--gh-bg);   stroke: var(--gh);   stroke-width: 2; }
+    .host { fill: var(--host-bg); stroke: var(--host); stroke-width: 2; }
+    .card { fill: var(--card); stroke: var(--line); stroke-width: 1; }
+    .standby { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 4 4; }
+    .flow { fill: none; stroke-width: 2.6; stroke-dasharray: 9 7; animation: march 1.4s linear infinite; }
+    .f-you { stroke: var(--you); } .f-gh { stroke: var(--gh); } .f-host { stroke: var(--host); }
+    .num { font-size: 14px; font-weight: 700; fill: var(--bg); }
+    .dot-you { fill: var(--you); } .dot-gh { fill: var(--gh); } .dot-host { fill: var(--host); }
+    @keyframes march { to { stroke-dashoffset: -32; } }
+    @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+  </style>
+  <defs>
+    <marker id="a-you" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--you)"/></marker>
+    <marker id="a-gh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--gh)"/></marker>
+    <marker id="a-host" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker>
+  </defs>
+  <rect class="bg" x="0" y="0" width="1040" height="580" rx="12"/>
+
+  <!-- you -->
+  <rect class="you" x="24" y="40" width="170" height="120" rx="12"/>
+  <text class="h" x="44" y="74">You</text>
+  <text class="m" x="44" y="104">git push</text>
+  <text class="s" x="44" y="128">or a pull request</text>
+
+  <!-- GitHub -->
+  <rect class="gh" x="270" y="40" width="250" height="300" rx="12"/>
+  <text class="h" x="290" y="74">GitHub</text>
+  <rect class="card" x="290" y="92" width="210" height="76" rx="8"/>
+  <text class="b" x="304" y="116">workflow run</text>
+  <text class="s" x="304" y="136">a job waits in the queue for</text>
+  <text class="s" x="304" y="155">the labels in CI_RUNS_ON</text>
+  <rect class="card" x="290" y="246" width="210" height="76" rx="8"/>
+  <text class="b" x="304" y="270">log and result</text>
+  <text class="s" x="304" y="290">shown as for any runner,</text>
+  <text class="s" x="304" y="309">with the reason of a refusal</text>
+
+  <!-- host -->
+  <rect class="host" x="596" y="40" width="420" height="380" rx="12"/>
+  <text class="h" x="616" y="74">Host</text>
+  <rect class="card" x="616" y="92" width="380" height="76" rx="8"/>
+  <text class="m" x="630" y="116">runyard-master</text>
+  <text class="s" x="630" y="136">sees the queue (read-only token) and gives a</text>
+  <text class="s" x="630" y="155">free seat to a runner of that repository</text>
+  <!-- seats -->
+  <text class="s" x="616" y="194">seats (max-concurrent-jobs)</text>
+  <rect class="card" x="830" y="180" width="36" height="22" rx="4" style="fill:var(--host)"/>
+  <rect class="card" x="872" y="180" width="36" height="22" rx="4" style="fill:var(--host)"/>
+  <rect class="card" x="914" y="180" width="36" height="22" rx="4" style="fill:var(--host)"/>
+  <rect class="card" x="956" y="180" width="36" height="22" rx="4"/>
+  <rect class="standby" x="616" y="216" width="380" height="44" rx="8"/>
+  <text class="b" x="630" y="244" style="fill:var(--muted)">runner on standby: offline, no process</text>
+  <rect class="card" x="616" y="272" width="380" height="132" rx="8"/>
+  <text class="b" x="630" y="296">runner (online)</text>
+  <text class="s" x="760" y="296">one job at a time</text>
+  <rect class="you" x="630" y="308" width="352" height="30" rx="6" style="stroke-width:1"/>
+  <text class="m" x="642" y="328">runyard-clerk</text><text class="s" x="770" y="328">checks the job, cleans</text>
+  <rect class="card" x="630" y="342" width="352" height="26" rx="6"/>
+  <text class="s" x="642" y="360">the job's steps (bash, julia, cargo, ...)</text>
+  <rect class="you" x="630" y="372" width="352" height="26" rx="6" style="stroke-width:1"/>
+  <text class="m" x="642" y="390">runyard-clerk</text><text class="s" x="770" y="390">cleans everything up</text>
+
+  <!-- 1: push -->
+  <path class="flow f-you" d="M194,130 L284,130" marker-end="url(#a-you)"/>
+  <circle class="dot-you" cx="232" cy="130" r="12"/><text class="num" x="232" y="135" text-anchor="middle">1</text>
+  <!-- 2: master sees the queue -->
+  <path class="flow f-host" d="M616,130 L506,130" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="558" cy="130" r="12"/><text class="num" x="558" y="135" text-anchor="middle">2</text>
+  <!-- 3: seat to the standby runner -->
+  <path class="flow f-host" d="M996,140 C1030,170 1030,230 1002,238" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="1022" cy="190" r="12"/><text class="num" x="1022" y="195" text-anchor="middle">3</text>
+  <!-- 4: the runner takes the job -->
+  <path class="flow f-gh" d="M500,150 C560,170 560,290 616,300" marker-end="url(#a-gh)"/>
+  <circle class="dot-gh" cx="556" cy="226" r="12"/><text class="num" x="556" y="231" text-anchor="middle">4</text>
+  <!-- 5: log and result -->
+  <path class="flow f-host" d="M616,380 C560,380 560,300 506,290" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="566" cy="352" r="12"/><text class="num" x="566" y="357" text-anchor="middle">5</text>
+
+  <!-- legend -->
+  <g transform="translate(24,456)">
+    <text class="b" x="0" y="0"><tspan font-weight="700">1</tspan>  You push; GitHub queues the job for the labels in <tspan class="m">CI_RUNS_ON</tspan> (your hosts).</text>
+    <text class="b" x="0" y="26"><tspan font-weight="700">2</tspan>  <tspan class="m">runyard-master</tspan> sees the queued job and finds a free seat.</text>
+    <text class="b" x="0" y="52"><tspan font-weight="700">3</tspan>  It gives the seat to a runner of that repository, which comes online.</text>
+    <text class="b" x="0" y="78"><tspan font-weight="700">4</tspan>  The runner takes the job; <tspan class="m">runyard-clerk</tspan> checks it first and cleans up after. Jobs share CPU and memory.</text>
+    <text class="b" x="0" y="104"><tspan font-weight="700">5</tspan>  The log and the result appear on GitHub, as for a GitHub-hosted runner.</text>
+  </g>
+</svg>
