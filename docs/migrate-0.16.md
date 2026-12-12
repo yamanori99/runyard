@@ -14,13 +14,22 @@ Before 0.16, runyard used its old name, lab-runner, on a host. It kept its files
 2. **Remove the old installation** on the host:
 
    ```
-   ssh -t <host> 'sudo systemctl disable --now "lab-runner-*.timer" "lab-runner-*.service" 2>/dev/null;
+   ssh -t <host> 'sudo systemctl stop "lab-runner-*.timer" "lab-runner-*.service";
+     sudo systemctl disable lab-runner-balance.service lab-runner-cleanup.timer lab-runner-clock.timer lab-runner-clock-boot.service lab-runner-os-update.timer lab-runner-recover.timer;
      sudo rm -rf /opt/lab-runner /etc/lab-runner /var/lib/lab-runner /var/log/lab-runner /srv/lab-runner
      sudo rm -f /etc/systemd/system/lab-runner-* /etc/systemd/system/runyard-runner@.service /etc/systemd/system/runyard*.slice
      sudo rm -f /usr/local/bin/lab-runner /usr/local/bin/runyard
      sudo rm -f /etc/apt/apt.conf.d/52lab-runner-unattended-upgrades /etc/needrestart/conf.d/lab-runner.conf
      sudo systemctl daemon-reload; sudo systemctl reset-failed'
    ```
+
+   `systemctl stop` must come first and its errors must stay visible: `disable` takes no patterns, and a unit that is still running (the old balancer) keeps running after its files are deleted, with its own view of the seats. Check that nothing of the old name is left:
+
+   ```
+   ssh <host> 'systemctl list-units --all --no-pager "lab-runner*"'
+   ```
+
+   The list must be empty.
 
    The read tokens (`/etc/lab-runner/tokens`) go with it. Set them again with `runyard token set` after step 4 if you had any.
 
