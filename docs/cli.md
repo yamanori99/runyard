@@ -215,7 +215,7 @@ Not covered: tools that ignore `HOME` and these variables (Java's `user.home` co
 
 ## Installing
 
-On your machine: the release binary with `install.sh` (README section 5), then `runyard update` keeps it at the latest release. A development build needs Rust and a clone at `~/runyard`: `cargo install --locked --path ~/runyard`, then `runyard update --dev`. runyard is not published on crates.io. On macOS only `--host`, `sync` and `update` are available; every other use acts on a Linux runner host and says so.
+On your machine: the release binary with `install.sh` (README, "Getting started"), then `runyard update` keeps it at the latest release. A development build needs Rust and a clone at `~/runyard`: `cargo install --locked --path ~/runyard`, then `runyard update --dev`. runyard is not published on crates.io. On macOS only `--host`, `sync` and `update` are available; every other use acts on a Linux runner host and says so.
 
 On the host, `host/install-cli.sh` (run by `init` and `update`) puts the program into `/opt/runyard/build/`: a release's program delivered by your machine (`--prebuilt`, checked against `SHA256SUMS`, the checkout's tag and its commit), or, for a development build only, one built from the host's checkout (when the source changed). A checkout at a release is never built. The bootstrap stages the program as a release directory and, with the runners drained, makes it `/usr/local/bin/runyard` together with the hooks.
 
