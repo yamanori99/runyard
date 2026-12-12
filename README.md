@@ -1,9 +1,9 @@
 # runyard
 
-[![CI](https://img.shields.io/github/actions/workflow/status/yamanori99/runyard/lint.yml?branch=main&style=flat-square&label=CI)](https://github.com/yamanori99/runyard/actions/workflows/lint.yml)
-[![Release](https://img.shields.io/github/v/release/yamanori99/runyard?style=flat-square)](https://github.com/yamanori99/runyard/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square)](LICENSE)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat-square)](Cargo.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/yamanori99/runyard/lint.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/yamanori99/runyard/actions/workflows/lint.yml)
+[![Release](https://img.shields.io/github/v/release/yamanori99/runyard?style=flat-square&logo=github&logoColor=white)](https://github.com/yamanori99/runyard/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 
 runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of your private repositories can run there with the workflows you already have for GitHub-hosted runners.
 
