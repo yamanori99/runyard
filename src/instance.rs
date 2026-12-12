@@ -32,6 +32,16 @@ impl Instance {
         display_of(&self.name)
     }
 
+    /// What to pass to `runyard add` for what this runner is registered to.
+    pub fn target_arg(&self) -> String {
+        match &self.registration {
+            Ok(r) => Target::from_url(&r.url)
+                .map(|t| t.arg())
+                .unwrap_or_else(|| r.url.clone()),
+            Err(_) => "<owner>/<repo>".to_string(),
+        }
+    }
+
     pub fn target_display(&self) -> String {
         match &self.registration {
             Ok(r) => Target::from_url(&r.url)

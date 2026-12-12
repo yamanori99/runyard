@@ -1235,10 +1235,9 @@ esac"#,
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
     assert!(
-        out.lines()
-            .any(|l| l.starts_with("[FAIL   ] runner paper: repository")
-                && l.contains("is public")
-                && l.contains("runyard remove paper")),
+        out.lines().any(|l| l.starts_with("[FAIL   ] runner paper ")
+            && l.contains("is public")
+            && l.contains("runyard remove paper")),
         "{out}"
     );
     assert_ne!(code, 0);
@@ -1253,8 +1252,7 @@ esac"#,
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
     assert!(
         out.lines()
-            .any(|l| l.starts_with("[OK     ] runner paper: repository")
-                && l.contains("is not public")),
+            .any(|l| l.starts_with("[OK     ] runner paper ") && l.contains("is not public")),
         "{out}"
     );
 }

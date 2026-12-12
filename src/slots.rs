@@ -133,7 +133,7 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
         let p = host.p(format!("{SLOT_DIR}/slot-{n}"));
         if !p.exists() {
             problems.push(format!(
-                "slot file {SLOT_DIR}/slot-{n} is missing (jobs run without the limit; run update --full)"
+                "slot file {SLOT_DIR}/slot-{n} is missing (jobs run without the limit; restore it with runyard update --host <this host> --full from your machine)"
             ));
             continue;
         }
@@ -145,7 +145,7 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
     }
     if !host.p(JOB_DIR).is_dir() {
         problems.push(format!(
-            "{JOB_DIR} is missing (jobs run without the limit; run update --full)"
+            "{JOB_DIR} is missing (jobs run without the limit; restore it with runyard update --host <this host> --full from your machine)"
         ));
     }
     let held = records(host, "held");

@@ -53,6 +53,14 @@ impl Target {
         }
     }
 
+    /// The target as `runyard add` takes it.
+    pub fn arg(&self) -> String {
+        match self {
+            Target::Repo { owner, repo } => format!("{owner}/{repo}"),
+            Target::Org { org } => format!("--org {org}"),
+        }
+    }
+
     pub fn display(&self) -> String {
         match self {
             Target::Repo { owner, repo } => format!("{owner}/{repo}"),

@@ -69,8 +69,7 @@ fn check(owner: &str) -> Result<bool, String> {
     let api = demand::Curl {
         dir: demand::tokens_dir(),
     };
-    let mut bad = false;
-    let mut any = false;
+    let mut results: Vec<(String, Result<(), String>)> = vec![];
     let mut seen = std::collections::BTreeSet::new();
     for s in served
         .values()
@@ -79,16 +78,44 @@ fn check(owner: &str) -> Result<bool, String> {
         if !seen.insert(s.repo.clone()) {
             continue;
         }
-        any = true;
-        let path = format!("/repos/{}/{}/actions/runs?per_page=1", s.owner, s.repo);
-        match api.get(owner, &path) {
-            Ok(_) => println!(
-                "  ok  {}/{}: the token can read its workflow runs",
-                s.owner, s.repo
-            ),
-            Err(e) => {
-                bad = true;
-                println!("  XX  {}/{}: {e}", s.owner, s.repo);
+        // An organization's runners serve the repositories of its runner group: the token must
+        // read the group; a repository's runners, its workflow runs.
+        let (what, path) = if s.repo.is_empty() {
+            (
+                format!("{} (organization)", s.owner),
+                format!("/orgs/{}/actions/runner-groups?per_page=1", s.owner),
+            )
+        } else {
+            (
+                format!("{}/{}", s.owner, s.repo),
+                format!("/repos/{}/{}/actions/runs?per_page=1", s.owner, s.repo),
+            )
+        };
+        results.push((
+            what,
+            api.get(owner, &path).map(|_| ()).map_err(|e| e.to_string()),
+        ));
+    }
+    let any = !results.is_empty();
+    let bad = results.iter().any(|(_, r)| r.is_err());
+    let errors: std::collections::BTreeSet<&String> = results
+        .iter()
+        .filter_map(|(_, r)| r.as_ref().err())
+        .collect();
+    if results.len() > 1 && errors.len() == 1 && results.iter().all(|(_, r)| r.is_err()) {
+        // the same answer for every repository: about the token, not the repositories
+        if let Some(e) = errors.first() {
+            let all: Vec<&str> = results.iter().map(|(w, _)| w.as_str()).collect();
+            println!("  XX  {}: {e}", all.join(", "));
+        }
+    } else {
+        for (what, r) in &results {
+            match r {
+                Ok(()) if what.ends_with("(organization)") => {
+                    println!("  ok  {what}: the token can read its runner groups")
+                }
+                Ok(()) => println!("  ok  {what}: the token can read its workflow runs"),
+                Err(e) => println!("  XX  {what}: {e}"),
             }
         }
     }

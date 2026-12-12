@@ -383,7 +383,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
                     "removed here, still registered on GitHub: {} (the next `runyard sync --apply` deletes them; GitHub drops them by itself after 14 days offline)",
                     pending
                         .iter()
-                        .map(|(i, _, _)| i.as_str())
+                        .map(|(i, _, _)| crate::instance::display_of(i))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ))
@@ -409,7 +409,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     println!();
     if rows.is_empty() {
         println!(
-            "no runner instances under {} (add one with: sudo runyard add <owner>/<repo>)",
+            "no runners under {} (add some with: sudo runyard add <owner>/<repo>)",
             conf.runner_root()
         );
         return Ok(0);
@@ -453,7 +453,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     if show_jobs > 0 {
         for r in &rows {
             println!();
-            println!("recent jobs of {} (newest last):", r.inst.name);
+            println!("recent jobs of {} (newest last):", r.inst.display_name());
             if r.jobs.is_empty() {
                 println!("  none found in the runner log");
             }

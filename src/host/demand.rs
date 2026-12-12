@@ -827,7 +827,10 @@ pub fn look_unserved(
         let repos = match private_repos(api, owner) {
             Ok(r) => r,
             Err(e) => {
-                failed.push(e.to_string());
+                let e = e.to_string();
+                if !failed.contains(&e) {
+                    failed.push(e);
+                }
                 continue;
             }
         };

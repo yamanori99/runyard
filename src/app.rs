@@ -395,15 +395,14 @@ struct AddArgs {
     /// Register to an organization instead of a repository.
     #[arg(long)]
     org: bool,
-    /// Base of the instance names (instances are <name>-1, <name>-2, ...; at most 13 characters of
-    /// [a-z0-9-]). Derived from the repository name if omitted (OceanFlowBRAnalysis-dev ->
-    /// br-analysis).
-    #[arg(long)]
+    /// Ignored since 0.10 (runners are named after their repository); kept so that older
+    /// declaration files and scripts still work.
+    #[arg(long, hide = true)]
     instance: Option<String>,
-    /// Extra runner labels, comma-separated (the host's labels, default "lab", come first; none names the host). Default: a label from the repository name.
+    /// Extra runner labels, comma-separated (the host's labels, default "lab", come first; none names the host). Default: none.
     #[arg(long)]
     labels: Option<String>,
-    /// Register again even if the instance is already registered to this repository (after GitHub
+    /// Register again even if the runner is already registered to this repository (after GitHub
     /// deleted the registration). Removes the local registration first; the user and files are kept.
     #[arg(long)]
     reregister: bool,
@@ -423,7 +422,7 @@ struct AddArgs {
     /// Used by sync, which sets CI_RUNS_ON itself.
     #[arg(long, hide = true)]
     from_sync: bool,
-    /// How many runners this repository gets here (instances <name>-1 ... <name>-N). Run again
+    /// How many runners this repository gets here (#1 ... #N). Run again
     /// with another number to scale up or down (idle runners are removed). Default: the host's
     /// limit on concurrent jobs (runyard config get max-concurrent-jobs).
     #[arg(long, value_name = "N")]
@@ -438,7 +437,7 @@ struct StatusArgs {
     /// Print JSON instead of a table.
     #[arg(long)]
     json: bool,
-    /// Also list the last N jobs of each instance.
+    /// Also list the last N jobs of each runner.
     #[arg(long, default_value_t = 0, value_name = "N")]
     jobs: usize,
     /// One line per runner instead of one per repository.
