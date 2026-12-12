@@ -470,7 +470,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     }
     // runyard-master, from the test build so that it may talk to the stand-in GitHub
     must(&format!(
-        "printf '[Service]\\nExecStart=/root/runyard host master\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-master.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-master.service",
+        "printf '[Service]\\nType=notify\\nNotifyAccess=main\\nWatchdogSec=15s\\nRestart=always\\nRestartSec=1\\nExecStart=/root/runyard host master\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-master.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-master.service",
         // where the lists do not hold, the state was set by hand above: keep runyard-master
         // from checking again during the test
         if c.enforced {
@@ -485,6 +485,38 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         })?;
         c.ok("runyard-master checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
     }
+    // Type=notify and the watchdog: it said it is ready and pings; stuck (SIGSTOP), it is
+    // stopped and started again by systemd without anyone looking
+    wait_for("runyard-master pings the watchdog", 20, &mut || {
+        Ok(
+            must("systemctl show -p WatchdogTimestampMonotonic --value runyard-master.service")?
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(0)
+                > 0,
+        )
+    })?;
+    let restarts = || -> R<u64> {
+        Ok(
+            must("systemctl show -p NRestarts --value runyard-master.service")?
+                .trim()
+                .parse()
+                .unwrap_or(0),
+        )
+    };
+    let before = restarts()?;
+    must("kill -STOP $(systemctl show -p MainPID --value runyard-master.service)")?;
+    wait_for("systemd restarts a stuck runyard-master", 60, &mut || {
+        Ok(restarts()? > before
+            && must("systemctl is-active runyard-master.service || true")?.trim() == "active")
+    })?;
+    let log = must("journalctl -u runyard-master.service -o cat --no-pager")?;
+    if !log.contains("Watchdog timeout") {
+        return Err(format!(
+            "runyard-master was restarted, but not by its watchdog:\n{log}"
+        ));
+    }
+    c.ok("runyard-master says when it is ready and pings systemd's watchdog; stuck, it is stopped and started again (WatchdogSec)");
     must(&format!("systemctl --no-block start {}", units.join(" ")))?;
     wait_for(
         "2 runners hold seats",

@@ -2,6 +2,13 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.19.2] - 2026-12-13
+
+### Fixed
+
+- A runyard-master that hangs (stuck, not ended) is caught and restarted: the unit is `Type=notify` with `WatchdogSec=3min`, and runyard-master pings systemd after every stage of its loop. Before, only an end was noticed (`Restart=always`, and runyard-wreck checks only that it is active); a stuck loop would have kept seats, memory sharing and the network check still.
+- The stages that wait on something else are bounded below the watchdog: a probe of the job network check is stopped after 25 s (it fails, so runners stay on standby, and it is tried again a minute later), and a look at GitHub's queued jobs starts no request after 50 s (curl also gives up connecting after 5 s); the rest waits for the next look.
+
 ## [0.19.1] - 2026-12-13
 
 ### Fixed
@@ -143,6 +150,7 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.19.2]: https://github.com/yamanori99/runyard/releases/tag/v0.19.2
 [0.19.1]: https://github.com/yamanori99/runyard/releases/tag/v0.19.1
 [0.19.0]: https://github.com/yamanori99/runyard/releases/tag/v0.19.0
 [0.18.3]: https://github.com/yamanori99/runyard/releases/tag/v0.18.3

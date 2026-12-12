@@ -356,6 +356,10 @@ fn probe_unit(bin: &Path, role: &str, props: &[String], args: &[String]) -> sys:
         "--slice=runyard-system.slice".into(),
         "-p".into(),
         "DynamicUser=yes".into(),
+        // a probe sends a few datagrams and ends at once; one that does not is stopped by
+        // systemd, and the wait here is bounded too (runyard-master's watchdog)
+        "-p".into(),
+        format!("RuntimeMaxSec={}", PROBE_SECS - 5),
     ];
     for p in props {
         a.push("-p".into());
@@ -366,8 +370,15 @@ fn probe_unit(bin: &Path, role: &str, props: &[String], args: &[String]) -> sys:
     a.push("net-probe".into());
     a.extend(args.iter().cloned());
     let refs: Vec<&str> = a.iter().map(String::as_str).collect();
-    sys::capture("systemd-run", &refs)
+    sys::capture_for(
+        "systemd-run",
+        &refs,
+        std::time::Duration::from_secs(PROBE_SECS),
+    )
 }
+
+/// The longest a probe unit may take (two per check, so a check stays under a minute).
+const PROBE_SECS: u64 = 25;
 
 fn said(o: &sys::Out) -> String {
     format!("{} {}", o.stdout.trim(), o.stderr.trim())

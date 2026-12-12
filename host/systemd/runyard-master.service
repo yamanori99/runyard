@@ -8,7 +8,12 @@ ConditionPathExists=/opt/runyard/maintenance/runyard-master.sh
 
 [Service]
 Slice=runyard-system.slice
-Type=simple
+# It says when it is ready and pings the watchdog after every stage of its loop; without a ping for
+# WatchdogSec (a loop stuck, not ended) systemd stops it with SIGABRT and Restart= starts it again.
+# Every stage is bounded well below this: the network check (1 min) and GitHub (1 min).
+Type=notify
+NotifyAccess=main
+WatchdogSec=3min
 ExecStart=/opt/runyard/maintenance/runyard-master.sh
 Restart=always
 RestartSec=5
