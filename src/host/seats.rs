@@ -264,7 +264,14 @@ pub fn check(unit: &str) -> i32 {
                 .filter(|u| u != unit)
                 .collect();
             if mine_grant.exists() || h.len() + others.len() < limit as usize {
-                Ok(())
+                // M1: a free slot is taken only if memory for a job's share can be had
+                let online: Vec<String> = h
+                    .iter()
+                    .map(|x| x.0.clone())
+                    .filter(|u| u != unit)
+                    .collect();
+                super::share::admission(&conf, &online)
+                    .map_err(|e| format!("{e}; the allocator starts this runner when it is"))
             } else {
                 let mut taken: Vec<&str> = h.iter().map(|x| x.0.as_str()).collect();
                 taken.extend(others.iter().map(String::as_str));
@@ -285,7 +292,12 @@ pub fn check(unit: &str) -> i32 {
                 0o644,
             );
             // what a job of this runner may use of the host (share.rs)
-            match super::share::apply(unit, &conf) {
+            let online: Vec<String> = holders(&d, &states)
+                .into_iter()
+                .map(|x| x.0)
+                .filter(|u| u != unit)
+                .collect();
+            match super::share::apply(unit, &conf, &online) {
                 Ok(s) => say(&format!(
                     "took a job slot: going online; a job here gets: {}",
                     super::share::describe(&s)
