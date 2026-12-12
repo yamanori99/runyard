@@ -24,6 +24,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 rpassword = "7"
+runyard-sched = { path = "sched" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -40,4 +41,4 @@ lto = true
 codegen-units = 1
 
 [workspace]
-members = ["xtask", "testkit"]
+members = ["sched", "xtask", "testkit"]

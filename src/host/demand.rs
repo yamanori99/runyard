@@ -240,17 +240,7 @@ pub struct Served {
     pub labels: BTreeSet<String>,
 }
 
-/// Jobs waiting for a repository's runners.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Need {
-    /// Queued jobs this host's runners of the repository could take.
-    pub queued: u32,
-    /// Seconds the oldest of them has waited.
-    pub oldest: u64,
-    /// Queued self-hosted jobs that ask for a label these runners lack (they are not counted).
-    #[serde(default)]
-    pub other_labels: u32,
-}
+pub use runyard_sched::Need;
 
 /// Can runners with `have` take a job that asks for `want`? A self-hosted job only, with every
 /// label it asks for among the runners' (GitHub's rule, case-insensitive).

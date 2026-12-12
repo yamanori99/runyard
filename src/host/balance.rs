@@ -19,6 +19,7 @@
 
 use super::{Out, Paths, demand, drain, seats};
 use crate::sys;
+use runyard_sched::seats::Look;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::fd::AsRawFd;
@@ -237,152 +238,41 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
     t.last_busy
         .retain(|u, _| holders.iter().any(|(h, _)| h == u));
-    // the limit was lowered: idle runners give up seats until the holders fit; a runner with a
-    // job keeps its seat until the job ends (it is shed at a later look)
-    if holders.len() > limit as usize {
-        let mut idle: Vec<(f64, &String)> = holders
-            .iter()
-            .filter(|(u, _)| states.get(u).map(String::as_str) == Some("active"))
-            .filter(|(u, _)| !drain::busy_now(u))
-            .map(|(u, claimed)| (t.last_busy.get(u).copied().unwrap_or(0.0).max(*claimed), u))
-            .collect();
-        idle.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, u)) = idle.first()
-            && drain::stop_idle_single(p, u, &mut Quiet)
-        {
-            seats::release(&d, u);
-            let _ = sys::capture("systemctl", &["--no-block", "start", u]);
-            out.line(&format!(
-                    "{u} gave its seat up: {} runners held seats, the limit is now {limit}; it waits for a free seat",
-                holders.len()
-            ));
-        }
-        return;
-    }
     let waiters = seats::waiters(&d, &states);
-    if waiters.is_empty() || holders.len() < limit as usize {
-        return;
-    }
     let known = t
         .demand
         .as_ref()
         .and_then(|s| s.fresh(demand::now_epoch()))
         .cloned();
+    let started: BTreeSet<String> = holders
+        .iter()
+        .filter(|(u, _)| states.get(u).map(String::as_str) == Some("active"))
+        .map(|(u, _)| u.clone())
+        .collect();
     let busy: BTreeSet<String> = holders
         .iter()
         .filter(|(u, _)| drain::busy_now(u))
         .map(|(u, _)| u.clone())
         .collect();
-    let v = View {
-        waiters: &waiters,
-        holders: &holders,
-        states: &states,
+    let (w, h) = (seats::as_seats(&waiters), seats::as_seats(&holders));
+    let look = Look {
+        waiters: &w,
+        holders: &h,
+        started: &started,
         busy: &busy,
         last_busy: &t.last_busy,
         now,
     };
-    let pick = match &known {
-        Some(need) => by_demand(&v, need),
-        None => by_turns(&v, dwell),
+    let Some(decision) = runyard_sched::seats::decide(&look, limit as usize, known.as_ref(), dwell)
+    else {
+        return;
     };
-    let Some((u, why)) = pick else { return };
+    let u = decision.unit().to_string();
     if drain::stop_idle_single(p, &u, &mut Quiet) {
         seats::release(&d, &u);
         let _ = sys::capture("systemctl", &["--no-block", "start", &u]);
-        out.line(&format!("{u} {why}; it waits for its next turn"));
+        out.line(&format!("{u} {decision}"));
     }
-}
-
-/// What a decision looks at.
-struct View<'a> {
-    waiters: &'a [(String, f64)],
-    holders: &'a [(String, f64)],
-    states: &'a BTreeMap<String, String>,
-    busy: &'a BTreeSet<String>,
-    last_busy: &'a BTreeMap<String, f64>,
-    now: f64,
-}
-
-impl View<'_> {
-    /// Online runners that are fully started and have no job: (idle since, unit).
-    fn idle(&self) -> Vec<(f64, &String)> {
-        self.holders
-            .iter()
-            .filter(|(u, _)| self.states.get(u).map(String::as_str) == Some("active"))
-            .filter(|(u, _)| !self.busy.contains(u))
-            .map(|(u, claimed)| {
-                (
-                    self.last_busy.get(u).copied().unwrap_or(0.0).max(*claimed),
-                    u,
-                )
-            })
-            .collect()
-    }
-    fn idle_of(&self, g: &str) -> usize {
-        self.idle()
-            .iter()
-            .filter(|(_, u)| seats::group(u) == g)
-            .count()
-    }
-}
-
-/// Without the demand: the runner idle longest (at least `dwell`) gives its seat to the first
-/// waiter of another repository.
-fn by_turns(v: &View, dwell: f64) -> Option<(String, String)> {
-    let order = seats::ranked(v.waiters, v.holders, None);
-    let first = order.first()?;
-    let g = seats::group(first);
-    let mut idle: Vec<(f64, &String)> = v
-        .idle()
-        .into_iter()
-        .filter(|(_, u)| seats::group(u) != g)
-        .filter(|(since, _)| v.now - since >= dwell)
-        .collect();
-    idle.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (since, u) = idle.first()?;
-    Some((
-        (*u).clone(),
-        format!(
-            "had no job for {} s and gave its seat to {first}",
-            (v.now - since) as u64
-        ),
-    ))
-}
-
-/// A runner that just came online needs a moment to be handed the job it came for.
-const MIN_HOLD: f64 = 10.0;
-
-/// With the demand: a seat moves only to a repository with more jobs queued than idle runners
-/// online, from an idle runner whose repository does not need it (nothing queued, or more idle
-/// runners than queued jobs). With nothing queued anywhere, seats stay where they are.
-fn by_demand(v: &View, need: &BTreeMap<String, demand::Need>) -> Option<(String, String)> {
-    let queued = |g: &str| need.get(g).map_or(0, |n| n.queued as usize);
-    let order = seats::ranked(v.waiters, v.holders, Some(need));
-    let target = order.iter().find(|u| {
-        let g = seats::group(u);
-        queued(&g) > v.idle_of(&g)
-    })?;
-    let tg = seats::group(target);
-    let mut idle: Vec<(bool, f64, &String)> = v
-        .idle()
-        .into_iter()
-        .filter(|(_, u)| seats::group(u) != tg)
-        .filter(|(since, _)| v.now - since >= MIN_HOLD)
-        .filter(|(_, u)| {
-            let g = seats::group(u);
-            v.idle_of(&g) > queued(&g)
-        })
-        .map(|(since, u)| (queued(&seats::group(u)) > 0, since, u))
-        .collect();
-    idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let (_, _, u) = idle.first()?;
-    let n = queued(&tg);
-    Some((
-        (*u).clone(),
-        format!(
-            "gave its seat to {target}: {n} job(s) queued for that repository and none waiting for this runner"
-        ),
-    ))
 }
 
 struct Quiet;
@@ -419,115 +309,4 @@ pub fn recover(p: &Paths, out: &mut dyn Out) {
     let Some(_l) = lock(p, false) else { return };
     drain::thaw_single(p, out);
     resume_all(p, "runyard-balance.service is not running", out);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn s(x: &str) -> String {
-        format!("actions.runner.lab-{x}.service")
-    }
-
-    struct Case {
-        waiters: Vec<(String, f64)>,
-        holders: Vec<(String, f64)>,
-        states: BTreeMap<String, String>,
-        busy: BTreeSet<String>,
-        last_busy: BTreeMap<String, f64>,
-    }
-
-    /// Three repositories, one runner of each online (a-1, b-1, c-1), the others waiting.
-    fn case() -> Case {
-        let holders = vec![(s("a-1"), 0.0), (s("b-1"), 0.0), (s("c-1"), 0.0)];
-        let waiters = vec![(s("a-2"), 1.0), (s("b-2"), 2.0), (s("c-2"), 3.0)];
-        let mut states = BTreeMap::new();
-        for (u, _) in &holders {
-            states.insert(u.clone(), "active".to_string());
-        }
-        for (u, _) in &waiters {
-            states.insert(u.clone(), "activating".to_string());
-        }
-        Case {
-            waiters,
-            holders,
-            states,
-            busy: BTreeSet::new(),
-            last_busy: BTreeMap::new(),
-        }
-    }
-
-    fn need(v: &[(&str, u32)]) -> BTreeMap<String, demand::Need> {
-        v.iter()
-            .map(|(g, q)| {
-                (
-                    format!("actions.runner.lab-{g}"),
-                    demand::Need {
-                        queued: *q,
-                        oldest: 5,
-                        other_labels: 0,
-                    },
-                )
-            })
-            .collect()
-    }
-
-    fn pick(c: &Case, n: Option<&BTreeMap<String, demand::Need>>, now: f64) -> Option<String> {
-        let v = View {
-            waiters: &c.waiters,
-            holders: &c.holders,
-            states: &c.states,
-            busy: &c.busy,
-            last_busy: &c.last_busy,
-            now,
-        };
-        match n {
-            Some(n) => by_demand(&v, n).map(|x| x.0),
-            None => by_turns(&v, 30.0).map(|x| x.0),
-        }
-    }
-
-    #[test]
-    fn nothing_queued_keeps_the_seats() {
-        let c = case();
-        assert_eq!(pick(&c, Some(&need(&[])), 100.0), None);
-        // turns would move one
-        assert!(pick(&c, None, 100.0).is_some());
-    }
-
-    #[test]
-    fn a_busy_repository_gets_a_seat_from_an_idle_one() {
-        let mut c = case();
-        c.busy.insert(s("a-1"));
-        // two jobs wait for a; its runner online is busy
-        let n = need(&[("a", 2), ("b", 0), ("c", 0)]);
-        let got = pick(&c, Some(&n), 100.0);
-        assert!(got == Some(s("b-1")) || got == Some(s("c-1")), "{got:?}");
-    }
-
-    #[test]
-    fn an_idle_runner_of_the_repository_takes_the_job_itself() {
-        let c = case();
-        // one job waits for a and a-1 is online and idle: GitHub hands it to a-1
-        assert_eq!(pick(&c, Some(&need(&[("a", 1)])), 100.0), None);
-    }
-
-    #[test]
-    fn a_runner_its_repository_needs_keeps_its_seat() {
-        let mut c = case();
-        c.busy.insert(s("a-1"));
-        // b and c have one job queued each and one idle runner: both are needed
-        let n = need(&[("a", 3), ("b", 1), ("c", 1)]);
-        assert_eq!(pick(&c, Some(&n), 100.0), None);
-    }
-
-    #[test]
-    fn a_runner_that_just_came_online_is_left_alone() {
-        let mut c = case();
-        c.busy.insert(s("a-1"));
-        c.holders = vec![(s("a-1"), 0.0), (s("b-1"), 95.0), (s("c-1"), 95.0)];
-        let n = need(&[("a", 2)]);
-        assert_eq!(pick(&c, Some(&n), 100.0), None);
-        assert!(pick(&c, Some(&n), 106.0).is_some());
-    }
 }

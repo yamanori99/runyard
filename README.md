@@ -126,6 +126,7 @@ host/                 files for the host; the program embeds them
   runner.lock           runner version and SHA-256
   conf/                 apt and needrestart settings (no automatic reboot by unattended-upgrades)
   systemd/              timers, services and the runner unit template
+sched/                the scheduler's decisions as pure functions (who holds the job slots, what a job may use); no I/O
 templates/            workflow templates to copy into your repositories
 docs/                 the command, sync, design, failure modes, caching, testing
 tests/                tests that drive the built program against stand-ins; systemd/ for the real-systemd test
