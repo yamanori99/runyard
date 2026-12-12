@@ -319,23 +319,19 @@ pub fn timers_match_release(p: &Paths, out: &mut dyn Out) {
     }
 }
 
-/// Settings whose meaning changed in 0.8.0, in a file written by an earlier version:
-/// - slot-wait-seconds 3600 (the old default, written by the template): 60, because a job now
-///   gets a slot at once and is refused instead of waiting against its timeout;
+/// Settings a file written by an earlier version may hold: retired ones are removed
+/// (config::RETIRED);
 pub fn migrate_conf(p: &Paths, s: &mut dyn Out) {
     let Ok(text) = std::fs::read_to_string(&p.conf) else {
         return;
     };
     let conf = sys::Conf::parse(&text);
     let mut new = text.clone();
-    if conf
-        .values
-        .get("RUNYARD_SLOT_WAIT_SECONDS")
-        .map(String::as_str)
-        == Some("3600")
-    {
-        new = crate::config::edit(&new, "RUNYARD_SLOT_WAIT_SECONDS", "60");
-        s.note("slot-wait-seconds 3600 -> 60 (a job now gets a free slot at once, or is refused)");
+    for (name, var, why) in crate::config::RETIRED {
+        if conf.values.contains_key(*var) {
+            new = crate::config::without(&new, var);
+            s.note(&format!("removed the setting {name}: {why}"));
+        }
     }
     if new != text {
         let _ = crate::config::write_atomic(&p.conf, &new);
@@ -355,16 +351,15 @@ fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
         Path::new("/etc/runyard"),
         p.records.as_path(),
         p.var_lib.as_path(),
-        &p.var_lib.join("slots"),
     ] {
         super::mkdir_mode(d, 0o755).map_err(|e| e.to_string())?;
     }
-    // Job slots: root-owned lock files, and a shared directory for the records (hooks.rs).
-    super::mkdir_mode(&p.var_lib.join("jobs"), 0o1777).map_err(|e| e.to_string())?;
-    for i in 1..=16 {
-        let f = p.var_lib.join(format!("slots/slot-{i}"));
-        if !f.exists() {
-            super::write_atomic(&f, b"", 0o644).map_err(|e| e.to_string())?;
+    // The job slots of before 0.19 (lock files, and a directory every runner user could write):
+    // seats keep the limit now (seats.rs). remove_dir_all does not follow links.
+    for d in ["slots", "jobs"] {
+        let d = p.var_lib.join(d);
+        if d.is_dir() && !d.is_symlink() {
+            let _ = std::fs::remove_dir_all(&d);
         }
     }
     if !p.conf.exists() {

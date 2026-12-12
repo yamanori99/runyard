@@ -261,12 +261,13 @@ fn no_seat_is_given_during_an_update() {
 }
 
 #[test]
-fn without_a_limit_or_pausing_every_runner_goes_online() {
+fn without_a_limit_every_runner_goes_online() {
+    // pause-when-full, retired in 0.19, no longer turns seats off: the limit holds
     let s = S::new("settings");
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_PAUSE_WHEN_FULL=off\n");
     assert!(
-        s.gate("a-1").ok() && s.gate("b-1").ok(),
-        "pause-when-full off"
+        s.gate("a-1").ok() && !s.gate("b-1").ok(),
+        "pause-when-full off is ignored"
     );
     let s = S::new("nolimit");
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");

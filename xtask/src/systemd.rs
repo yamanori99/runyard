@@ -416,6 +416,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         }
     }
     must(&format!("/root/runyard host release switch {id}"))?;
+    // the maintenance timers stay off: the test runs each job itself, when the scenario needs it.
+    // In a container OnBootSec counts from the host's boot, so a timer the release enabled fires
+    // within its random delay, and runner-follow then swapped a runner under a later check.
+    must(
+        "for t in $(systemctl list-unit-files 'runyard-*.timer' --no-legend | cut -d' ' -f1); do systemctl stop $t; systemctl disable -q $t 2>/dev/null; done; true",
+    )?;
     let dropin = must("cat /etc/systemd/system/actions.runner.lab-alpha-1.service.d/runyard.conf")?;
     if !dropin.contains("ExecCondition=+/opt/runyard/current/bin/runyard host seat-check %n") {
         return Err(format!(
@@ -879,12 +885,33 @@ fn names(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("status shows the runner as owner/repo #n");
-    let hook = |what: &str| {
+    // the hooks run in the runner's unit, as under the real runner: this shell joins its listener
+    // subgroup first (a job-started hook checks that its unit holds a seat, 0.19)
+    let cg = cg.trim().to_string();
+    let hook_in = |what: &str, inside: bool| {
         sh(&format!(
-            "cd {home} && runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1"
+            "{}cd {home} && exec runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1",
+            if inside {
+                format!("echo $$ > /sys/fs/cgroup{cg}/listener/cgroup.procs && ")
+            } else {
+                String::new()
+            }
         ))
     };
+    let hook = |what: &str| hook_in(what, true);
+    let (ok, out) = hook_in("job-started", false)?;
+    if ok || !out.contains("could not tell which runner unit runs this job") {
+        return Err(format!(
+            "a job-started hook outside a runner unit was not refused:\n{out}"
+        ));
+    }
     let (ok, out) = hook("job-started")?;
+    if !out.contains("this runner holds one of this host's") {
+        return Err(format!(
+            "the job-started hook in the runner's unit did not find its seat:\n{out}"
+        ));
+    }
+    c.ok("a job runs only in a runner unit that holds a seat: the job-started hook finds the seat of its unit, and refuses a job it cannot place");
     if !ok || !out.contains(&format!("instance={key}")) {
         return Err(format!(
             "the job-started hook does not know the ry- user:\n{out}"

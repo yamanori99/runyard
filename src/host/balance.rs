@@ -100,14 +100,11 @@ pub fn maintenance(p: &Paths) -> bool {
         || super::osupdate::rebooting(p)
 }
 
-/// Seats apply (pause-when-full on, the default, and a limit on concurrent jobs): the limit.
+/// Seats apply (a limit on concurrent jobs): the limit. Seats are the only way the limit is kept
+/// (0.19); before, job slots (flock, hooks) kept it too, and pause-when-full off left them alone.
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
-    let on = conf
-        .values
-        .get("RUNYARD_PAUSE_WHEN_FULL")
-        .is_none_or(|v| v != "off");
     let max = crate::slots::limit(conf).unwrap_or(2);
-    (on && max > 0).then_some(max)
+    (max > 0).then_some(max)
 }
 
 /// Start the paused runners (those still enabled) and clear the list.

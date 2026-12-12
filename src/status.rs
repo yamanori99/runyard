@@ -261,9 +261,6 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             r.service = PAUSED.into();
             r.state = PAUSED.into();
         }
-        if let Some(since) = crate::slots::waiting_since(host, &r.inst.user()) {
-            r.state = format!("waiting for a slot since {since}");
-        }
         if let Some(u) = &r.inst.unit
             && maint.drained.iter().any(|d| d == u)
             && !r.service.starts_with("active")

@@ -15,7 +15,6 @@ use super::{Paths, test_env, testing};
 use crate::sys::Conf;
 use std::ffi::{CStr, CString};
 use std::fs;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -83,7 +82,6 @@ fn load_conf(p: &Paths) -> Conf {
 }
 
 pub struct Me {
-    pub user: String,
     pub inst: String,
     pub home: PathBuf,
 }
@@ -129,7 +127,7 @@ fn identity(conf: &Conf) -> Me {
             root.join(&inst).display()
         ));
     }
-    Me { user, inst, home }
+    Me { inst, home }
 }
 
 /// Delete one entry (file, link or directory tree) without following links and without
@@ -313,340 +311,44 @@ pub fn public_check(payload: Option<&str>) -> Result<Option<String>, String> {
     })
 }
 
-// ---- job slots ------------------------------------------------------------------------------
-// Slots are the root-owned files /var/lib/runyard/slots/slot-1..16. A job holds a slot by
-// holding flock(2) on one of them. The lock belongs to a small holder process that job-started
-// leaves behind: it lives while the job's Runner.Worker lives, so the slot is freed when the job
-// ends in any way (job-completed stops the holder; on a crash or cancel the holder sees the worker
-// gone within 5 s; at the latest the kernel drops the lock when the holder dies). The records in
-// /var/lib/runyard/jobs/ (mode 1777) are only for status and doctor.
+// ---- seats -------------------------------------------------------------------------------
+// The limit on concurrent jobs is kept by seats (seats.rs): a runner is online only while it holds
+// one. A job that reaches a runner without a seat is refused, as a last line in case the seats are
+// ever wrong. Before 0.19 the hooks also held a job slot (flock, a holder process per job).
 
-const SLOT_FILES: u32 = 16;
-const HOLDER: &str = "runyard-slot-holder";
-
-fn slot_dirs() -> (PathBuf, PathBuf) {
-    match test_env("RUNYARD_TEST_SLOTS") {
-        Some(b) => (Path::new(&b).join("slots"), Path::new(&b).join("jobs")),
-        None => (
-            PathBuf::from(crate::slots::SLOT_DIR),
-            PathBuf::from(crate::slots::JOB_DIR),
-        ),
+/// The runner unit this hook runs in (its subgroups are `listener` and `job`).
+fn own_unit() -> Option<String> {
+    if let Some(u) = test_env("RUNYARD_TEST_UNIT") {
+        return Some(u);
     }
+    let text = fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let unit = super::jobcg::unit_of(Path::new(path));
+    let name = unit.file_name()?.to_str()?.to_string();
+    crate::instance::is_runner_unit(&name).then_some(name)
 }
 
-fn comm_of(pid: u32) -> Option<String> {
-    fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .map(|s| s.trim_end().to_string())
-}
-
-fn ppid_of(pid: u32) -> Option<u32> {
-    fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()?
-        .lines()
-        .find_map(|l| l.strip_prefix("PPid:").and_then(|v| v.trim().parse().ok()))
-}
-
-/// PID of the Runner.Worker process that runs this hook (an ancestor of this process).
-fn worker_pid() -> Option<u32> {
-    if let Some(w) = test_env("RUNYARD_TEST_WORKER_PID") {
-        return w.parse().ok();
-    }
-    let mut pid = ppid_of(std::process::id())?;
-    for _ in 0..8 {
-        if pid <= 1 {
-            return None;
-        }
-        if comm_of(pid).as_deref() == Some("Runner.Worker") {
-            return Some(pid);
-        }
-        pid = ppid_of(pid)?;
-    }
-    None
-}
-
-fn owned_by_me(m: &fs::Metadata) -> bool {
-    // SAFETY: geteuid has no preconditions.
-    m.uid() == unsafe { libc::geteuid() }
-}
-
-/// Stop this user's holder left by an earlier job (normally already gone) and remove its record.
-pub fn slot_release(user: &str) {
-    let (_, jobs) = slot_dirs();
-    let rec = jobs.join(format!("held-{user}"));
-    let Ok(m) = fs::symlink_metadata(&rec) else {
-        return;
-    };
-    if !m.is_file() {
-        return;
-    }
-    // The directory is shared by all runner users. A record this user does not own was put there
-    // by another instance: ignore it, and do not fail on it.
-    if !owned_by_me(&m) {
-        log(&format!(
-            "WARNING: {} belongs to another user; ignored",
-            rec.display()
-        ));
-        return;
-    }
-    let text = crate::instance::read_untrusted(&rec, 4096).unwrap_or_default();
-    let mut w = text.split_whitespace();
-    let pid = w.next().and_then(|p| p.parse::<i32>().ok());
-    let slot = w.next().unwrap_or("?").to_string();
-    if let Some(pid) = pid
-        && pid > 1
-        && super::proc_cmdline(pid as u32).is_some_and(|a| a.join(" ").contains(HOLDER))
-    {
-        // The holder leads its own process group (setsid).
-        // SAFETY: plain kill of a process group, then of the process.
-        unsafe {
-            if libc::kill(-pid, libc::SIGTERM) != 0 {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
-        log(&format!("released job slot {slot}"));
-    }
-    let _ = fs::remove_file(&rec);
-}
-
-fn spawn_holder(fd: i32, worker: u32, comm: &str) -> std::io::Result<u32> {
-    use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    let mut c = std::process::Command::new(exe);
-    c.arg0(HOLDER)
-        .args(["hook", "slot-holder", &worker.to_string(), comm])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // SAFETY: only async-signal-safe calls (setsid, dup2, fcntl) between fork and exec.
-    unsafe {
-        c.pre_exec(move || {
-            libc::setsid();
-            if fd == 3 {
-                libc::fcntl(3, libc::F_SETFD, 0);
-            } else if libc::dup2(fd, 3) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    Ok(c.spawn()?.id())
-}
-
-/// The holder: keep descriptor 3 (the locked slot) open while the worker lives.
-pub fn slot_holder(worker: u32, comm: &str) -> i32 {
-    while comm_of(worker).as_deref() == Some(comm) {
-        std::thread::sleep(std::time::Duration::from_secs(5));
-    }
-    0
-}
-
-/// Wait for a free slot and hold it. The limit exists for speed and must never fail a job:
-/// whenever it cannot be applied, say so and let the job run without a slot.
-/// The default wait for a job slot. A runner is online only while it has a slot (seats.rs), so a
-/// job normally gets one at once; the wait covers the moment the previous job's slot is released.
-pub const SLOT_WAIT_DEFAULT: u64 = 60;
-
-/// Take a job slot for this job. Ok(()) when it has one (or there is no limit); Err(reason) when
-/// none became free in time: the job is then refused (it would otherwise wait, counting against
-/// its timeout, for a slot this host promised it would have).
-pub fn slot_acquire(conf: &Conf, user: &str) -> Result<(), String> {
-    let mut max: u32 = match conf.values.get("RUNYARD_MAX_CONCURRENT_JOBS") {
-        None => 2,
-        Some(v) => v.parse().unwrap_or_else(|_| {
-            log(&format!(
-                "WARNING: RUNYARD_MAX_CONCURRENT_JOBS must be a number (0 = no limit), not '{v}'; using 2"
-            ));
-            2
-        }),
-    };
-    let wait: u64 = match conf.values.get("RUNYARD_SLOT_WAIT_SECONDS") {
-        None => SLOT_WAIT_DEFAULT,
-        Some(v) => v.parse().unwrap_or_else(|_| {
-            log(&format!(
-                "WARNING: RUNYARD_SLOT_WAIT_SECONDS must be a number of seconds, not '{v}'; using {SLOT_WAIT_DEFAULT}"
-            ));
-            SLOT_WAIT_DEFAULT
-        }),
-    };
-    if max == 0 {
-        log("no limit on concurrent jobs (RUNYARD_MAX_CONCURRENT_JOBS=0)");
+/// Ok when this job may run: there is no limit, or this runner holds a seat.
+pub fn seat_held(conf: &Conf) -> Result<(), String> {
+    let Some(limit) = super::balance::enabled(conf) else {
+        log("no limit on concurrent jobs (max-concurrent-jobs 0)");
         return Ok(());
-    }
-    if max > SLOT_FILES {
-        log(&format!(
-            "RUNYARD_MAX_CONCURRENT_JOBS={max} is above {SLOT_FILES}; using {SLOT_FILES}"
+    };
+    let Some(unit) = own_unit() else {
+        return Err(format!(
+            "could not tell which runner unit runs this job, so whether it holds one of this host's {limit} seats is unknown; not running. Admin: runyard doctor"
         ));
-        max = SLOT_FILES;
-    }
-    let poll = if testing() {
-        super::secs_or("RUNYARD_TEST_SLOT_POLL", 1.0)
+    };
+    if super::seats::dir().join(format!("seat.{unit}")).is_file() {
+        log(&format!(
+            "this runner holds one of this host's {limit} seats (max-concurrent-jobs)"
+        ));
+        Ok(())
     } else {
-        2.0
-    };
-    let (slots, jobs) = slot_dirs();
-    if !slots.is_dir() || !jobs.is_dir() {
-        log(&format!(
-            "WARNING: job slot directories {} and {} are missing; running without the limit on concurrent jobs. Admin: runyard update --host <host> --full",
-            slots.display(),
-            jobs.display()
-        ));
-        return Ok(());
+        Err(format!(
+            "this runner ({unit}) holds none of this host's {limit} seats, so this job could run beyond the limit; not running. Re-run the job: it goes to a runner that is online with a seat. Admin: runyard status shows the seats"
+        ))
     }
-    let Some(worker) = worker_pid() else {
-        log(
-            "WARNING: could not find the Runner.Worker process of this job, so a job slot cannot be held; running without the limit on concurrent jobs",
-        );
-        return Ok(());
-    };
-    slot_release(user);
-    let held = jobs.join(format!("held-{user}"));
-    let waiting = jobs.join(format!("waiting-{user}"));
-    for f in [&held, &waiting] {
-        if let Ok(m) = fs::symlink_metadata(f)
-            && (!owned_by_me(&m) || m.file_type().is_symlink())
-        {
-            log(&format!(
-                "WARNING: {} belongs to another user; job slot records for {user} are not written",
-                f.display()
-            ));
-        }
-    }
-    let Some(comm) = comm_of(worker) else {
-        log(&format!(
-            "WARNING: the Runner.Worker process of this job (PID {worker}) is gone; running without a job slot"
-        ));
-        return Ok(());
-    };
-    let start = super::uptime();
-    let mut told: Option<f64> = None;
-    loop {
-        let now = super::uptime();
-        // First come, first served: while an earlier job of any instance waits, leave the free
-        // slot to it (flock itself does not queue fairly, and polling would let the luckiest win).
-        let ahead = waiters_ahead(&jobs, user, start);
-        for i in (1..=max).filter(|_| ahead == 0) {
-            let f = slots.join(format!("slot-{i}"));
-            let file = match fs::File::open(&f) {
-                Ok(x) => x,
-                Err(_) => {
-                    log(&format!(
-                        "WARNING: slot file {} cannot be opened; running without the limit on concurrent jobs. Admin: runyard update --host <host> --full",
-                        f.display()
-                    ));
-                    let _ = fs::remove_file(&waiting);
-                    return Ok(());
-                }
-            };
-            // SAFETY: flock on a descriptor we own.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                match spawn_holder(file.as_raw_fd(), worker, &comm) {
-                    Ok(pid) => {
-                        let rec = format!(
-                            "{pid} {i} {worker} {}\n",
-                            super::now_utc("%Y-%m-%dT%H:%M:%SZ")
-                        );
-                        if fs::write(&held, rec).is_err() {
-                            log(&format!(
-                                "could not write {} (disk full?); the slot is held all the same",
-                                held.display()
-                            ));
-                        }
-                    }
-                    Err(e) => {
-                        log(&format!(
-                            "WARNING: could not start the slot holder ({e}); running without a job slot"
-                        ));
-                        let _ = fs::remove_file(&waiting);
-                        return Ok(());
-                    }
-                }
-                drop(file);
-                let _ = fs::remove_file(&waiting);
-                let waited = (now - start) as u64;
-                if waited > 0 {
-                    log(&format!(
-                        "got job slot {i} of {max} after waiting {waited} s"
-                    ));
-                } else {
-                    log(&format!("job slot {i} of {max}"));
-                }
-                return Ok(());
-            }
-        }
-        match told {
-            None => {
-                let _ = fs::write(
-                    &waiting,
-                    format!(
-                        "{} {} {start:.6}\n",
-                        std::process::id(),
-                        super::now_utc("%Y-%m-%dT%H:%M:%SZ")
-                    ),
-                );
-                let mut used: Vec<String> = fs::read_dir(&jobs)
-                    .map(|d| {
-                        d.flatten()
-                            .filter_map(|e| {
-                                e.file_name()
-                                    .to_string_lossy()
-                                    .strip_prefix("held-")
-                                    .map(String::from)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                used.sort();
-                let used = if used.is_empty() {
-                    "by unknown processes".to_string()
-                } else {
-                    used.iter().map(|u| format!("{u} ")).collect()
-                };
-                log(&format!(
-                    "all {max} job slots of this host are in use ({used}); waiting for one, at most {wait} s, then this job is refused (limit set by RUNYARD_MAX_CONCURRENT_JOBS in /etc/runyard/runyard.conf)"
-                ));
-                told = Some(0.0);
-            }
-            Some(t) if now - start - t >= 60.0 => {
-                told = Some(now - start);
-                log(&format!(
-                    "still waiting for a job slot ({} s)",
-                    (now - start) as u64
-                ));
-            }
-            _ => {}
-        }
-        if now - start >= wait as f64 {
-            let _ = fs::remove_file(&waiting);
-            return Err(format!(
-                "no job slot of this host became free within {wait} s (all {max} in use), so this job is refused rather than left waiting against its timeout. Re-run the job; it then goes to a runner with a free slot. (A runner is online only while it has a free slot, so this should not happen; admin: runyard doctor shows who holds the slots)"
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_secs_f64(poll));
-    }
-}
-
-/// How many other jobs wait for a slot and came before us (`since`, seconds since boot). A
-/// record counts only while its process is a job-started hook that still runs; records of
-/// versions before 0.7.0 have no arrival time and count as earlier.
-fn waiters_ahead(jobs: &Path, user: &str, since: f64) -> usize {
-    let Ok(rd) = fs::read_dir(jobs) else { return 0 };
-    let mine = format!("waiting-{user}");
-    rd.flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("waiting-") && n != mine
-        })
-        .filter_map(|e| crate::instance::read_untrusted(&e.path(), 4096).ok())
-        .filter(|t| {
-            let mut w = t.split_whitespace();
-            let pid = w.next().and_then(|p| p.parse::<u32>().ok());
-            let ticket = w.nth(1).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
-            pid.and_then(super::proc_cmdline)
-                .is_some_and(|a| a.join(" ").contains("job-started"))
-                && ticket < since
-        })
-        .count()
 }
 
 // ---- the hooks ------------------------------------------------------------------------------
@@ -737,25 +439,25 @@ pub fn job_started() -> i32 {
         ));
     }
     let _ = fs::write(
-        oom_file(&me.user),
+        oom_file(&me),
         format!("{}\n", super::share::own_oom_kills().unwrap_or(0)),
     );
-    // Last, so that a job refused above never waits for a slot.
-    if let Err(e) = slot_acquire(&conf, &me.user) {
+    if let Err(e) = seat_held(&conf) {
         die(&e);
     }
     0
 }
 
 /// Where job-started notes how many processes of the unit had been killed for memory.
-fn oom_file(user: &str) -> PathBuf {
-    slot_dirs().1.join(format!("oom.{user}"))
+/// In the runner's own directory, which the cleanup keeps (only this user reads it).
+fn oom_file(me: &Me) -> PathBuf {
+    me.home.join("actions-runner").join(".runyard-oom")
 }
 
 /// Say so when the kernel killed a process of this job for exceeding its memory limit: the job's
 /// own log then shows only a step that ended with "Killed" or exit code 137.
-fn report_oom(user: &str) {
-    let f = oom_file(user);
+fn report_oom(me: &Me) {
+    let f = oom_file(me);
     let before: Option<u64> = fs::read_to_string(&f)
         .ok()
         .and_then(|t| t.trim().parse().ok());
@@ -803,7 +505,7 @@ pub fn job_completed() -> i32 {
     let conf = load_conf(&p);
     let me = identity(&conf);
     report_stopped();
-    report_oom(&me.user);
+    report_oom(&me);
     let work = me.home.join("work");
     let wr = match fs::canonicalize(&work) {
         Ok(w) if w.starts_with(&me.home) && w != me.home => w,
@@ -851,8 +553,6 @@ pub fn job_completed() -> i32 {
     log("emptied home (kept only the runner, work area and shell init files)");
     clean_tmp();
     log("cleanup finished");
-    // Free this job's slot (also freed without this when the job's worker exits).
-    slot_release(&me.user);
     0
 }
 

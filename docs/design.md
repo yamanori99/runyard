@@ -172,7 +172,7 @@ The unit of a runner holds its listener (its session with GitHub) and its job. A
 | Item | Result |
 |---|---|
 | The host bootstrap completes on Ubuntu 26.04.1 LTS (including `installdependencies.sh` finding a libicu version) | ran successfully on a 4-core x86-64 machine with 20 GB RAM |
-| Runners register, take jobs, and the hooks read the job's event; the job-slot holder lives until the job ends | seen in job logs of private repositories |
+| Runners register, take jobs, and the hooks read the job's event | seen in job logs of private repositories |
 
 ### 3.4 Unverified items
 

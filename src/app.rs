@@ -153,12 +153,8 @@ struct OsUpdateArgs {
 enum HookCmd {
     JobStarted,
     JobCompleted,
-    SlotHolder {
-        worker: u32,
-        comm: String,
-    },
-    /// Tests: take a job slot and release it again.
-    SlotTest,
+    /// Tests: does this runner hold a seat (as job-started checks it)?
+    SeatTest,
 }
 
 #[derive(Subcommand)]
@@ -668,17 +664,14 @@ fn run_hook(what: HookCmd) -> i32 {
     match what {
         HookCmd::JobStarted => host::hooks::job_started(),
         HookCmd::JobCompleted => host::hooks::job_completed(),
-        HookCmd::SlotHolder { worker, comm } => host::hooks::slot_holder(worker, &comm),
-        HookCmd::SlotTest => {
+        HookCmd::SeatTest => {
             if !host::testing() {
-                eprintln!("runyard: hook slot-test is for tests only");
+                eprintln!("runyard: hook seat-test is for tests only");
                 return 2;
             }
             let p = host::Paths::get();
             let conf = sys::Conf::parse(&std::fs::read_to_string(&p.conf).unwrap_or_default());
-            let user = host::hooks::user_name().unwrap_or_default();
-            let r = host::hooks::slot_acquire(&conf, &user);
-            host::hooks::slot_release(&user);
+            let r = host::hooks::seat_held(&conf);
             match r {
                 Ok(()) => 0,
                 Err(e) => {

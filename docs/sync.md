@@ -17,7 +17,7 @@ The file is `--file`, else `$RUNYARD_FLEET`, else `~/.config/runyard/fleet.toml`
 ```toml
 # settings for every host
 [defaults]
-config = { max-concurrent-jobs = 2, slot-wait-seconds = 60 }
+config = { max-concurrent-jobs = 2, min-free-gib = 20 }
 
 # one table per host; the name is what `ssh <name>` reaches
 [hosts.node-alpha]
@@ -69,7 +69,7 @@ A `[[repo]]` table still works as before and sets the details (`count`, `labels`
 
 The hosts notice what a sync has not yet seen. With a read token for the owner (`runyard token set <owner>`, given access to all of the owner's repositories), each host looks every 5 minutes for private repositories of the owner with no runner on it whose queued jobs its runners could take. `runyard status` then shows `repositories without runners: example/new-model 2 queued (oldest 300 s)` and `doctor` warns; run `runyard sync` here to add their runners. The host never registers a runner by itself: that needs administration rights on the repository, which stay with `gh` on your machine.
 
-Every key is checked when the file is read: an unknown key, a setting out of range, a host a repository names without a `[hosts.<name>]` table or a repository declared twice are errors that name the line's table, and nothing is changed. The settings are those of `runyard config list` (`max-concurrent-jobs`, `slot-wait-seconds`, `min-free-gib`, `pause-when-full`, `memory-per-job`, `allow-networks`, `expected-services`, `labels`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`); `true` and `false` stand for on and off.
+Every key is checked when the file is read: an unknown key, a setting out of range, a host a repository names without a `[hosts.<name>]` table or a repository declared twice are errors that name the line's table, and nothing is changed. The settings are those of `runyard config list` (`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `expected-services`, `labels`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`); `true` and `false` stand for on and off. A setting retired in 0.19 (`slot-wait-seconds`, `pause-when-full`) is ignored with a warning.
 
 ## What --apply does
 

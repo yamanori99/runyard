@@ -150,10 +150,6 @@ impl Fake {
             "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\n",
         );
         fs::create_dir_all(self.root().join("srv/runyard/draft/actions-runner")).unwrap();
-        for n in 1..=16 {
-            self.write(&format!("var/lib/runyard/slots/slot-{n}"), "");
-        }
-        fs::create_dir_all(self.root().join("var/lib/runyard/jobs")).unwrap();
         self.tool(
             "systemctl",
             r#"case "$1" in
@@ -1018,69 +1014,29 @@ fn update_here_needs_a_checkout() {
 fn doctor_and_status_show_job_slots() {
     let f = Fake::new("slots");
     f.host();
-    // paper holds slot 1 (live holder), draft waits, an old record is stale, slot 2 is leaked
+    // the seats are the limit (0.19): one runner holds one of the 2
     f.write(
-        "var/lib/runyard/jobs/held-gha-paper",
-        "4242 1 999 2026-12-11T09:00:00Z\n",
+        "run/runyard-seats/seat.runyard-runner@example.paper-2026.1.service",
+        "12.000\n",
     );
-    f.write(
-        "proc/4242/cmdline",
-        "bash\0-c\0while ...\0runyard-slot-holder\0999\0",
-    );
-    f.write(
-        "var/lib/runyard/jobs/waiting-gha-draft",
-        "5555 2026-12-11T09:01:00Z\n",
-    );
-    f.write(
-        "proc/5555/cmdline",
-        "bash\0/opt/runyard/hooks/job-started.sh\0",
-    );
-    f.write(
-        "var/lib/runyard/jobs/held-gha-old",
-        "7777 3 888 2026-12-10T00:00:00Z\n",
-    );
-    let slot = |n: u32| f.root().join(format!("var/lib/runyard/slots/slot-{n}"));
-    let mut lock1 = Command::new("flock")
-        .arg(slot(1))
-        .args(["sleep", "20"])
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
     let (_, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[OK     ] job slots"), "{out}{err}");
     assert!(
-        out.contains("limit 2 concurrent job(s) (max-concurrent-jobs not set, default); 1 of 2 in use by gha-paper (slot 1)"),
+        out.contains("limit 2 concurrent job(s) (max-concurrent-jobs not set, default); 1 of 2 seats held, so at most 1 job(s) can run now"),
         "{out}"
     );
-    assert!(
-        out.contains("waiting: gha-draft since 2026-12-11T09:01:00Z"),
-        "{out}"
-    );
-    assert!(out.contains("stale record(s) of gha-old"), "{out}");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(out.contains("job slots: limit 2"), "{out}");
-    // draft is a removed instance in this fake, so the wait shows on the slot line only
-    assert!(
-        out.contains("waiting: gha-draft since 2026-12-11T09:01:00Z"),
-        "{out}"
-    );
-
-    let mut lock2 = Command::new("flock")
-        .arg(slot(2))
-        .args(["sleep", "20"])
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // more seats than the limit: the allocator went wrong
+    for n in [2, 3] {
+        f.write(
+            &format!("run/runyard-seats/seat.runyard-runner@example.paper-2026.{n}.service"),
+            "12.000\n",
+        );
+    }
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
-    assert!(out.contains("[WARN   ] job slots"), "{out}");
-    assert!(
-        out.contains("slot(s) 2 held by a process that is not a job's slot holder"),
-        "{out}"
-    );
-    let _ = lock1.kill();
-    let _ = lock2.kill();
-    let _ = lock1.wait();
-    let _ = lock2.wait();
+    assert!(out.contains("[FAIL   ] job slots"), "{out}");
+    assert!(out.contains("more seats than the limit"), "{out}");
 
     f.write(
         "etc/runyard/runyard.conf",
@@ -1420,11 +1376,15 @@ fn config_set_changes_the_limit_atomically_and_status_shows_it() {
     let (_, out, _) = f.run(&["--root", &r, "config", "list"]);
     assert!(out.contains("max-concurrent-jobs  3"), "{out}");
     assert!(
-        out.lines().any(|l| l.starts_with("slot-wait-seconds ")
-            && l.contains(" 60 ")
+        out.lines().any(|l| l.starts_with("memory-per-job ")
+            && l.contains(" auto ")
             && l.contains("(default)")),
         "{out}"
     );
+    assert!(!out.contains("slot-wait-seconds"), "{out}");
+    let (code, _, err) = f.run(&["--root", &r, "config", "set", "pause-when-full", "off"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("pause-when-full is retired in 0.19"), "{err}");
     // invalid keys and values change nothing
     for bad in [
         vec!["config", "set", "max-concurrent-jobs", "17"],
@@ -1757,7 +1717,7 @@ fn doctor_refuses_unknown_and_invalid_settings() {
     f.host();
     fs::write(
         f.root().join("etc/runyard/runyard.conf"),
-        "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURENT_JOBS=3\nRUNYARD_SLOT_WAIT_SECONDS=9999\n",
+        "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURENT_JOBS=3\nRUNYARD_MIN_FREE_GIB=0\n",
     )
     .unwrap();
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1770,9 +1730,7 @@ fn doctor_refuses_unknown_and_invalid_settings() {
         "{line}"
     );
     assert!(
-        line.contains(
-            "RUNYARD_SLOT_WAIT_SECONDS: slot-wait-seconds must be between 0 and 3600, not 9999"
-        ),
+        line.contains("RUNYARD_MIN_FREE_GIB: min-free-gib must be between 1 and 10000, not 0"),
         "{line}"
     );
     fs::write(
@@ -1782,4 +1740,19 @@ fn doctor_refuses_unknown_and_invalid_settings() {
     .unwrap();
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[OK     ] settings"), "{out}");
+    // a setting retired in 0.19 warns, and is ignored
+    fs::write(
+        f.root().join("etc/runyard/runyard.conf"),
+        "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=3\nRUNYARD_SLOT_WAIT_SECONDS=60\n",
+    )
+    .unwrap();
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("[WARN   ] settings"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        line.contains("RUNYARD_SLOT_WAIT_SECONDS (slot-wait-seconds is retired in 0.19"),
+        "{line}"
+    );
 }

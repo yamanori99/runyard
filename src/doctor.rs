@@ -546,6 +546,7 @@ fn check_release(host: &Host) -> Check {
 fn check_settings(conf: &sys::Conf) -> Check {
     let name = "settings";
     let mut bad = vec![];
+    let mut old = vec![];
     for (var, value) in &conf.values {
         if var == "RUNYARD_ROOT" {
             if !value.starts_with('/') {
@@ -553,6 +554,12 @@ fn check_settings(conf: &sys::Conf) -> Check {
                     "RUNYARD_ROOT must be an absolute path, not '{value}'"
                 ));
             }
+            continue;
+        }
+        if let Some((n, _, why)) = crate::config::retired(var) {
+            old.push(format!(
+                "{var} ({n} is {why}; the next update removes the line)"
+            ));
             continue;
         }
         match crate::config::key(var) {
@@ -571,7 +578,7 @@ fn check_settings(conf: &sys::Conf) -> Check {
             }
         }
     }
-    if bad.is_empty() {
+    if bad.is_empty() && old.is_empty() {
         c(
             Level::Ok,
             name,
@@ -579,6 +586,16 @@ fn check_settings(conf: &sys::Conf) -> Check {
                 "{} setting(s) in {}, all known and valid",
                 conf.values.len(),
                 sys::CONF
+            ),
+        )
+    } else if bad.is_empty() {
+        c(
+            Level::Warn,
+            name,
+            format!(
+                "{}: no longer used, so ignored: {}",
+                sys::CONF,
+                old.join("; ")
             ),
         )
     } else {
@@ -602,7 +619,7 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
         return c(
             Level::Ok,
             name,
-            "off (pause-when-full off, or no limit on concurrent jobs): every runner stays online; jobs beyond the limit wait for a slot in the job",
+            "off (no limit on concurrent jobs, max-concurrent-jobs 0): every runner stays online",
         );
     };
     let old: Vec<String> = std::fs::read_dir(host.p("/etc/systemd/system"))
