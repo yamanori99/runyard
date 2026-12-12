@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 440" width="1040" height="440" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 464" width="1040" height="464" role="img" aria-labelledby="t d">
   <title id="t">runyard: your workstation, GitHub and your runner hosts</title>
-  <desc id="d">1: you install runyard on your workstation from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: the runners connect out to GitHub and take those repositories' jobs.</desc>
+  <desc id="d">1: you install runyard on your workstation from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: the runners connect out to GitHub and take those repositories' jobs. Each arrow starts where the connection starts.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -31,7 +31,7 @@
     <marker id="a-gh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--gh)"/></marker>
     <marker id="a-host" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--host)"/></marker>
   </defs>
-  <rect class="bg" x="0" y="0" width="1040" height="440" rx="12"/>
+  <rect class="bg" x="0" y="0" width="1040" height="464" rx="12"/>
 
   <!-- your computer -->
   <rect class="you" x="24" y="40" width="280" height="290" rx="12"/>
@@ -77,15 +77,15 @@
   <text class="b" x="790" y="272">runner (online)</text>
   <text class="s" x="790" y="292">runs one job at a time</text>
 
-  <!-- 1: declaration -> configuration repository -->
+  <!-- 3: declaration -> configuration repository -->
   <path class="flow f-you" d="M284,208 L414,208" marker-end="url(#a-you)"/>
   <circle class="dot-you" cx="342" cy="208" r="12"/><text class="num" x="342" y="213" text-anchor="middle">3</text><text class="s" x="342" y="190" text-anchor="middle">push</text>
 
-  <!-- 2: releases -> runyard -->
-  <path class="flow f-gh" d="M420,140 L290,140" marker-end="url(#a-gh)"/>
-  <circle class="dot-gh" cx="352" cy="140" r="12"/><text class="num" x="352" y="145" text-anchor="middle">1</text><text class="s" x="342" y="122" text-anchor="middle">install</text>
+  <!-- 1: runyard is downloaded from the releases (the workstation connects) -->
+  <path class="flow f-you" d="M284,140 L414,140" marker-end="url(#a-you)"/>
+  <circle class="dot-you" cx="342" cy="140" r="12"/><text class="num" x="342" y="145" text-anchor="middle">1</text><text class="s" x="342" y="122" text-anchor="middle">install</text>
 
-  <!-- 3: runyard -> hosts over SSH -->
+  <!-- 2, 4: runyard -> hosts over SSH -->
   <path class="flow f-you" d="M164,330 L164,410 L876,410 L876,346" marker-end="url(#a-you)"/>
   <circle class="dot-you" cx="420" cy="410" r="12"/><text class="num" x="420" y="415" text-anchor="middle">2</text><text class="s" x="440" y="400">init</text>
   <circle class="dot-you" cx="620" cy="410" r="12"/><text class="num" x="620" y="415" text-anchor="middle">4</text><text class="s" x="640" y="400">sync, update, status, doctor</text>
@@ -99,4 +99,5 @@
   <path class="flow f-host" d="M776,276 L666,276" marker-end="url(#a-host)"/>
   <circle class="dot-host" cx="718" cy="276" r="12"/><text class="num" x="718" y="281" text-anchor="middle">5</text><text class="s" x="718" y="258" text-anchor="middle">jobs</text>
 
+  <text class="s" x="24" y="450" style="fill:var(--muted)">Each arrow starts where the connection starts: a runner host only connects out, to GitHub; you reach it over SSH.</text>
 </svg>
