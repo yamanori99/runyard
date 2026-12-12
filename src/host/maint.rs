@@ -58,12 +58,13 @@ fn unit_active(unit: &str) -> bool {
     sys::capture("systemctl", &["is-active", "-q", unit]).ok
 }
 
-// ---- recover --------------------------------------------------------------------------------
+// ---- wreck ----------------------------------------------------------------------------------
 
-/// Bring back runners that an update left stopped because it died without cleaning up (SIGKILL,
-/// power loss, a crash), and finish the record of an OS maintenance reboot. Does nothing while an
-/// update or OS maintenance runs.
-pub fn recover() -> i32 {
+/// runyard-wreck (runyard-wreck.timer): clear what something that died left behind. Bring back
+/// runners that an update left stopped because it died without cleaning up (SIGKILL, power
+/// loss, a crash), finish the record of an OS maintenance reboot, restart runyard-master if it
+/// is down, and thaw runners left frozen. Does nothing while an update or OS maintenance runs.
+pub fn wreck() -> i32 {
     let p = Paths::get();
     if unit_active("runyard-update.service")
         || lock_holder(&p).is_some()
@@ -71,19 +72,19 @@ pub fn recover() -> i32 {
     {
         return 0;
     }
-    let mut out = Prefixed("runyard-recover: ");
+    let mut out = Prefixed("runyard-wreck: ");
     let rc = match drain::recover(&p, &mut out) {
         Ok(()) => 0,
         Err(_) => 1,
     };
     super::osupdate::after_boot(&p, &mut out);
-    super::balance::recover(&p, &mut out);
+    super::master::revive(&p, &mut out);
     super::inventory::record_hourly(&p, &mut out);
     // A runner left frozen (a stop that died between its freeze and its stop, or a freeze that
     // a stop did not undo) holds its GitHub session but takes no job. Only when nothing that
-    // freezes on purpose is under way: no drain state, and the balance lock is free.
+    // freezes on purpose is under way: no drain state, and the lock of runyard-master is free.
     if !drain::state_present(&p)
-        && let Some(_l) = super::balance::lock(&p, false)
+        && let Some(_l) = super::master::lock(&p, false)
     {
         drain::thaw_single(&p, &mut out);
         drain::thaw_stray(&mut out);

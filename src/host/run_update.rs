@@ -72,9 +72,8 @@ fn finish(p: &Paths, host: &str) -> i32 {
         say("every enabled runner service is running.");
     } else {
         say(&format!("runner services not running: {}", down.join(" ")));
-        if leftover && sys::capture("systemctl", &["is-enabled", "-q", "runyard-recover.timer"]).ok
-        {
-            say("runyard-recover.timer starts the ones an update stopped within 2 minutes.");
+        if leftover && sys::capture("systemctl", &["is-enabled", "-q", "runyard-wreck.timer"]).ok {
+            say("runyard-wreck.timer starts the ones an update stopped within 2 minutes.");
         } else {
             say(&format!(
                 "nothing starts them automatically on this host yet. Run the update again; it starts every enabled runner when it ends. To start them without updating: runyard start --host {host}"

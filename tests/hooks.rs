@@ -1,35 +1,22 @@
 //! The job hooks (`runyard hook job-started|job-completed`, what the installed hook entry points
 //! run) on a stand-in runner home in a temporary directory: exactly the intended things are
 //! deleted, unexpected input stops without deleting anything, forks and public repositories are
-//! refused, and job slots are held by a process that lives as long as the job's worker (real
-//! flock locks; a `sleep` stands in for Runner.Worker). Needs neither root nor GitHub; the last
-//! test acts as two users and needs root and setpriv (it says when it is skipped).
+//! refused, and a job runs only on a runner that holds a seat. Needs neither root nor GitHub.
 //! Rounding of free disk space is a unit test of the binary: hooks::tests::rounding_down.
 
 use std::fs;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::thread::sleep;
-use std::time::Duration;
+use std::process::{Command, Stdio};
 use testkit::{Run, TempDir};
 
 const BIN: &str = env!("CARGO_BIN_EXE_runyard");
+const UNIT: &str = "runyard-runner@me.repo.1.service";
 
 struct H {
     t: TempDir,
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
-    workers: Vec<Child>,
-}
-
-fn worker() -> Child {
-    Command::new("sleep")
-        .arg("600")
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| panic!("cannot start sleep: {e}"))
 }
 
 fn touch(p: &Path) {
@@ -105,9 +92,8 @@ impl H {
         for f in ["outside/keep", "tmp/job-file", "shm/seg"] {
             touch(&t.path().join(f));
         }
-        for i in 1..=16 {
-            touch(&t.path().join(format!("slots/slots/slot-{i}")));
-        }
+        // this runner holds a seat, as every runner online does (0.19: the seats keep the limit)
+        touch(&t.path().join(format!("seats/seat.{UNIT}")));
         let _ = std::os::unix::fs::symlink(
             t.path().join("outside"),
             work.join("repo/repo/link-to-outside"),
@@ -116,7 +102,6 @@ impl H {
             root,
             home,
             work,
-            workers: vec![worker()],
             t,
         };
         h.conf("");
@@ -135,18 +120,6 @@ impl H {
             ),
         );
     }
-    fn worker_pid(&self, i: usize) -> String {
-        self.workers
-            .get(i)
-            .map(|w| w.id().to_string())
-            .unwrap_or_default()
-    }
-    fn kill_worker(&mut self, i: usize) {
-        if let Some(w) = self.workers.get_mut(i) {
-            let _ = w.kill();
-            let _ = w.wait();
-        }
-    }
     fn hook_cmd(&self, hook: &str, env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(BIN);
         c.args(["hook", hook])
@@ -160,8 +133,8 @@ impl H {
                 "RUNYARD_TEST_TMPDIRS",
                 format!("{} {}", self.p("tmp").display(), self.p("shm").display()),
             )
-            .env("RUNYARD_TEST_SLOTS", self.p("slots"))
-            .env("RUNYARD_TEST_WORKER_PID", self.worker_pid(0))
+            .env("RUNYARD_SEAT_DIR", self.p("seats"))
+            .env("RUNYARD_TEST_UNIT", UNIT)
             .stdin(Stdio::null());
         for (k, v) in env {
             c.env(k, v);
@@ -184,36 +157,6 @@ impl H {
     }
     fn ws(&self, rel: &str) -> String {
         self.work.join(rel).to_string_lossy().into_owned()
-    }
-    /// Is job slot `i` free (no one holds its lock)?
-    fn slot_free(&self, i: u32) -> bool {
-        let Ok(f) = fs::File::open(self.p(&format!("slots/slots/slot-{i}"))) else {
-            return false;
-        };
-        // SAFETY: flock on a file descriptor we own; the lock is dropped with the file.
-        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-    }
-}
-
-impl Drop for H {
-    fn drop(&mut self) {
-        // the slot holders the hooks left behind
-        if let Ok(rd) = fs::read_dir(self.p("slots/jobs")) {
-            for e in rd.flatten() {
-                if e.file_name().to_string_lossy().starts_with("held-")
-                    && let Some(pid) = fs::read_to_string(e.path())
-                        .ok()
-                        .and_then(|t| t.split_whitespace().next().and_then(|p| p.parse().ok()))
-                {
-                    // SAFETY: sending a signal to a process id has no memory effects.
-                    unsafe { libc::kill(pid, libc::SIGTERM) };
-                }
-            }
-        }
-        for w in &mut self.workers {
-            let _ = w.kill();
-            let _ = w.wait();
-        }
     }
 }
 
@@ -422,200 +365,36 @@ fn push_env<'a>(more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
 }
 
 #[test]
-fn job_slots_are_held_for_the_job_and_freed_after_it() {
-    let mut h = H::new("slots");
-    let other = h.root.join("other");
-    let _ = fs::create_dir_all(other.join("work"));
-    let other = other.to_string_lossy().into_owned();
-    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_SLOT_WAIT_SECONDS=2\n");
+fn a_job_runs_only_on_a_runner_that_holds_a_seat() {
+    let h = H::new("seats");
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=2\n");
     let r = h.hook("job-started", &push_env(&[]));
     assert!(
         r.ok()
-            && !h.slot_free(1)
-            && r.out.contains("job slot 1 of 1")
-            && h.p("slots/jobs/held-gha-test").is_file(),
-        "the first job takes slot 1, held after the hook exits: {}",
-        r.out
-    );
-    h.workers.push(worker());
-    let w2 = h.worker_pid(1);
-    let second = push_env(&[
-        ("RUNYARD_TEST_USER", "gha-other"),
-        ("HOME", &other),
-        ("RUNYARD_TEST_WORKER_PID", &w2),
-    ]);
-    let r = h.hook("job-started", &second);
-    assert!(
-        !r.ok()
             && r.out
-                .contains("all 1 job slots of this host are in use (gha-test )")
-            && r.out
-                .contains("STOP: no job slot of this host became free within 2 s")
-            && r.out.contains("Re-run the job")
-            && !h.p("slots/jobs/waiting-gha-other").exists()
-            && !h.p("slots/jobs/held-gha-other").exists(),
-        "a second job waits at most the limit, then is refused with the reason: {}",
-        r.out
-    );
-    h.kill_worker(0);
-    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_SLOT_WAIT_SECONDS=20\n");
-    let r = h.hook("job-started", &second);
-    assert!(
-        r.ok() && r.out.contains("got job slot 1 of 1 after waiting"),
-        "when the first job's worker dies, the waiting job gets its slot: {}",
-        r.out
-    );
-    let r = h.hook(
-        "job-completed",
-        &[
-            ("RUNYARD_TEST_USER", "gha-other"),
-            ("HOME", &other),
-            ("RUNYARD_TEST_WORKER_PID", &w2),
-        ],
-    );
-    sleep(Duration::from_millis(300));
-    assert!(
-        r.ok()
-            && h.slot_free(1)
-            && !h.p("slots/jobs/held-gha-other").exists()
-            && r.out.contains("released job slot 1"),
-        "job-completed frees the slot at once: {}",
-        r.out
-    );
-    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");
-    let r = h.hook(
-        "job-started",
-        &push_env(&[("RUNYARD_TEST_WORKER_PID", &w2)]),
-    );
-    assert!(
-        r.ok() && h.slot_free(1) && r.out.contains("no limit"),
-        "0 means no limit: {}",
-        r.out
-    );
-    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=two\n");
-    let r = h.hook(
-        "job-started",
-        &push_env(&[("RUNYARD_TEST_WORKER_PID", &w2)]),
-    );
-    assert!(
-        r.ok() && r.out.contains("must be a number") && r.out.contains("job slot 1 of 2"),
-        "an invalid limit is reported and the default 2 is used: {}",
-        r.out
-    );
-    let _ = fs::remove_dir_all(h.p("slots/slots"));
-    let r = h.hook(
-        "job-started",
-        &push_env(&[("RUNYARD_TEST_WORKER_PID", &w2)]),
-    );
-    assert!(
-        r.ok() && r.out.contains("running without the limit"),
+                .contains("this runner holds one of this host's 2 seats"),
         "{}",
         r.out
     );
-}
-
-#[test]
-fn job_slots_go_first_come_first_served() {
-    let mut h = H::new("fifo");
-    for d in ["b/work", "c/work"] {
-        let _ = fs::create_dir_all(h.root.join(d));
-    }
-    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_SLOT_WAIT_SECONDS=60\n");
-    assert!(h.hook("job-started", &push_env(&[])).ok());
-    h.workers.push(worker());
-    h.workers.push(worker());
-    let (wb, wc) = (h.worker_pid(1), h.worker_pid(2));
-    let (hb, hc) = (
-        h.root.join("b").to_string_lossy().into_owned(),
-        h.root.join("c").to_string_lossy().into_owned(),
-    );
-    // B waits first but polls slowly; C comes later and polls fast. Without the queue, C would
-    // win the slot.
-    let b = h
-        .hook_cmd(
-            "job-started",
-            &push_env(&[
-                ("RUNYARD_TEST_USER", "gha-b"),
-                ("HOME", &hb),
-                ("RUNYARD_TEST_WORKER_PID", &wb),
-                ("RUNYARD_TEST_SLOT_POLL", "2"),
-            ]),
-        )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("{e}"));
-    sleep(Duration::from_millis(1500));
-    let c = h
-        .hook_cmd(
-            "job-started",
-            &push_env(&[
-                ("RUNYARD_TEST_USER", "gha-c"),
-                ("HOME", &hc),
-                ("RUNYARD_TEST_WORKER_PID", &wc),
-                ("RUNYARD_TEST_SLOT_POLL", "0.2"),
-            ]),
-        )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("{e}"));
-    sleep(Duration::from_secs(1));
-    h.kill_worker(0);
-    let ob = b.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
-    let out_b =
-        String::from_utf8_lossy(&ob.stdout).into_owned() + &String::from_utf8_lossy(&ob.stderr);
+    // no seat: the job is refused with the reason, before anything of it runs
+    let _ = fs::remove_file(h.p(&format!("seats/seat.{UNIT}")));
+    let r = h.hook("job-started", &push_env(&[]));
     assert!(
-        out_b.contains("got job slot 1 of 1")
-            && h.p("slots/jobs/held-gha-b").is_file()
-            && h.p("slots/jobs/waiting-gha-c").is_file(),
-        "the job that waited first gets the freed slot: {out_b}"
+        !r.ok()
+            && r.out.contains(&format!(
+                "this runner ({UNIT}) holds none of this host's 2 seats"
+            ))
+            && r.out.contains("Re-run the job"),
+        "{}",
+        r.out
     );
-    h.kill_worker(1);
-    let oc = c.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
-    let out_c =
-        String::from_utf8_lossy(&oc.stdout).into_owned() + &String::from_utf8_lossy(&oc.stderr);
+    // no limit: no seat is needed
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");
+    let r = h.hook("job-started", &push_env(&[]));
     assert!(
-        out_c.contains("got job slot 1 of 1")
-            && h.p("slots/jobs/held-gha-c").is_file()
-            && !h.p("slots/jobs/waiting-gha-c").exists(),
-        "the later job gets it next: {out_c}"
-    );
-}
-
-/// A record planted by another instance in the shared jobs directory does not fail this
-/// instance's jobs. Needs root and setpriv to act as two users.
-#[test]
-fn records_planted_by_another_instance_are_ignored() {
-    let have_setpriv = Command::new("sh")
-        .args(["-c", "command -v setpriv"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } != 0 || !have_setpriv {
-        eprintln!("skip - needs root and setpriv to act as two users");
-        return;
-    }
-    let t = TempDir::new("hooks-planted");
-    let d = t.path().display().to_string();
-    let script = format!(
-        "set -e; chmod 0755 {d}; mkdir -p {d}/slots {d}/jobs; : > {d}/slots/slot-1; : > {d}/slots/slot-2; chmod 1777 {d}/jobs; \
-         setpriv --reuid=65532 --regid=65532 --clear-groups sh -c ': > {d}/jobs/held-gha-a; : > {d}/jobs/waiting-gha-a'; \
-         printf 'RUNYARD_MAX_CONCURRENT_JOBS=2\\n' > {d}/conf; chmod 0644 {d}/conf; cp {BIN} {d}/runyard; chmod 0755 {d}/runyard; \
-         sleep 60 & w=$!; rc=0; \
-         setpriv --reuid=65533 --regid=65533 --clear-groups env -i PATH=/usr/bin:/bin RUNYARD_TESTING=1 RUNYARD_TEST_USER=gha-a \
-           RUNYARD_CONF={d}/conf RUNYARD_TEST_SLOTS={d} RUNYARD_TEST_WORKER_PID=$w {d}/runyard hook slot-test > {d}/out 2>&1 || rc=$?; \
-         pkill -u 65533 -f runyard-slot-holder || true; kill $w; exit $rc"
-    );
-    let o = Command::new("sh").args(["-c", &script]).output();
-    let out = fs::read_to_string(t.path().join("out")).unwrap_or_default();
-    assert!(
-        o.is_ok_and(|o| o.status.success()),
-        "the hook's slot functions end with 0: {out}"
-    );
-    assert!(
-        out.contains("belongs to another user"),
-        "it says why it ignores the records: {out}"
+        r.ok() && r.out.contains("no limit on concurrent jobs"),
+        "{}",
+        r.out
     );
 }
 
@@ -664,7 +443,7 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
         "{}",
         r.out
     );
-    assert!(!h.p("slots/jobs/oom.gha-test").exists());
+    assert!(!h.home.join("actions-runner/.runyard-oom").exists());
 }
 
 /// runyard-master stopped the job's steps for lack of memory and kept Runner.Worker: the
@@ -677,7 +456,7 @@ fn job_completed_says_why_runyard_stopped_the_job() {
     let seats = h.p("seats");
     let _ = fs::create_dir_all(&seats);
     let reason = "runyard stopped the steps of this job because the host ran short of memory: the job used 5.6 GiB";
-    let worker = h.worker_pid(0);
+    let worker = "4242";
     let _ = fs::write(
         seats.join(format!("stopped.{unit}")),
         format!("{worker}\n{reason}\n"),
@@ -688,6 +467,7 @@ fn job_completed_says_why_runyard_stopped_the_job() {
         ("GITHUB_WORKSPACE", ws.as_str()),
         ("RUNYARD_SEAT_DIR", s.as_str()),
         ("RUNYARD_TEST_UNIT", unit),
+        ("RUNYARD_TEST_WORKER_PID", worker),
     ];
     let r = h.hook("job-completed", &env);
     assert!(
@@ -704,4 +484,22 @@ fn job_completed_says_why_runyard_stopped_the_job() {
     );
     let r = h.hook("job-completed", &env);
     assert!(r.ok() && !r.out.contains("STOPPED"), "{}", r.out);
+}
+
+/// The job's log says which runyard runs it (name, version, commit) and on which host.
+#[test]
+fn job_started_names_runyard_and_its_version() {
+    let h = H::new("version");
+    let r = h.hook(
+        "job-started",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REPOSITORY", "me/repo"),
+        ],
+    );
+    let want = format!(
+        "runyard[job-started]: runyard {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(r.out.contains(&want) && r.out.contains(" on "), "{}", r.out);
 }

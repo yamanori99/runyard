@@ -4,7 +4,7 @@
 //! Memory is shared with a promise (0.18; the rules M1-M4 are in runyard_sched::memory): each
 //! job slot has a share, (host memory - reserve) / job slots by default (`memory-per-job auto`).
 //! A job may use more while the others do not need theirs, up to the whole budget. When they do,
-//! the allocator lowers the memory.high of the jobs beyond their shares (they are slowed), and
+//! runyard-master lowers the memory.high of the jobs beyond their shares (they are slowed), and
 //! only if memory stays short stops the job furthest beyond its share: never one within it.
 //! Before 0.18 the share was a fixed MemoryMax.
 //!
@@ -52,7 +52,7 @@ pub fn setting(conf: &Conf) -> Memory {
 
 /// The share of a job slot on this host, from its settings.
 pub fn of_host(conf: &Conf) -> Share {
-    compute(setting(conf), memory_total(), super::balance::enabled(conf))
+    compute(setting(conf), memory_total(), super::master::enabled(conf))
 }
 
 /// MemAvailable of this host in bytes (None if it cannot be read).
@@ -220,7 +220,7 @@ pub fn own_memory_share() -> Option<u64> {
     read_bytes(&own_cgroup()?.join("memory.low")).filter(|b| *b > 0 && *b != u64::MAX)
 }
 
-// ---- the allocator's part: M2, M3, M4 ---------------------------------------------------------
+// ---- runyard-master's part: M2, M3, M4 ---------------------------------------------------------
 
 /// What runyard-master remembers between looks.
 #[derive(Default)]
@@ -413,7 +413,7 @@ pub fn own_oom_kills() -> Option<u64> {
 pub fn report(conf: &Conf) -> (bool, String) {
     let mem = setting(conf);
     let total = memory_total();
-    let slots = super::balance::enabled(conf);
+    let slots = super::master::enabled(conf);
     let s = compute(mem, total, slots);
     let mut text = describe(&s);
     let mut warn = false;

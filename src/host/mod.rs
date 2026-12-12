@@ -3,7 +3,6 @@
 //! were bash scripts under host/ until 0.7.0; host/ now keeps only the data they install and the
 //! stage-0 builder (host/install-cli.sh), which cannot be Rust because it builds this program.
 
-pub mod balance;
 pub mod bootstrap;
 pub mod demand;
 pub mod drain;
@@ -15,6 +14,7 @@ pub mod jobcg;
 pub mod keepalive;
 pub mod listener;
 pub mod maint;
+pub mod master;
 pub mod network;
 pub mod osupdate;
 pub mod preflight;
@@ -82,7 +82,7 @@ pub struct Paths {
     pub usr_bin: PathBuf,
     pub reboot_required: PathBuf,
     pub os_dir: PathBuf,
-    pub balance_lock: PathBuf,
+    pub master_lock: PathBuf,
 }
 
 impl Paths {
@@ -105,7 +105,9 @@ impl Paths {
                 .unwrap_or_else(|| var_lib.join("update-result")),
             usr_bin: path_or("RUNYARD_USR_BIN", "/usr/local/bin/runyard"),
             reboot_required: path_or("RUNYARD_REBOOT_REQUIRED", "/var/run/reboot-required"),
-            balance_lock: path_or("RUNYARD_BALANCE_LOCK", "/run/runyard-balance.lock"),
+            // The name of 0.18 and before, so that runyard-master of either version keeps out the
+            // other while an update or a rollback replaces one with the other.
+            master_lock: path_or("RUNYARD_MASTER_LOCK", "/run/runyard-balance.lock"),
             os_dir: test_env("RUNYARD_OS_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| var_lib.join("os-update")),
@@ -494,7 +496,7 @@ mod tests {
         assert!(is_owner_cmdline(&v(
             "/opt/runyard/current/bin/runyard host os-update"
         )));
-        assert!(!is_owner_cmdline(&v("runyard host recover")));
+        assert!(!is_owner_cmdline(&v("runyard host wreck")));
         assert!(!is_owner_cmdline(&v("vim bootstrap")));
     }
 }

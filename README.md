@@ -7,7 +7,7 @@ Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so 
 
 - **The same workflows.** The hosts run the Ubuntu release behind `ubuntu-latest`, with the basic tools the common actions expect and `gh`. Toolchains come from `setup-*` actions, as on GitHub. One repository variable (`CI_RUNS_ON`) chooses between your hosts and GitHub-hosted runners; delete it and the jobs go back to GitHub.
 - **Every job starts clean.** Hooks remove all job state (home directory, tool cache, work area, temporary files) at the start and end of every job; speed comes from workflow-side caches, as on GitHub.
-- **The host refuses what it does not allow, and says why.** Workflows need nothing special. Public repositories and pull requests from forks never run on your hosts; a job is refused, with the reason, when the disk is too full or no job slot becomes free.
+- **The host refuses what it does not allow, and says why.** Workflows need nothing special. Public repositories and pull requests from forks never run on your hosts; a job is refused, with the reason, when the disk is too full or it reaches a runner that holds no seat.
 - **One declaration.** Hosts, repositories, runner counts and limits are declared in one file in your own (private) configuration repository; `runyard sync` makes the hosts match it ([docs/sync.md](docs/sync.md)). runyard itself contains no site's settings.
 - **Updates never cut a job.** Updates, OS maintenance, removals and limit changes wait for running jobs, run on the host to their end even if your terminal closes, and leave every enabled runner running however they end ([docs/failure-modes.md](docs/failure-modes.md)).
 
@@ -16,6 +16,25 @@ Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so 
 ## 1. Overview
 
 A host runs runners for one or more repositories. Each repository gets several runners per host (by default as many as the host may run jobs at once, `max-concurrent-jobs`), so a matrix runs side by side. Each runner has its own Unix user and directory under `/srv/runyard`, and every name is derived from the repository: `status` shows `owner/repo #n`, GitHub `<host>-<n>`, systemd `runyard-runner@owner.repo.n` in the slice `runyard-owner_repo.slice`. Only as many runners as jobs may run are online at a time; the others wait offline for a seat. With a read token on the host, seats go to the repositories whose jobs are queued; without one, runners take turns ([docs/cli.md](docs/cli.md), "Seats").
+
+What runs on a host, as `ps` or `top` shows it (a host with two runners of one repository, one of them online). Every process of runyard carries the name of its role: the program is one file, and `runyard-master`, `runyard-wreck` and `runyard-clerk` are links to it.
+
+```
+systemd
+├─ runyard-master                      resident (runyard-master.service): gives the seats,
+│                                      checks that jobs cannot reach the LAN, shares memory
+├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
+│                                      what an interrupted update or a crash left stopped
+├─ Runner.Listener                     resident while its runner holds a seat
+│  │                                   (runyard-runner@owner.repo.1.service)
+│  └─ Runner.Worker                    one job, from its start to its end
+│     ├─ runyard-clerk job-started     for a moment: refuses what may not run, cleans
+│     ├─ bash, julia, cargo, ...       the steps of the job
+│     └─ runyard-clerk job-completed   for a moment: cleans
+└─ (runyard-runner@owner.repo.2)       on standby: offline on GitHub, no process at all
+```
+
+When a runner's unit starts, `runyard host seat-check` decides in a moment whether it holds a seat. The other timers (`runyard-clock`, `runyard-cleanup`, `runyard-runner-follow`, `runyard-os-update`) run `runyard` for a moment each. Each runner's unit keeps its job apart from its listener (the cgroups `listener` and `job`), so that ending a job leaves the runner online.
 
 No label names a host, so `CI_RUNS_ON` stays the same when hosts are added: declare the repository on the new host too, and GitHub sends its jobs to whichever host has an online, idle runner.
 
@@ -116,7 +135,7 @@ The tests in `tests/*.rs` run the built program against stand-ins of `systemctl`
 
 ```
 src/                  the program (Rust): the command, the hooks, updates, maintenance, sync
-  host/                 what runs on the host (bootstrap, drain, releases, hooks, seats, balancer, OS maintenance, sync job)
+  host/                 what runs on the host (bootstrap, drain, releases, hooks, seats, runyard-master, OS maintenance, sync job)
 host/                 files for the host; the program embeds them
   install-cli.sh        stage 0: builds the program on the host with a temporary Rust toolchain (root)
   bootstrap.sh          builds, then runs `runyard host bootstrap` (root)

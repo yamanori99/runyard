@@ -6,7 +6,7 @@
 const GIB: u64 = 1 << 30;
 
 /// May another runner go online with `free` bytes free under the runners' root and a minimum of
-/// `min_gib` GiB? The error says why not, for the allocator's journal.
+/// `min_gib` GiB? The error says why not, for runyard-master's journal.
 pub fn admit(free: u64, min_gib: u64) -> Result<(), String> {
     if free >= min_gib.saturating_mul(GIB) {
         return Ok(());

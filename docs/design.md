@@ -137,7 +137,7 @@ A check for each failure we know finds only those. So `doctor` sorts what it see
 
 ### 2.18 The job apart from its runner (0.18)
 
-The unit of a runner holds its listener (its session with GitHub) and its job. A limit on the unit alone treats them as one: a job that runs out of memory could take the listener with it (systemd's default `OOMPolicy=stop` stops the unit), and only the whole job could be stopped by finding its processes. So the unit delegates its cgroup: systemd starts the listener in `listener` (`DelegateSubgroup=`), and the allocator, as root, moves whatever the listener starts into `job` (root-owned, `memory.oom.group=1`). The unit's limits (the share, the budget, tasks, the network lists) still hold for both together. Jobs get no write access to cgroups (`ProtectControlGroups=yes`): a writable delegated tree (`ProtectControlGroups=private`) would let the job move itself back into `listener`. The cost is that a process the job starts stays in `listener` until the next look (2 s). Not done: per-process limits inside a job, and a longer grace on stop than `TimeoutStopSec`.
+The unit of a runner holds its listener (its session with GitHub) and its job. A limit on the unit alone treats them as one: a job that runs out of memory could take the listener with it (systemd's default `OOMPolicy=stop` stops the unit), and only the whole job could be stopped by finding its processes. So the unit delegates its cgroup: systemd starts the listener in `listener` (`DelegateSubgroup=`), and runyard-master, as root, moves whatever the listener starts into `job` (root-owned, `memory.oom.group=1`). The unit's limits (the share, the budget, tasks, the network lists) still hold for both together. Jobs get no write access to cgroups (`ProtectControlGroups=yes`): a writable delegated tree (`ProtectControlGroups=private`) would let the job move itself back into `listener`. The cost is that a process the job starts stays in `listener` until the next look (2 s). Not done: per-process limits inside a job, and a longer grace on stop than `TimeoutStopSec`.
 
 ## 3. Verified and unverified items
 
@@ -172,13 +172,13 @@ The unit of a runner holds its listener (its session with GitHub) and its job. A
 | Item | Result |
 |---|---|
 | The host bootstrap completes on Ubuntu 26.04.1 LTS (including `installdependencies.sh` finding a libicu version) | ran successfully on a 4-core x86-64 machine with 20 GB RAM |
-| Runners register, take jobs, and the hooks read the job's event; the job-slot holder lives until the job ends | seen in job logs of private repositories |
+| Runners register, take jobs, and the hooks read the job's event | seen in job logs of private repositories |
 
 ### 3.4 Unverified items
 
 | Item | How to check |
 |---|---|
-| Seats (0.8.0; 0.18: on standby with the unit stopped, one allocator): runners beyond the limit stay offline and take turns; lowering the limit cuts no job | run on a host with more runners than seats |
+| Seats (0.8.0; 0.18: on standby with the unit stopped, runyard-master): runners beyond the limit stay offline and take turns; lowering the limit cuts no job | run on a host with more runners than seats |
 | `sync --apply` as a transient unit on a real host | run it against a test declaration |
 | The runner passes `GITHUB_WORKSPACE`, `GITHUB_EVENT_PATH` etc. to the hooks (in the source, hooks run through the same mechanism as ordinary script steps) | run a job on the machine and read the hook log |
 | `runner-hardening.conf` (NoNewPrivileges, PrivateTmp, ProtectSystem, ProtectHome, PrivateDevices and the rest, 0.18) does not break the runner or setup-* | run a job on the machine |

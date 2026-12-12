@@ -131,8 +131,8 @@ pub fn process(p: &Proc, extra: &BTreeSet<String>) -> Finding {
     }
     if cg.starts_with("/runyard.slice/") {
         if runner_unit(unit) {
-            // the seat check and the hooks' helpers run as root in the runner's unit
-            if p.comm == "runyard" {
+            // the seat check (runyard) and the hooks (runyard-clerk) run as root in the runner's unit
+            if matches!(p.comm.as_str(), "runyard" | "runyard-clerk") {
                 return ok(format!("runyard in {unit}"));
             }
             return Finding {
@@ -233,7 +233,7 @@ pub fn temp_files(entries: &[(String, String)]) -> Vec<Finding> {
 }
 
 /// Lines an hour above which a runyard unit (or a runner) is reported: a runner writes its
-/// listener's and its jobs' hook lines; the allocator, one line per decision.
+/// listener's and its jobs' hook lines; runyard-master, one line per decision.
 pub const RUNYARD_LINES: u64 = 200;
 /// The same for any other unit (the OS's own are louder and not runyard's to judge).
 pub const OTHER_LINES: u64 = 5000;
@@ -412,7 +412,7 @@ mod tests {
             c(&p(
                 80,
                 "root",
-                "/runyard.slice/runyard-system.slice/runyard-balance.service",
+                "/runyard.slice/runyard-system.slice/runyard-master.service",
                 "curl"
             )),
             Class::Expected
@@ -538,7 +538,7 @@ mod tests {
     fn loud_units_and_a_full_journal() {
         let l: BTreeMap<String, u64> = [
             ("runyard-runner@example.a.1.service".to_string(), 201),
-            ("runyard-balance.service".to_string(), 12),
+            ("runyard-master.service".to_string(), 12),
             ("secureboot-db.service".to_string(), 1244),
             ("noisy.service".to_string(), 9000),
         ]

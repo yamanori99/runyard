@@ -3,7 +3,7 @@
 //! structure as it is:
 //!
 //!   runyard.slice
-//!   ├─ runyard-system.slice           the balancer and the services of the timers
+//!   ├─ runyard-system.slice           runyard-master and the services of the timers
 //!   ├─ runyard-weather_model.slice      the runners of one repository (one base name)
 //!   │  ├─ actions.runner.lab-weather-model-1.service
 //!   │  └─ ...

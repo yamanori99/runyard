@@ -314,6 +314,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.push(check_disk(host, &conf));
     out.push(check_memory(host));
     out.push(check_temperature(host));
+    out.push(check_link(host));
     if opts.offline {
         out.push(c(Level::Skip, "network", "skipped (--offline)"));
     } else {
@@ -324,7 +325,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.push(check_pending_updates(host, &conf));
     out.extend(check_os_update(host, &conf));
     out.push(check_inventory(host, &conf));
-    out.push(check_balance(host, &conf));
+    out.push(check_master(host, &conf));
     out.push(check_auto_upgrades(host));
     out.push(check_unit_active("runyard-cleanup.timer", "cleanup timer"));
     out.push(check_unit_active("runyard-clock.timer", "clock timer"));
@@ -351,7 +352,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
             format!("an update is running ({m}); runners it stopped come back when it ends"),
         ));
     }
-    out.push(check_unit_active("runyard-recover.timer", "recover timer"));
+    out.push(check_unit_active("runyard-wreck.timer", "wreck timer"));
     out.push(check_unit_active(
         "runyard-runner-follow.timer",
         "runner follow timer",
@@ -457,13 +458,13 @@ fn check_hook(host: &Host, file: &str) -> Check {
         return base;
     }
     let args = if file == "job-started.sh" {
-        "hook job-started"
+        "job-started"
     } else {
-        "hook job-completed"
+        "job-completed"
     };
-    let want = crate::host::release::entry_point(&crate::host::Paths::get(), args);
+    let want = crate::host::release::entry_point(&crate::host::Paths::get(), "runyard-clerk", args);
     match fs::read_to_string(host.p(&abs)) {
-        Ok(t) if t == want => c(Level::Ok, &name, format!("{abs} runs runyard {args}")),
+        Ok(t) if t == want => c(Level::Ok, &name, format!("{abs} runs runyard-clerk {args}")),
         Ok(t) if t.contains("common.sh") => c(
             Level::Warn,
             &name,
@@ -525,11 +526,27 @@ fn check_release(host: &Host) -> Check {
             ),
         );
     };
+    if cur.join("maintenance/runyard-master.sh").exists()
+        && let Err(e) = crate::host::release::check_links(&cur)
+    {
+        return c(
+            Level::Fail,
+            "release",
+            format!(
+                "{e}: runyard-master, runyard-wreck and runyard-clerk must be links to the program of release {id}; update the host (runyard update --host <host> --full)"
+            ),
+        );
+    }
+    let roles = if cur.join("bin/runyard-master").exists() {
+        ", which runyard-master, runyard-wreck and runyard-clerk link to"
+    } else {
+        ""
+    };
     match fs::read(host.p("/usr/local/bin/runyard")) {
         Ok(b) if a == b => c(
             Level::Ok,
             "release",
-            format!("{id} in use; /usr/local/bin/runyard is its program"),
+            format!("{id} in use; /usr/local/bin/runyard is its program{roles}"),
         ),
         _ => c(
             Level::Warn,
@@ -546,6 +563,7 @@ fn check_release(host: &Host) -> Check {
 fn check_settings(conf: &sys::Conf) -> Check {
     let name = "settings";
     let mut bad = vec![];
+    let mut old = vec![];
     for (var, value) in &conf.values {
         if var == "RUNYARD_ROOT" {
             if !value.starts_with('/') {
@@ -553,6 +571,12 @@ fn check_settings(conf: &sys::Conf) -> Check {
                     "RUNYARD_ROOT must be an absolute path, not '{value}'"
                 ));
             }
+            continue;
+        }
+        if let Some((n, _, why)) = crate::config::retired(var) {
+            old.push(format!(
+                "{var} ({n} is {why}; the next update removes the line)"
+            ));
             continue;
         }
         match crate::config::key(var) {
@@ -571,7 +595,7 @@ fn check_settings(conf: &sys::Conf) -> Check {
             }
         }
     }
-    if bad.is_empty() {
+    if bad.is_empty() && old.is_empty() {
         c(
             Level::Ok,
             name,
@@ -579,6 +603,16 @@ fn check_settings(conf: &sys::Conf) -> Check {
                 "{} setting(s) in {}, all known and valid",
                 conf.values.len(),
                 sys::CONF
+            ),
+        )
+    } else if bad.is_empty() {
+        c(
+            Level::Warn,
+            name,
+            format!(
+                "{}: no longer used, so ignored: {}",
+                sys::CONF,
+                old.join("; ")
             ),
         )
     } else {
@@ -595,14 +629,14 @@ fn check_settings(conf: &sys::Conf) -> Check {
 }
 
 /// Seats: runners beyond the job limit stay on standby (ExecCondition `host seat-check`; before
-/// 0.18 ExecStartPre `host seat-wait`), and the allocator moves seats to where they are needed.
-fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
+/// 0.18 ExecStartPre `host seat-wait`), and runyard-master moves seats to where they are needed.
+fn check_master(host: &Host, conf: &sys::Conf) -> Check {
     let name = "seats";
-    let Some(limit) = crate::host::balance::enabled(conf) else {
+    let Some(limit) = crate::host::master::enabled(conf) else {
         return c(
             Level::Ok,
             name,
-            "off (pause-when-full off, or no limit on concurrent jobs): every runner stays online; jobs beyond the limit wait for a slot in the job",
+            "off (no limit on concurrent jobs, max-concurrent-jobs 0): every runner stays online",
         );
     };
     let old: Vec<String> = std::fs::read_dir(host.p("/etc/systemd/system"))
@@ -629,13 +663,13 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
             ),
         );
     }
-    let mut chk = check_unit_active("runyard-balance.service", name);
+    let mut chk = check_unit_active("runyard-master.service", name);
     if chk.level == Level::Ok {
         let d = crate::host::demand::load(&host.p("/run/runyard-seats/demand.json"));
         let (how, problem) =
             crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
         chk.detail = format!(
-            "at most {limit} runners online (one per job that may run); runyard-balance.service active; seats go {how}"
+            "at most {limit} runners online (one per job that may run); runyard-master.service active; seats go {how}"
         );
         if problem {
             chk.level = Level::Warn;
@@ -661,7 +695,7 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
         }
     } else if chk.level == Level::Warn {
         chk.detail = format!(
-            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-recover.timer starts it within 2 minutes; or update the host (runyard update --host <host>)",
+            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-wreck.timer starts it within 2 minutes; or update the host (runyard update --host <host>)",
             chk.detail
         );
     }
@@ -714,7 +748,7 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
     out
 }
 
-/// What jobs may reach (host/network.rs): the last check by the allocator, which runners wait for.
+/// What jobs may reach (host/network.rs): the last check by runyard-master, which runners wait for.
 fn check_job_network(conf: &sys::Conf) -> Check {
     use crate::host::network::{State, parse_allow, state};
     let except = conf
@@ -742,7 +776,7 @@ fn check_job_network(conf: &sys::Conf) -> Check {
         State::Unknown => c(
             Level::Warn,
             "job network",
-            "not checked since boot, so no runner goes online yet; runyard-balance checks it (sudo runyard host network-check does it now)",
+            "not checked since boot, so no runner goes online yet; runyard-master checks it (sudo runyard host network-check does it now)",
         ),
     }
 }
@@ -850,8 +884,8 @@ fn check_runner_versions(host: &Host) -> Check {
 }
 
 /// Runners on standby long enough that GitHub would soon remove them (14 days without a
-/// connection): the allocator brings each online after 7 days (host/keepalive.rs), so this is
-/// reached only when that cannot happen (no idle runner for days, the allocator stopped).
+/// connection): runyard-master brings each online after 7 days (host/keepalive.rs), so this is
+/// reached only when that cannot happen (no idle runner for days, runyard-master stopped).
 fn check_last_online(host: &Host) -> Check {
     use crate::host::keepalive::{FAIL_DAYS, dir, overdue};
     let names: Vec<String> = fs::read_dir(host.p(sys::RECORDS))
@@ -899,7 +933,7 @@ fn check_last_online(host: &Host) -> Check {
         },
         "last online",
         format!(
-            "{list} offline; GitHub removes a runner after 14 days without a connection. The allocator gives such a runner a seat once another is idle; `runyard start` brings it online now"
+            "{list} offline; GitHub removes a runner after 14 days without a connection. runyard-master gives such a runner a seat once another is idle; `runyard start` brings it online now"
         ),
     )
 }
@@ -1204,6 +1238,57 @@ fn check_temperature(host: &Host) -> Check {
             };
             c(level, "temperature", format!("CPU {t:.0} C ({src}){note}"))
         }
+    }
+}
+
+/// The link of the default route. Wi-Fi works (runyard retries what a dropped link breaks), but
+/// a wired link is steadier, so it stays a warning for as long as the host is on Wi-Fi: there is
+/// no setting that silences it.
+fn check_link(host: &Host) -> Check {
+    if !sys::have("ip") {
+        return c(
+            Level::Unknown,
+            "network link",
+            "could not determine: ip is not installed",
+        );
+    }
+    let routes = sys::capture("ip", &["-j", "route", "show", "default"]).stdout;
+    link_verdict(&routes, |dev| {
+        host.p(format!("/sys/class/net/{dev}/wireless")).exists()
+            || host.p(format!("/sys/class/net/{dev}/phy80211")).exists()
+    })
+}
+
+fn link_verdict(route_json: &str, wireless: impl Fn(&str) -> bool) -> Check {
+    let name = "network link";
+    let v: serde_json::Value = serde_json::from_str(route_json).unwrap_or_default();
+    let devs: Vec<String> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some(r.get("dev")?.as_str()?.to_string()))
+        .collect();
+    let Some(dev) = devs.first() else {
+        return c(
+            Level::Warn,
+            name,
+            "no default route, so jobs cannot reach GitHub",
+        );
+    };
+    if wireless(dev) {
+        c(
+            Level::Warn,
+            name,
+            format!(
+                "the default route goes over Wi-Fi ({dev}); runners and jobs work, but a dropped link breaks running jobs' downloads and the runners' connections to GitHub. A wired link is recommended"
+            ),
+        )
+    } else {
+        c(
+            Level::Ok,
+            name,
+            format!("default route over {dev}, not Wi-Fi"),
+        )
     }
 }
 
@@ -1576,7 +1661,7 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
                 Level::Ok,
                 &name,
                 format!(
-                    "service {unit} is {} ({}): on standby, offline on purpose, waiting for one of this host's seats (as many runners are online as jobs may run at once); the allocator starts it when a seat is for it",
+                    "service {unit} is {} ({}): on standby, offline on purpose, waiting for one of this host's seats (as many runners are online as jobs may run at once); runyard-master starts it when a seat is for it",
                     s.active, s.sub
                 ),
             )),
@@ -1674,6 +1759,21 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_is_a_warning_and_a_wired_link_is_ok() {
+        let r = r#"[{"dst":"default","gateway":"192.0.2.1","dev":"wlan0"}]"#;
+        let w = super::link_verdict(r, |d| d == "wlan0");
+        assert!(matches!(w.level, super::Level::Warn), "{}", w.detail);
+        assert!(
+            w.detail.contains("Wi-Fi (wlan0)") && w.detail.contains("wired link is recommended")
+        );
+        let e = r#"[{"dst":"default","gateway":"192.0.2.1","dev":"eth0"}]"#;
+        let o = super::link_verdict(e, |d| d == "wlan0");
+        assert!(matches!(o.level, super::Level::Ok), "{}", o.detail);
+        let n = super::link_verdict("[]", |_| false);
+        assert!(matches!(n.level, super::Level::Warn));
+    }
+
     #[test]
     fn a_healthy_runner_is_one_line_with_its_github_name_visibility_and_service() {
         let st = crate::ui::Style {

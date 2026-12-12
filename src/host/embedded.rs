@@ -23,8 +23,8 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-system.slice"),
     ),
     (
-        "runyard-balance.service",
-        include_str!("../../host/systemd/runyard-balance.service"),
+        "runyard-master.service",
+        include_str!("../../host/systemd/runyard-master.service"),
     ),
     (
         "runyard-cleanup.service",
@@ -47,12 +47,12 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-clock-boot.service"),
     ),
     (
-        "runyard-recover.service",
-        include_str!("../../host/systemd/runyard-recover.service"),
+        "runyard-wreck.service",
+        include_str!("../../host/systemd/runyard-wreck.service"),
     ),
     (
-        "runyard-recover.timer",
-        include_str!("../../host/systemd/runyard-recover.timer"),
+        "runyard-wreck.timer",
+        include_str!("../../host/systemd/runyard-wreck.timer"),
     ),
     (
         "runyard-runner-follow.service",
@@ -76,10 +76,32 @@ pub const UNITS: &[(&str, &str)] = &[
 pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-cleanup.timer", "runyard-cleanup.sh"),
     ("runyard-clock.timer", "runyard-clock.sh"),
-    ("runyard-recover.timer", "runyard-recover.sh"),
+    ("runyard-wreck.timer", "runyard-wreck.sh"),
     ("runyard-os-update.timer", "runyard-os-update.sh"),
     ("runyard-runner-follow.timer", "runyard-runner-follow.sh"),
-    ("runyard-balance.service", "runyard-balance.sh"),
+    ("runyard-master.service", "runyard-master.sh"),
+];
+
+/// The units of 0.18 and before that 0.19 renamed (runyard-balance became runyard-master,
+/// runyard-recover became runyard-wreck): (file name, contents, the entry point it runs). An
+/// update removes them; `host rollback` to a release that has their entry point and not the new
+/// one writes them back.
+pub const LEGACY_UNITS: &[(&str, &str, &str)] = &[
+    (
+        "runyard-balance.service",
+        include_str!("../../host/systemd/legacy/runyard-balance.service"),
+        "runyard-balance.sh",
+    ),
+    (
+        "runyard-recover.service",
+        include_str!("../../host/systemd/legacy/runyard-recover.service"),
+        "runyard-recover.sh",
+    ),
+    (
+        "runyard-recover.timer",
+        include_str!("../../host/systemd/legacy/runyard-recover.timer"),
+        "runyard-recover.sh",
+    ),
 ];
 
 /// The packages of packages.txt (comments and blank lines removed).

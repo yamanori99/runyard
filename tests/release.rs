@@ -122,20 +122,27 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
     let ra = h.p(&format!("opt/releases/{a}"));
     assert!(ra.join("bin/runyard").is_file());
     let want = format!(
-        "exec {} hook job-started \"$@\"",
-        h.p("opt/current/bin/runyard").display()
+        "exec {} job-started \"$@\"",
+        h.p("opt/current/bin/runyard-clerk").display()
     );
     assert!(
         read(&ra.join("hooks/job-started.sh")).contains(&want),
-        "one-line entry point that runs the program"
+        "one-line entry point that runs the program under its role's name"
     );
-    assert!(ra.join("maintenance/runyard-balance.sh").is_file());
+    assert!(ra.join("maintenance/runyard-master.sh").is_file());
+    for role in ["runyard-master", "runyard-wreck", "runyard-clerk"] {
+        assert_eq!(
+            fs::read_link(ra.join("bin").join(role)).ok(),
+            Some(std::path::PathBuf::from("runyard")),
+            "{role} is a link to the program of the release"
+        );
+    }
 
     let r = h.switch(&a);
     assert!(r.ok, "{}", r.err);
     assert!(h.p("opt/hooks").is_symlink() && h.p("opt/maintenance").is_symlink());
     assert_eq!(h.marker(), "aaaaaaa1111");
-    assert!(h.p("opt/maintenance/runyard-recover.sh").is_file());
+    assert!(h.p("opt/maintenance/runyard-wreck.sh").is_file());
     assert_eq!(
         h.dropin(),
         "# marker aaaaaaa1111",
@@ -246,7 +253,7 @@ fn a_shell_release_of_0_4_to_0_6_is_taken_over_and_can_be_rolled_back_to() {
     write(&h.p(&format!("{old}/hooks/job-started.sh")), "# shell hook");
     write(&h.p(&format!("{old}/commit")), "d1ce002\n");
     write(
-        &h.p(&format!("{old}/maintenance/runyard-recover.sh")),
+        &h.p(&format!("{old}/maintenance/runyard-wreck.sh")),
         "# recover",
     );
     write(
@@ -322,4 +329,24 @@ fn preflight_says_why_it_stops() {
     );
     let (ok, _, calls) = pre(&["--network", "github.com"], &[("FAKE_CURL_OK_AFTER", "2")]);
     assert!(ok && calls == 2, "a short glitch is retried: {calls}");
+}
+
+#[test]
+fn a_release_whose_role_link_points_elsewhere_is_not_switched_to() {
+    let h = Host::new("links");
+    let a = h.stage("ccccccc3333");
+    let link = h.p(&format!("opt/releases/{a}/bin/runyard-master"));
+    fs::remove_file(&link).unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("/bin/sh", &link).unwrap_or_else(|e| panic!("{e}"));
+    let r = h.switch(&a);
+    assert!(
+        !r.ok,
+        "switched to a release whose runyard-master is /bin/sh"
+    );
+    assert!(
+        r.err.contains("runyard-master") && r.err.contains("not to runyard"),
+        "{}",
+        r.err
+    );
+    assert!(!h.p("opt/current").exists(), "nothing was switched");
 }

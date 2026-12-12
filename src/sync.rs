@@ -5,7 +5,7 @@
 //! one ssh session (so sudo asks for the password once per host):
 //!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
 //!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
-//!      go offline first, a runner with a job keeps it until the job ends (host/balance.rs),
+//!      go offline first, a runner with a job keeps it until the job ends (host/master.rs),
 //!   2. runners the file does not declare are removed, but only while idle (`remove --idle-only`:
 //!      a runner in the middle of a job is kept and removed by a later sync),
 //!   3. repositories whose runners differ from the declared count (`add --count`, which also
@@ -139,6 +139,7 @@ fn value_text(k: &Key, v: &toml::Value) -> Result<String, String> {
 /// Read and check a declaration.
 pub fn parse(text: &str) -> Result<Fleet, String> {
     let f: FileDecl = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut warnings: Vec<String> = vec![];
     if f.hosts.is_empty() {
         return Err("no [hosts.<name>] table: the file must name the hosts it manages".into());
     }
@@ -157,6 +158,13 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
                 format!("[hosts.{name}.config]")
             };
             for (k, v) in c {
+                if let Some((n, _, why)) = config::retired(k) {
+                    let w = format!("{at}: {n} is {why}; it is ignored, remove it");
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                    continue;
+                }
                 let key = config::key(k).map_err(|e| format!("{at}: {e}"))?;
                 let val = value_text(key, v).map_err(|e| format!("{at}: {e}"))?;
                 cfg.retain(|(x, _)| x.name != key.name);
@@ -199,7 +207,6 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
         });
     }
     let mut repos: Vec<RepoSpec> = vec![];
-    let mut warnings: Vec<String> = vec![];
     for r in &f.repo {
         let target = Target::parse(&r.name, false).map_err(|_| {
             format!(
@@ -938,6 +945,8 @@ pub struct Opts {
     pub follow: bool,
     pub cancel: bool,
     pub wait_timeout: u64,
+    /// Do not fetch the configuration repository first (the checks use what was fetched before).
+    pub no_fetch: bool,
 }
 
 struct Live<'a> {
@@ -1071,8 +1080,31 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let st = Style::detect();
     let (file, mut fleet) = load(o)?;
     println!("{}", st.bold(&format!("sync from {}", file.display())));
-    if uncommitted(&file) {
-        st.warn("the file has changes that are not committed (they are used anyway)");
+    match crate::confrepo::look(&file, !o.no_fetch) {
+        Some(facts) => {
+            let (stop, note) = crate::confrepo::verdict(&facts);
+            if o.no_fetch {
+                st.warn("not fetched (--no-fetch): the checks below use what was fetched before");
+            }
+            for n in &note {
+                st.warn(n);
+            }
+            if !stop.is_empty() {
+                for s in &stop {
+                    st.fail(s);
+                }
+                println!("nothing was changed");
+                return Ok(1);
+            }
+        }
+        None => {
+            if uncommitted(&file) {
+                st.warn("the file has changes that are not committed (they are used anyway)");
+            }
+            st.warn(
+                "the declaration is not in a git repository with a remote named origin, so whether it is up to date was not checked",
+            );
+        }
     }
     for w in &fleet.warnings {
         st.warn(w);
@@ -1584,7 +1616,7 @@ mod tests {
 
     const FILE: &str = r#"
 [hosts.host-a]
-config = { max-concurrent-jobs = 3, pause-when-full = true }
+config = { max-concurrent-jobs = 3, min-free-gib = 20 }
 
 [hosts.host-b]
 
@@ -1731,9 +1763,21 @@ name = "other/old"
     }
 
     #[test]
+    fn a_retired_setting_is_ignored_with_a_warning() {
+        let f = parse(
+            "[defaults]\nconfig = { max-concurrent-jobs = 2, pause-when-full = true, slot-wait-seconds = 60 }\n[hosts.a]\n",
+        )
+        .unwrap();
+        assert_eq!(f.hosts[0].config.len(), 1);
+        assert_eq!(f.warnings.len(), 2, "{:?}", f.warnings);
+        assert!(f.warnings[0].contains("pause-when-full is retired in 0.19"));
+        assert!(f.warnings[1].contains("slot-wait-seconds is retired in 0.19"));
+    }
+
+    #[test]
     fn defaults_apply_to_every_host_and_a_host_overrides_them() {
         let f = parse(
-            "[defaults]\nconfig = { max-concurrent-jobs = 2, slot-wait-seconds = 30 }\n\
+            "[defaults]\nconfig = { max-concurrent-jobs = 2, min-free-gib = 30 }\n\
              [hosts.a]\nconfig = { max-concurrent-jobs = 4 }\n[hosts.b]\n",
         )
         .unwrap();
@@ -1745,7 +1789,7 @@ name = "other/old"
                 .map(|(_, v)| v.clone())
         };
         assert_eq!(get(0, "max-concurrent-jobs").as_deref(), Some("4"));
-        assert_eq!(get(0, "slot-wait-seconds").as_deref(), Some("30"));
+        assert_eq!(get(0, "min-free-gib").as_deref(), Some("30"));
         assert_eq!(get(1, "max-concurrent-jobs").as_deref(), Some("2"));
         assert_eq!(f.hosts[0].config.len(), 2);
         let e = parse("[defaults]\nconfig = { max-concurrent-jobs = 99 }\n[hosts.a]\n")
@@ -1778,9 +1822,9 @@ name = "other/old"
                     to: "3".into()
                 },
                 Step::Config {
-                    key: "pause-when-full",
-                    from: "on".into(),
-                    to: "on".into()
+                    key: "min-free-gib",
+                    from: "20".into(),
+                    to: "20".into()
                 },
             ]
             .into_iter()

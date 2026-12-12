@@ -506,7 +506,7 @@ pub enum Swapped {
     Failed(String),
 }
 
-/// Swap one runner to `t`. The caller holds the balance lock (the allocator starts no runner
+/// Swap one runner to `t`. The caller holds the lock of runyard-master (runyard-master starts no runner
 /// meanwhile). `test`: start it and require it to stay up; it goes back to its files if not.
 fn swap_one(
     p: &Paths,
@@ -579,7 +579,7 @@ pub fn follow(o: &FollowOpts) -> i32 {
 }
 
 fn follow_in(p: &Paths, o: &FollowOpts, out: &mut dyn Out) -> Result<(), String> {
-    if super::balance::maintenance(p) {
+    if super::master::maintenance(p) {
         out.line("an update or OS maintenance runs; checking again next hour");
         return Ok(());
     }
@@ -606,8 +606,8 @@ fn follow_in(p: &Paths, o: &FollowOpts, out: &mut dyn Out) -> Result<(), String>
             t = latest;
         }
     }
-    let Some(_l) = super::balance::lock(p, true) else {
-        return Err("cannot take the balance lock".into());
+    let Some(_l) = super::master::lock(p, true) else {
+        return Err("cannot take the lock of runyard-master".into());
     };
     let all = runners(p);
     let todo = order(&all, t.version);

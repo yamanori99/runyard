@@ -22,7 +22,7 @@ fn host(name: &str) -> Sandbox {
         ("RUNYARD_DRAIN_DIR", "state"),
         ("RUNYARD_DRAIN_LEGACY_DIR", "legacy"),
         ("RUNYARD_LOCK", "bootstrap.pid"),
-        ("RUNYARD_BALANCE_LOCK", "balance.lock"),
+        ("RUNYARD_MASTER_LOCK", "balance.lock"),
         ("RUNYARD_OS_DIR", "os"),
         ("RUNYARD_LOG_DIR", "logs"),
         ("RUNYARD_UPDATE_RESULT", "result"),
@@ -224,7 +224,7 @@ fn after_kill_9_the_recover_check_brings_the_runners_back() {
         !running_b(&s) && s.exists("state/drained"),
         "b should be left stopped with the state kept"
     );
-    let r = host_run(&s, &["host", "recover"]);
+    let r = host_run(&s, &["host", "wreck"]);
     assert!(
         all_running(&s) && no_state(&s) && r.out.contains("left stopped by an interrupted update"),
         "{}",
@@ -296,7 +296,7 @@ fn a_running_update_is_not_a_leftover() {
     s.set("busy", "gha-a\n");
     let mut c = start(&s, "0");
     sleep(Duration::from_secs(1));
-    let r = host_run(&s, &["host", "recover"]);
+    let r = host_run(&s, &["host", "wreck"]);
     assert!(r.out.is_empty() && !running_b(&s), "{}", r.out);
     s.set("busy", "");
     let _ = code(&mut c);
@@ -338,12 +338,12 @@ fn an_update_of_the_shell_version_still_drains() {
     );
     s.set("state/drained", "actions.runner.b\n");
     s.set("active", "actions.runner.a\n");
-    let r = host_run(&s, &["host", "recover"]);
+    let r = host_run(&s, &["host", "wreck"]);
     let left_alone = r.out.is_empty() && !running_b(&s);
     let _ = o.kill();
     let _ = o.wait();
     assert!(left_alone, "the old update was not left alone: {}", r.out);
-    let r = host_run(&s, &["host", "recover"]);
+    let r = host_run(&s, &["host", "wreck"]);
     assert!(
         all_running(&s) && no_state(&s) && r.out.contains("left stopped by an interrupted update"),
         "{}",
@@ -364,9 +364,15 @@ fn rollback_to_the_shell_release_drains_first() {
     }
     let old = "releases/20261211T000000Z-d1ce002";
     s.set(&format!("opt/{old}/hooks/job-started.sh"), "# shell hook\n");
+    // a release of before 0.19: runyard-balance and runyard-recover, not runyard-master and
+    // runyard-wreck
     s.set(
         &format!("opt/{old}/maintenance/runyard-recover.sh"),
         "# recover\n",
+    );
+    s.set(
+        &format!("opt/{old}/maintenance/runyard-balance.sh"),
+        "# balance\n",
     );
     s.mkdir(&format!("opt/{old}/systemd"));
     s.mkdir("systemd");
@@ -393,7 +399,7 @@ fn rollback_to_the_shell_release_drains_first() {
     assert!(sw.ok(), "{}", sw.out);
     s.set(
         "active",
-        "actions.runner.a\nactions.runner.b\nrunyard-balance.service\n",
+        "actions.runner.a\nactions.runner.b\nrunyard-master.service\n",
     );
     s.set("busy", "gha-a\n");
     let fake = s.p("busy");
@@ -406,7 +412,7 @@ fn rollback_to_the_shell_release_drains_first() {
     let rest: String = s
         .get("active")
         .lines()
-        .filter(|l| *l != "runyard-balance.service")
+        .filter(|l| *l != "runyard-master.service")
         .map(|l| format!("{l}\n"))
         .collect();
     s.set("active", &rest);
@@ -419,6 +425,17 @@ fn rollback_to_the_shell_release_drains_first() {
     );
     let current = std::fs::read_link(s.p("opt/current")).unwrap_or_default();
     assert_eq!(current.to_string_lossy(), old);
+    for unit in [
+        "runyard-balance.service",
+        "runyard-recover.service",
+        "runyard-recover.timer",
+    ] {
+        assert!(
+            s.p(&format!("systemd/{unit}")).is_file(),
+            "{unit} of the release in use was put back: {}",
+            r.out
+        );
+    }
     assert!(all_running(&s) && no_state(&s));
     let logs: String = std::fs::read_dir(s.p("logs"))
         .map(|d| {
@@ -428,10 +445,7 @@ fn rollback_to_the_shell_release_drains_first() {
                 .collect()
         })
         .unwrap_or_default();
-    assert!(
-        logs.contains("turned off runyard-balance.service"),
-        "{logs}"
-    );
+    assert!(logs.contains("turned off runyard-master.service"), "{logs}");
 }
 
 #[test]

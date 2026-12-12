@@ -49,15 +49,6 @@ pub const KEYS: &[Key] = &[
         about: "jobs that may run at the same time on this host, over all instances (0 = no limit)",
     },
     Key {
-        name: "slot-wait-seconds",
-        var: "RUNYARD_SLOT_WAIT_SECONDS",
-        default: "60",
-        min: 0,
-        max: 3600,
-        kind: Kind::Number,
-        about: "how long a job waits for a free slot before it is refused (runners are online only with a free slot)",
-    },
-    Key {
         name: "min-free-gib",
         var: "RUNYARD_MIN_FREE_GIB",
         default: "20",
@@ -65,15 +56,6 @@ pub const KEYS: &[Key] = &[
         max: 10000,
         kind: Kind::Number,
         about: "free disk space (GiB) a job needs to start",
-    },
-    Key {
-        name: "pause-when-full",
-        var: "RUNYARD_PAUSE_WHEN_FULL",
-        default: "on",
-        min: 0,
-        max: 0,
-        kind: Kind::OnOff,
-        about: "a runner is online on GitHub only while it has a free job slot (others wait offline and take turns), so a job never waits on this host",
     },
     Key {
         name: "memory-per-job",
@@ -159,7 +141,33 @@ fn labels_ok(v: &str) -> bool {
         })
 }
 
+/// Settings that no longer exist: (name, variable, why). A file or declaration that still has one
+/// is read without it; `doctor` warns, the update removes the line, `sync` says so.
+pub const RETIRED: &[(&str, &str, &str)] = &[
+    (
+        "slot-wait-seconds",
+        "RUNYARD_SLOT_WAIT_SECONDS",
+        "retired in 0.19: a runner is online only while it holds a seat, so a job never waits for one",
+    ),
+    (
+        "pause-when-full",
+        "RUNYARD_PAUSE_WHEN_FULL",
+        "retired in 0.19: seats are how the limit is kept, always (max-concurrent-jobs 0 for no limit)",
+    ),
+];
+
+/// The retired setting of this name or variable, with why.
+pub fn retired(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    RETIRED
+        .iter()
+        .find(|(n, v, _)| *n == name || *v == name)
+        .copied()
+}
+
 pub fn key(name: &str) -> Result<&'static Key, String> {
+    if let Some((n, _, why)) = retired(name) {
+        return Err(format!("{n} is {why}"));
+    }
     KEYS.iter()
         .find(|k| k.name == name || k.var == name)
         .ok_or_else(|| {
@@ -168,6 +176,20 @@ pub fn key(name: &str) -> Result<&'static Key, String> {
                 KEYS.iter().map(|k| k.name).collect::<Vec<_>>().join(", ")
             )
         })
+}
+
+/// The settings file without a line for `var`.
+pub fn without(text: &str, var: &str) -> String {
+    let prefix = format!("{var}=");
+    let mut out: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with(&prefix))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if !text.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
+    out
 }
 
 /// The value to write, checked (and normalized).
@@ -388,7 +410,7 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
         if host.is_fake() {
             return Ok(0);
         }
-        // the allocator would pick the lists up within 10 minutes; a change to what jobs may
+        // runyard-master would pick the lists up within 10 minutes; a change to what jobs may
         // reach is tried out now, and runners stay offline if it does not hold
         let p = crate::host::Paths::get();
         return Ok(

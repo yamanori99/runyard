@@ -1,10 +1,10 @@
-//! The allocator: it gives this host's seats (job slots) to its runners. It is the only process
+//! runyard-master: it gives this host's seats (job slots) to its runners. It is the only process
 //! that waits for seats; a runner without one is on standby, its unit stopped (seats.rs).
 //!
 //! Every POLL seconds:
 //!
 //! - A free seat goes to a runner on standby, in the order of runyard_sched::seats::ranked (with
-//!   the demand: repositories with jobs queued first). The allocator keeps the seat for it (a
+//!   the demand: repositories with jobs queued first). runyard-master keeps the seat for it (a
 //!   grant) and starts its unit; the unit's ExecCondition takes the seat.
 //! - With every seat taken, runyard_sched::seats::decide may move one: from an idle runner to a
 //!   runner on standby of a repository that needs it (the demand: queued jobs; without it, what
@@ -35,7 +35,7 @@ pub fn paused_file(p: &Paths) -> PathBuf {
 }
 
 pub fn lock_file(p: &Paths) -> PathBuf {
-    p.balance_lock.clone()
+    p.master_lock.clone()
 }
 
 /// The paused units and since when (unix seconds).
@@ -100,14 +100,11 @@ pub fn maintenance(p: &Paths) -> bool {
         || super::osupdate::rebooting(p)
 }
 
-/// Seats apply (pause-when-full on, the default, and a limit on concurrent jobs): the limit.
+/// Seats apply (a limit on concurrent jobs): the limit. Seats are the only way the limit is kept
+/// (0.19); before, job slots (flock, hooks) kept it too, and pause-when-full off left them alone.
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
-    let on = conf
-        .values
-        .get("RUNYARD_PAUSE_WHEN_FULL")
-        .is_none_or(|v| v != "off");
     let max = crate::slots::limit(conf).unwrap_or(2);
-    (on && max > 0).then_some(max)
+    (max > 0).then_some(max)
 }
 
 /// Start the paused runners (those still enabled) and clear the list.
@@ -432,13 +429,13 @@ impl Out for Quiet {
     fn line(&mut self, _: &str) {}
 }
 
-/// runyard-balance.service: look every 2 s. On a signal, the paused runners are started
+/// runyard-master.service: look every 2 s. On a signal, the paused runners are started
 /// before the loop ends (unless an update runs: its restore starts them).
 pub fn main(once: bool) -> i32 {
     super::guard_signals();
     let p = Paths::get();
-    let poll = super::secs_or("RUNYARD_BALANCE_POLL", 2.0);
-    let mut out = super::maint::Prefixed("runyard-balance: ");
+    let poll = super::secs_or("RUNYARD_MASTER_POLL", 2.0);
+    let mut out = super::maint::Prefixed("runyard-master: ");
     let mut turns = Turns::default();
     loop {
         network(&p, &mut turns, &mut out);
@@ -453,19 +450,19 @@ pub fn main(once: bool) -> i32 {
     0
 }
 
-/// For runyard-recover.timer (every 2 minutes, not during an update or OS maintenance):
+/// For runyard-wreck.timer (every 2 minutes, not during an update or OS maintenance):
 ///
-/// - The allocator is the only one that starts runners on standby. If it is not running (it
+/// - runyard-master is the only one that starts runners on standby. If it is not running (it
 ///   failed past its restarts, or was stopped and the host is not in maintenance), runners on
 ///   standby would stay offline: it is started again, and the journal says so.
 /// - Paused runners of before 0.8.0 while it is not running would stay offline: start them.
-pub fn recover(p: &Paths, out: &mut dyn Out) {
+pub fn revive(p: &Paths, out: &mut dyn Out) {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-    let installed = sys::capture("systemctl", &["is-enabled", "runyard-balance.service"]).ok;
+    let installed = sys::capture("systemctl", &["is-enabled", "runyard-master.service"]).ok;
     if installed
         && enabled(&conf).is_some()
         && !maintenance(p)
-        && !sys::capture("systemctl", &["is-active", "-q", "runyard-balance.service"]).ok
+        && !sys::capture("systemctl", &["is-active", "-q", "runyard-master.service"]).ok
     {
         let state = sys::capture(
             "systemctl",
@@ -474,29 +471,29 @@ pub fn recover(p: &Paths, out: &mut dyn Out) {
                 "-p",
                 "ActiveState",
                 "--value",
-                "runyard-balance.service",
+                "runyard-master.service",
             ],
         )
         .stdout
         .trim()
         .to_string();
-        let _ = sys::capture("systemctl", &["reset-failed", "runyard-balance.service"]);
+        let _ = sys::capture("systemctl", &["reset-failed", "runyard-master.service"]);
         let started = sys::capture(
             "systemctl",
-            &["--no-block", "start", "runyard-balance.service"],
+            &["--no-block", "start", "runyard-master.service"],
         )
         .ok;
         out.line(&format!(
-            "runyard-balance.service was not running ({state}); {}: runners on standby go online only through it",
+            "runyard-master.service was not running ({state}); {}: runners on standby go online only through it",
             if started { "started it" } else { "could not start it" }
         ));
     }
     if paused(p).is_empty()
-        || sys::capture("systemctl", &["is-active", "-q", "runyard-balance.service"]).ok
+        || sys::capture("systemctl", &["is-active", "-q", "runyard-master.service"]).ok
     {
         return;
     }
     let Some(_l) = lock(p, false) else { return };
     drain::thaw_single(p, out);
-    resume_all(p, "runyard-balance.service is not running", out);
+    resume_all(p, "runyard-master.service is not running", out);
 }

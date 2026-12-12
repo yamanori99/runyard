@@ -1,7 +1,7 @@
-//! Seats and the allocator (src/host/seats.rs, src/host/balance.rs): a runner is online only
+//! Seats and runyard-master (src/host/seats.rs, src/host/master.rs): a runner is online only
 //! while it holds one of `max-concurrent-jobs` seats. `host seat-check` (the runner unit's
 //! ExecCondition) takes a seat at once or leaves the runner on standby (exit 1: systemd skips the
-//! start); nothing waits in it. The allocator starts a runner on standby when a seat is free for it
+//! start); nothing waits in it. runyard-master starts a runner on standby when a seat is free for it
 //! (a grant), moves an idle runner's seat to a repository that needs it (safe stop, then standby)
 //! and never takes a busy runner's. Nothing is claimed during an update. The stand-in systemctl
 //! keeps unit states in $FAKE/states (testkit).
@@ -30,7 +30,7 @@ impl S {
             ("RUNYARD_DRAIN_DIR", "var/maintenance"),
             ("RUNYARD_DRAIN_LEGACY_DIR", "legacy"),
             ("RUNYARD_LOCK", "bootstrap.pid"),
-            ("RUNYARD_BALANCE_LOCK", "balance.lock"),
+            ("RUNYARD_MASTER_LOCK", "balance.lock"),
             ("RUNYARD_OS_DIR", "os"),
             ("RUNYARD_CONF", "conf"),
             ("RUNYARD_SEAT_DIR", "seats"),
@@ -102,7 +102,7 @@ impl S {
         v.sort();
         v.join(" ")
     }
-    fn balance(&self, extra: &[(&str, &str)]) -> Run {
+    fn master(&self, extra: &[(&str, &str)]) -> Run {
         self.s.run(BIN, &["host", "balance", "--once"], extra)
     }
     /// The verbs of start, stop and freeze in the log, in order.
@@ -137,13 +137,13 @@ fn seats_go_to_the_first_runners_and_the_others_stand_by() {
 }
 
 #[test]
-fn the_allocator_starts_a_runner_on_standby_when_a_seat_is_free() {
+fn runyard_master_starts_a_runner_on_standby_when_a_seat_is_free() {
     let s = S::new("free");
     s.gate("a-1");
     s.gate("b-1");
     s.gate("c-1");
     s.state("a-1", "inactive");
-    let r = s.balance(&[]);
+    let r = s.master(&[]);
     assert!(s.logged(&format!("start {}", u("c-1"))), "{}", r.out);
     assert!(r.out.contains("takes a free job slot"), "{}", r.out);
     assert!(s.gate("c-1").ok(), "the granted runner takes its seat");
@@ -160,7 +160,7 @@ fn a_free_seat_goes_to_a_repository_with_no_runner_online() {
     s.gate("c-1");
     assert!(s.standing_by("a-2") && s.standing_by("c-1"));
     s.state("b-1", "inactive");
-    s.balance(&[]);
+    s.master(&[]);
     assert!(
         s.logged(&format!("start {}", u("c-1"))) && !s.logged(&format!("start {}", u("a-2"))),
         "c (no runner online) before the earlier one of a"
@@ -175,7 +175,7 @@ fn a_granted_seat_is_not_taken_by_a_runner_started_by_hand() {
     s.gate("c-1");
     s.gate("d-1");
     s.state("a-1", "inactive");
-    s.balance(&[]);
+    s.master(&[]);
     let first = if s.logged(&format!("start {}", u("c-1"))) {
         "c-1"
     } else {
@@ -224,8 +224,8 @@ fn no_runner_goes_online_without_the_disk_space_a_job_needs() {
         "{}",
         r.out
     );
-    // the allocator does not start a runner for the free slot either, and says why once
-    let r = s.balance(&[]);
+    // runyard-master does not start a runner for the free slot either, and says why once
+    let r = s.master(&[]);
     assert!(
         !s.logged(&format!("start {}", u("a-1"))),
         "{}",
@@ -261,12 +261,13 @@ fn no_seat_is_given_during_an_update() {
 }
 
 #[test]
-fn without_a_limit_or_pausing_every_runner_goes_online() {
+fn without_a_limit_every_runner_goes_online() {
+    // pause-when-full, retired in 0.19, no longer turns seats off: the limit holds
     let s = S::new("settings");
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_PAUSE_WHEN_FULL=off\n");
     assert!(
-        s.gate("a-1").ok() && s.gate("b-1").ok(),
-        "pause-when-full off"
+        s.gate("a-1").ok() && !s.gate("b-1").ok(),
+        "pause-when-full off is ignored"
     );
     let s = S::new("nolimit");
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");
@@ -302,7 +303,7 @@ fn a_lowered_limit_cuts_no_job() {
     }
     s.s.set("busy", "gha-a-1\n");
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\n");
-    let r = s.balance(&[]);
+    let r = s.master(&[]);
     assert_eq!(s.verbs(), "freeze stop", "the safe way: frozen, stopped");
     assert!(
         r.out
@@ -310,7 +311,7 @@ fn a_lowered_limit_cuts_no_job() {
         "{}",
         r.out
     );
-    s.balance(&[]);
+    s.master(&[]);
     assert_eq!(
         s.seated(),
         "a-1",
@@ -319,11 +320,11 @@ fn a_lowered_limit_cuts_no_job() {
     assert!(s.standing_by("b-1") && s.standing_by("c-1"));
     assert!(!s.s.get("log").contains(&u("a-1")));
     s.s.set("busy", "");
-    s.balance(&[]);
+    s.master(&[]);
     assert_eq!(s.seated(), "a-1", "at the limit nothing more is stopped");
     assert!(!s.s.get("log").contains(&u("a-1")));
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=2\n");
-    s.balance(&[]);
+    s.master(&[]);
     assert!(
         s.logged(&format!("start {}", u("b-1"))) || s.logged(&format!("start {}", u("c-1"))),
         "the limit raised again: a runner on standby is started"
@@ -338,9 +339,9 @@ fn turns_give_an_idle_runners_seat_to_a_busy_repository() {
     s.gate("b-2");
     s.s.set("busy", "gha-b-1\n");
     // idle for less than the dwell (longer than any machine's uptime)
-    s.balance(&[("RUNYARD_SEAT_DWELL", "999999999")]);
+    s.master(&[("RUNYARD_SEAT_DWELL", "999999999")]);
     assert!(!s.s.get("log").lines().any(|l| l.starts_with("stop")));
-    let r = s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    let r = s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert_eq!(s.verbs(), "freeze stop start");
     assert!(
         r.out.contains(&format!("{} had no job for", u("a-1")))
@@ -369,10 +370,10 @@ fn a_runner_on_standby_for_a_week_gets_a_seat_so_that_github_keeps_it() {
     s.gate("a-2");
     s.seen("a-2", 6);
     // a-2 has an idle runner of its own online: turns would not move a seat to it
-    s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(!s.s.get("log").lines().any(|l| l.starts_with("stop")));
     s.seen("a-2", 8);
-    let r = s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    let r = s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(
         r.out.contains(&format!(
             "gave its seat to {}, which has not been online for 8 days (GitHub removes a runner after 14 days offline)",
@@ -384,7 +385,7 @@ fn a_runner_on_standby_for_a_week_gets_a_seat_so_that_github_keeps_it() {
     assert!(s.logged(&format!("start {}", u("a-2"))));
     assert!(s.gate("a-2").ok());
     // once online, it is seen again
-    s.balance(&[("RUNYARD_SEAT_DWELL", "999999999")]);
+    s.master(&[("RUNYARD_SEAT_DWELL", "999999999")]);
     let t: u64 =
         s.s.get(&format!("var/seen/{}", u("a-2")))
             .trim()
@@ -402,7 +403,7 @@ fn no_seat_moves_to_a_repository_that_has_an_idle_runner_online() {
     s.gate("a-1");
     s.gate("b-1");
     s.gate("a-2");
-    s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(!s.s.get("log").lines().any(|l| l.starts_with("stop")));
 }
 
@@ -414,7 +415,7 @@ fn a_runner_handed_a_job_while_frozen_keeps_its_seat() {
     s.gate("b-2");
     s.s.set("busy", "gha-b-1\n");
     s.s.set("announce-on-freeze", &format!("{}\n", u("a-1")));
-    s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
+    s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(s.logged(&format!("thaw {}", u("a-1"))));
     assert!(!s.logged(&format!("stop {}", u("a-1"))));
     assert!(!s.logged(&format!("start {}", u("b-2"))));
@@ -425,6 +426,6 @@ fn runners_paused_by_0_7_are_started_again() {
     let s = S::new("migration");
     s.state("a-1", "inactive");
     s.s.set("var/paused", &format!("{} 1700000000\n", u("a-1")));
-    s.balance(&[]);
+    s.master(&[]);
     assert!(s.logged(&format!("start {}", u("a-1"))) && !s.s.exists("var/paused"));
 }

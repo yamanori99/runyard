@@ -1,7 +1,7 @@
 //! Inside a runner's unit, its job apart from its listener (0.18).
 //!
 //! The runner unit delegates its cgroup (Delegate=yes) and systemd starts the listener in the
-//! subgroup `listener` (DelegateSubgroup=listener). The allocator, as root, keeps a subgroup
+//! subgroup `listener` (DelegateSubgroup=listener). runyard-master, as root, keeps a subgroup
 //! `job` and moves into it, every look, whatever the listener started (Runner.Worker and all the
 //! job's processes, also those that left their parents). So:
 //!
@@ -15,7 +15,7 @@
 //!
 //! The job cannot change any of this: the unit's cgroup files are read-only inside it
 //! (ProtectControlGroups=yes), and `job` belongs to root. A process the job starts before the
-//! allocator's next look (within 2 s) is in `listener` until then, still under the unit's
+//! runyard-master's next look (within 2 s) is in `listener` until then, still under the unit's
 //! limits.
 
 use super::share::{to_stop, unit_cgroup};

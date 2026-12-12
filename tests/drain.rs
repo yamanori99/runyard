@@ -70,7 +70,7 @@ impl Host {
             .env("RUNYARD_DRAIN_DIR", self.p("run"))
             .env("RUNYARD_DRAIN_LEGACY_DIR", self.p("legacy"))
             .env("RUNYARD_VAR", self.p("var"))
-            .env("RUNYARD_BALANCE_LOCK", self.p("balance.lock"))
+            .env("RUNYARD_MASTER_LOCK", self.p("balance.lock"))
             .env("RUNYARD_LOCK", self.p("bootstrap.pid"))
             .env("RUNYARD_OS_DIR", self.p("os"))
             .env("RUNYARD_DRAIN_POLL", "0.2")
@@ -291,31 +291,31 @@ fn recover_thaws_a_runner_left_frozen_by_a_killed_drain() {
     h.set("run/frozen", "actions.runner.a\n");
     h.set("run/state", "updating since 2000-01-01 pid 999999 1\n");
     h.set("run/drained", "");
-    let _ = h.run(&["host", "recover"], &[]);
+    let _ = h.run(&["host", "wreck"], &[]);
     assert!(h.get("log").contains("thaw actions.runner.a"));
     assert!(h.empty("frozen-units"));
 }
 
 #[test]
-fn recover_starts_the_allocator_when_it_is_not_running() {
-    let h = Host::new("allocator");
-    h.set("enabled", "runyard-balance.service\n");
-    let r = h.run(&["host", "recover"], &[]);
+fn wreck_starts_runyard_master_when_it_is_not_running() {
+    let h = Host::new("master");
+    h.set("enabled", "runyard-master.service\n");
+    let r = h.run(&["host", "wreck"], &[]);
     assert!(
-        h.get("log").contains("start runyard-balance.service"),
+        h.get("log").contains("start runyard-master.service"),
         "{}\n{}",
         h.get("log"),
         r.out
     );
     assert!(
-        r.out.contains("runyard-balance.service was not running"),
+        r.out.contains("runyard-master.service was not running"),
         "{}",
         r.out
     );
     // running: left alone
     h.set("log", "");
-    let _ = h.run(&["host", "recover"], &[]);
-    assert!(!h.get("log").contains("start runyard-balance.service"));
+    let _ = h.run(&["host", "wreck"], &[]);
+    assert!(!h.get("log").contains("start runyard-master.service"));
 }
 
 // ---- frozen units and stops (first real host, systemd 259, 2026-12-11) ----
@@ -399,7 +399,7 @@ fn restore_thaws_a_runner_frozen_by_anything() {
 fn the_recover_timer_thaws_a_frozen_runner_when_no_drain_is_under_way() {
     let h = Host::new("recover-thaw");
     h.set("frozen-units", "actions.runner.b\n");
-    let _ = h.run(&["host", "recover"], &[]);
+    let _ = h.run(&["host", "wreck"], &[]);
     assert!(h.get("log").contains("thaw actions.runner.b"));
     assert!(h.empty("frozen-units"));
 }

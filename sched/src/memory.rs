@@ -120,7 +120,7 @@ pub const STEP: u64 = 512 * MIB;
 /// Changes of memory.high smaller than this are not made.
 pub const SLACK: u64 = 64 * MIB;
 
-/// A running job (an online runner) as the allocator sees it.
+/// A running job (an online runner) as runyard-master sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub unit: String,

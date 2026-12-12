@@ -9,7 +9,7 @@
 //! - unattended-upgrades keeps installing security updates daily but never reboots (bootstrap
 //!   sets Unattended-Upgrade::Automatic-Reboot "false"); while it runs, the cycle waits for the
 //!   next 15-minute check instead of fighting it for the dpkg lock.
-//! - After a reboot, runyard-recover.timer checks that every enabled runner came back and
+//! - After a reboot, runyard-wreck.timer checks that every enabled runner came back and
 //!   records the result.
 //! - Firmware (fwupd) is left to the admin.
 //!
@@ -209,7 +209,7 @@ pub fn rebooting(p: &Paths) -> bool {
     pending(p).is_some_and(|(b, t)| b == boot_id() && now() - t < 600)
 }
 
-/// For the recover timer: after the reboot, check that every enabled runner came back, and
+/// For runyard-wreck.timer: after the reboot, check that every enabled runner came back, and
 /// record it. A reboot that did not happen within 10 minutes is recorded as failed (the
 /// runners are started again by the recover check).
 pub fn after_boot(p: &Paths, out: &mut dyn Out) {

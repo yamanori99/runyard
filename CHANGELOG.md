@@ -2,6 +2,27 @@
 
 All notable changes to runyard are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). Only releases are listed; changes between releases are in the pull requests.
 
+## [0.19.0] - 2026-12-12
+
+### Changed
+
+- The limit on jobs that run at once is kept by the seats alone. The job slots of before (a holder process per job and a lock file under `/var/lib/runyard/slots`) are gone: only a runner that holds a seat is online, so a job reaches only such a runner. The job-started hook still checks that its runner holds a seat, and refuses the job with the reason if it does not.
+- The settings `slot-wait-seconds` and `pause-when-full` are retired: the update removes them from `/etc/runyard/runyard.conf`, `config set` refuses them, `doctor` warns while they are still there, and `sync` ignores them with a warning.
+- The processes of runyard carry the name of their role, so that `ps`, `top` and the journal tell them apart: `runyard-master` (gives the seats, checks the job network, shares memory; was `runyard host balance`), `runyard-wreck` (starts what an interrupted update or a crash left stopped; was `runyard host recover`) and `runyard-clerk` (the job hooks). They are links to the program in each release. `host balance` and `host recover` are still accepted.
+- The units are renamed to match: `runyard-balance.service` is `runyard-master.service`, `runyard-recover.service` and `.timer` are `runyard-wreck.service` and `.timer`.
+- `sync` first fetches the configuration repository and stops, changing nothing, when the checkout is behind origin's default branch, has changes that are not committed, follows another branch, or when another branch of origin changes the declaration in a way the default branch does not have. It never pulls, merges, commits or pushes. `--no-fetch` skips the fetch.
+- `doctor` warns while the default route goes over Wi-Fi, and recommends a wired link.
+- The job-started hook names runyard, its version and commit, and the host at the top of what it writes into the job's log.
+
+### Upgrading
+
+- `runyard update`, then `runyard update --host <host>`. The update removes the old units and starts the new ones, and removes the job-slot directories and the retired settings. `sudo runyard host rollback` to 0.18 puts the units of 0.18 back.
+- If your declaration file sets `slot-wait-seconds` or `pause-when-full`, remove them.
+- If `sync` stops because of the configuration repository, it says which git command fixes it.
+
+### Verification
+
+- The real-systemd test (Ubuntu 26.04, systemd 259) runs the job hooks inside a runner's unit through the new entry points, and checks that a hook outside a runner's unit is refused. The renaming of the units during an update and the condition that skips the new units under a 0.18 release have not run on a real systemd.
 ## [0.18.3] - 2026-12-12
 
 ### Fixed
@@ -104,6 +125,7 @@ The first release. runyard is experimental: see the README for what has and has 
 - Development builds only when asked for (`--dev`); `runyard --version` says `dev build` for them, and `doctor` warns about one on a host.
 - Binaries: Linux x86-64 (statically linked with musl) and macOS on Apple silicon, with `SHA256SUMS` and a signed build provenance. `install.sh` installs one with the same checks.
 
+[0.19.0]: https://github.com/yamanori99/runyard/releases/tag/v0.19.0
 [0.18.3]: https://github.com/yamanori99/runyard/releases/tag/v0.18.3
 [0.18.2]: https://github.com/yamanori99/runyard/releases/tag/v0.18.2
 [0.18.1]: https://github.com/yamanori99/runyard/releases/tag/v0.18.1

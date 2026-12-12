@@ -26,7 +26,7 @@ fn host(name: &str) -> Sandbox {
         ("RUNYARD_DRAIN_DIR", "var/maintenance"),
         ("RUNYARD_DRAIN_LEGACY_DIR", "legacy"),
         ("RUNYARD_LOCK", "bootstrap.pid"),
-        ("RUNYARD_BALANCE_LOCK", "balance.lock"),
+        ("RUNYARD_MASTER_LOCK", "balance.lock"),
         ("RUNYARD_OS_DIR", "var/os-update"),
         ("RUNYARD_LOG_DIR", "logs"),
         ("RUNYARD_REBOOT_REQUIRED", "reboot-required"),
@@ -65,7 +65,7 @@ fn recover(s: &Sandbox, now: i64, extra: &[(&str, &str)]) -> Run {
     let n = now.to_string();
     let mut e = vec![("RUNYARD_TEST_NOW", n.as_str())];
     e.extend_from_slice(extra);
-    s.run(BIN, &["host", "recover"], &e)
+    s.run(BIN, &["host", "wreck"], &e)
 }
 
 fn all_running(s: &Sandbox) -> bool {

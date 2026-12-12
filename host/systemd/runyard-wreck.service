@@ -1,0 +1,13 @@
+[Unit]
+Description=runyard-wreck: start runners left stopped by an interrupted update, and runyard-master if it is down
+After=runyard-clock.service
+
+# A release before 0.19 has no runyard-wreck.sh: after a downgrade by an older update this unit is
+# skipped, not restarted in a loop (host rollback puts the units of that release back).
+ConditionPathExists=/opt/runyard/maintenance/runyard-wreck.sh
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+ExecStart=/opt/runyard/maintenance/runyard-wreck.sh
+TimeoutStartSec=5min
