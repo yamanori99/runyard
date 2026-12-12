@@ -468,7 +468,7 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
     }
     // a job runs on a-1: a Runner.Worker in its job cgroup, named in its journal
     let worker_bin = s.s.p("Runner.Worker");
-    fs::copy("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
     let mut worker = std::process::Command::new(&worker_bin)
         .arg("60")
         .spawn()
@@ -530,7 +530,7 @@ fn what_a_finished_job_left_behind_is_ended() {
             .unwrap_or_else(|e| panic!("{e}"))
     };
     let worker_bin = s.s.p("Runner.Worker");
-    fs::copy("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("/bin/sleep", &worker_bin).unwrap_or_else(|e| panic!("{e}"));
     let mut worker = spawn(&worker_bin);
     let mut left = spawn(std::path::Path::new("sleep"));
     // before any job: a process in `job` is not a job's leftover
