@@ -5,20 +5,22 @@
 //! takes a job without a free slot makes the job wait on this host, and the wait counts against the
 //! job's timeout. So the number of runners that are online never exceeds the limit:
 //!
-//! - Every runner unit runs `host seat-wait %n` before the runner starts (ExecStartPre, as root,
-//!   from the drop-in). It returns once the unit holds one of the `limit` seats; until then the unit
-//!   is "activating" and the runner is offline: GitHub keeps the repository's jobs queued, or sends
-//!   them to another host. Each path that starts a runner (boot, add, start, an update's restore)
-//!   goes through it.
+//! - Every runner unit runs `host seat-check %n` before anything else (ExecCondition, as root). It
+//!   takes a seat at once if one is free for the unit, and otherwise ends with 1: systemd then
+//!   skips the start without calling it a failure, and the runner stays offline on standby (its
+//!   unit inactive, nothing running). GitHub keeps the repository's jobs queued meanwhile, or sends
+//!   them to another host. Each path that starts a runner (boot, add, start, an update's restore,
+//!   a plain `systemctl start`) goes through it.
+//! - The allocator (runyard-balance.service, balance.rs) is the only process that waits: it starts
+//!   a runner on standby when a seat is free for it, and moves a seat from an idle runner to one
+//!   on standby when another repository needs it. The decisions are runyard_sched::seats.
 //! - A runner holding a seat has a job slot whenever it takes a job, because every online runner
 //!   holds a seat and there are as many seats as slots.
-//! - Seats go to the waiting runners first come, first served, but a repository with fewer runners
-//!   online goes before one with more. While runners wait, one that has been idle for a while gives
-//!   its seat up and queues again (the balancer, balance.rs), so the repositories take turns.
 //!
 //! State in /run/runyard-seats (tmpfs, empty after a reboot): `seat.<unit>` (claimed, uptime),
-//! `wait.<unit>` (waiting since, uptime), `.lock`. A seat or a wait whose unit is no longer starting
-//! or running is stale and dropped.
+//! `wait.<unit>` (on standby since, uptime), `grant.<unit>` (a seat the allocator keeps for a unit
+//! it is starting, since), `.lock`. A seat whose unit is no longer starting or running is stale
+//! and dropped; so is a standby whose unit is gone or failed, and a grant older than GRANT_TTL.
 
 use super::{Paths, say};
 use crate::sys;
@@ -33,7 +35,7 @@ pub fn dir() -> PathBuf {
     )
 }
 
-/// The runners' ActiveState: active, activating (waiting for a seat, or starting), ...
+/// The runners' ActiveState: active, activating, inactive (stopped, or on standby), ...
 pub fn unit_states() -> BTreeMap<String, String> {
     super::drain::list_runner_units(&["--all"])
         .lines()
@@ -102,12 +104,23 @@ pub fn holders(d: &Path, states: &BTreeMap<String, String>) -> Vec<(String, f64)
         .collect()
 }
 
-/// Runners waiting for a seat: (unit, waiting since), for units still starting.
+/// Runners on standby: (unit, since), for units that are stopped (inactive, or unloaded by
+/// systemd since).
 pub fn waiters(d: &Path, states: &BTreeMap<String, String>) -> Vec<(String, f64)> {
     read_list(d, "wait.")
         .into_iter()
-        .filter(|(u, _)| states.get(u).map(String::as_str) == Some("activating"))
+        .filter(|(u, _)| matches!(states.get(u).map(String::as_str), None | Some("inactive")))
         .collect()
+}
+
+/// Does the unit still exist? A runner on standby whose unit was removed is dropped.
+pub fn exists(d: &Path, unit: &str) -> bool {
+    let o = sys::capture("systemctl", &["show", "-p", "LoadState", "--value", unit]);
+    let gone = o.ok && o.stdout.trim() == "not-found";
+    if gone {
+        let _ = fs::remove_file(d.join(format!("wait.{unit}")));
+    }
+    !gone
 }
 
 /// Seats as the scheduler sees them (runyard_sched::seats).
@@ -130,13 +143,11 @@ pub fn ranked(
     runyard_sched::seats::ranked(&as_seats(waiters), &as_seats(holders), demand)
 }
 
-/// The fresh demand from the balancer's last look, if any.
-pub fn current_demand() -> Option<BTreeMap<String, super::demand::Need>> {
-    let st = super::demand::load(&super::demand::state_path())?;
-    st.fresh(super::demand::now_epoch()).cloned()
-}
+/// A grant not taken within this many seconds lapses (the start it was for did not happen).
+pub const GRANT_TTL: f64 = 120.0;
 
-/// Drop seats and waits of units that are no longer starting or running.
+/// Drop seats of units that are no longer starting or running, standbys of units that are gone or
+/// failed, and lapsed grants.
 fn drop_stale(d: &Path, states: &BTreeMap<String, String>, me: &str) {
     for (u, _) in read_list(d, "seat.") {
         if u != me && !running(states.get(&u)) {
@@ -144,10 +155,58 @@ fn drop_stale(d: &Path, states: &BTreeMap<String, String>, me: &str) {
         }
     }
     for (u, _) in read_list(d, "wait.") {
-        if u != me && states.get(&u).map(String::as_str) != Some("activating") {
+        // a unit on standby may be unloaded by systemd (not listed): it stays on standby; one
+        // that failed, or runs, does not
+        let keep = matches!(
+            states.get(&u).map(String::as_str),
+            None | Some("inactive" | "activating")
+        );
+        if u != me && !keep {
             let _ = fs::remove_file(d.join(format!("wait.{u}")));
         }
     }
+    let now = super::uptime();
+    for (u, t) in read_list(d, "grant.") {
+        if now - t > GRANT_TTL || running_with_seat(d, &u, states) {
+            let _ = fs::remove_file(d.join(format!("grant.{u}")));
+        }
+    }
+}
+
+fn running_with_seat(d: &Path, u: &str, states: &BTreeMap<String, String>) -> bool {
+    d.join(format!("seat.{u}")).exists() && running(states.get(u))
+}
+
+/// Seats the allocator keeps for units it is starting: (unit, since).
+pub fn grants(d: &Path) -> Vec<(String, f64)> {
+    let now = super::uptime();
+    read_list(d, "grant.")
+        .into_iter()
+        .filter(|(_, t)| now - t <= GRANT_TTL)
+        .collect()
+}
+
+/// Keep a seat for `unit`, which the allocator starts next.
+pub fn grant(d: &Path, unit: &str) {
+    let _ = super::write_atomic(
+        &d.join(format!("grant.{unit}")),
+        format!("{:.3}\n", super::uptime()).as_bytes(),
+        0o644,
+    );
+}
+
+/// Put `unit` on standby (it was stopped to give its seat up): the allocator starts it again when
+/// a seat is for it.
+pub fn standby(d: &Path, unit: &str) {
+    let f = d.join(format!("wait.{unit}"));
+    if !f.exists() {
+        let _ = super::write_atomic(&f, format!("{:.3}\n", super::uptime()).as_bytes(), 0o644);
+    }
+}
+
+/// Is `unit` on standby (stopped on purpose, waiting for a seat)?
+pub fn is_standby(unit: &str) -> bool {
+    dir().join(format!("wait.{unit}")).exists()
 }
 
 pub struct SeatLock(#[allow(dead_code)] fs::File);
@@ -169,95 +228,78 @@ pub fn release(d: &Path, unit: &str) {
     let _ = fs::remove_file(d.join(format!("seat.{unit}")));
 }
 
-/// `host seat-wait UNIT`: the runner unit's ExecStartPre. Returns 0 once the unit holds a seat;
-/// 1 when the unit is stopped while it waits.
-pub fn wait(unit: &str) -> i32 {
+/// `host seat-check UNIT`: the runner unit's ExecCondition. 0: the unit holds a seat and starts.
+/// 1: no seat is free for it; systemd skips the start and the runner stays on standby. 2: not a
+/// runner unit.
+pub fn check(unit: &str) -> i32 {
     if !crate::instance::is_runner_unit(unit) {
-        eprintln!("runyard: seat-wait: not a runner unit: {unit}");
+        eprintln!("runyard: seat-check: not a runner unit: {unit}");
         return 2;
     }
-    super::guard_signals();
     let p = Paths::get();
     let d = dir();
-    let poll = super::secs_or("RUNYARD_SEAT_POLL", 1.0);
     let mine_seat = d.join(format!("seat.{unit}"));
     let mine_wait = d.join(format!("wait.{unit}"));
-    {
-        let _l = lock(&d);
-        // a seat left from this unit's previous run is not kept: it queues again
-        let _ = fs::remove_file(&mine_seat);
-        let _ = super::write_atomic(
-            &mine_wait,
-            format!("{:.3}\n", super::uptime()).as_bytes(),
-            0o644,
-        );
-    }
-    // The limits of a job, already while the unit waits: they are set again when it takes its
-    // seat (the settings may change meanwhile), but a waiting unit then never shows the limit of
-    // the unit file, which reads as if nothing were divided.
-    {
-        let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-        let _ = super::share::apply(unit, &conf);
-    }
-    let mut told = false;
-    loop {
-        {
-            let _l = lock(&d);
-            let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-            let states = unit_states();
-            drop_stale(&d, &states, unit);
-            let claim = match super::balance::enabled(&conf) {
-                None => true,
-                Some(_) if super::balance::maintenance(&p) => false,
-                Some(limit) => {
-                    let h = holders(&d, &states);
-                    let free = (limit as usize).saturating_sub(h.len());
-                    let mut w = waiters(&d, &states);
-                    if !w.iter().any(|(u, _)| u == unit) {
-                        // this unit's own state may lag behind; it is waiting all the same
-                        w.push((unit.to_string(), super::uptime()));
-                    }
-                    let order = ranked(&w, &h, current_demand().as_ref());
-                    let rank = order.iter().position(|u| u == unit).unwrap_or(usize::MAX);
-                    if rank < free {
-                        true
-                    } else {
-                        if !told {
-                            say(&format!(
-                                "waiting offline for a free job slot: {} of {limit} runners of this host are online ({}). GitHub keeps this repository's jobs queued, or gives them to another host, meanwhile.",
-                                h.len(),
-                                h.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" ")
-                            ));
-                            told = true;
-                        }
-                        false
-                    }
-                }
-            };
-            if claim {
-                let _ = fs::remove_file(&mine_wait);
-                let _ = super::write_atomic(
-                    &mine_seat,
-                    format!("{:.3}\n", super::uptime()).as_bytes(),
-                    0o644,
-                );
-                if told {
-                    say("a job slot is free: going online");
-                }
-                // what a job of this runner may use of the host (share.rs)
-                match super::share::apply(unit, &conf) {
-                    Ok(s) => say(&format!("a job here gets: {}", super::share::describe(&s))),
-                    Err(e) => say(&format!(
-                        "could not set the limits of a job ({e}); the limit of the unit file holds"
-                    )),
-                }
-                return 0;
+    let mine_grant = d.join(format!("grant.{unit}"));
+    let Some(_l) = lock(&d) else {
+        // without the lock nothing can be counted; a start then fails rather than overrun the limit
+        say("cannot lock the seats (/run/runyard-seats); not going online");
+        return 1;
+    };
+    let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+    let states = unit_states();
+    drop_stale(&d, &states, unit);
+    // a seat left from this unit's previous run (a restart after a crash) is taken again below
+    let _ = fs::remove_file(&mine_seat);
+    let take = match super::balance::enabled(&conf) {
+        None => Ok(()),
+        Some(_) if super::balance::maintenance(&p) => {
+            Err("an update or OS maintenance runs; the runners start again when it ends".into())
+        }
+        Some(limit) => {
+            let h = holders(&d, &states);
+            let others: Vec<String> = grants(&d)
+                .into_iter()
+                .map(|(u, _)| u)
+                .filter(|u| u != unit)
+                .collect();
+            if mine_grant.exists() || h.len() + others.len() < limit as usize {
+                Ok(())
+            } else {
+                let mut taken: Vec<&str> = h.iter().map(|x| x.0.as_str()).collect();
+                taken.extend(others.iter().map(String::as_str));
+                Err(format!(
+                    "all {limit} job slots of this host are taken ({}); the allocator starts this runner when a slot is for it",
+                    taken.join(" ")
+                ))
             }
         }
-        if !super::nap(poll) {
-            let _l = lock(&d);
+    };
+    match take {
+        Ok(()) => {
             let _ = fs::remove_file(&mine_wait);
-            return 1;
+            let _ = fs::remove_file(&mine_grant);
+            let _ = super::write_atomic(
+                &mine_seat,
+                format!("{:.3}\n", super::uptime()).as_bytes(),
+                0o644,
+            );
+            // what a job of this runner may use of the host (share.rs)
+            match super::share::apply(unit, &conf) {
+                Ok(s) => say(&format!(
+                    "took a job slot: going online; a job here gets: {}",
+                    super::share::describe(&s)
+                )),
+                Err(e) => say(&format!(
+                    "took a job slot: going online; could not set the limits of a job ({e}); the limit of the unit file holds"
+                )),
+            }
+            0
+        }
+        Err(why) => {
+            standby(&d, unit);
+            say(&format!("on standby, offline on purpose: {why}"));
+            1
         }
     }
 }

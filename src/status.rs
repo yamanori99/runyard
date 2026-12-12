@@ -108,10 +108,11 @@ pub const PAUSED: &str = "offline, waiting for a seat";
 /// A runner whose processes are held by the cgroup freezer.
 pub const FROZEN: &str = "FROZEN";
 
-/// The runner unit waits in its ExecStartPre for one of the host's seats (host/seats.rs): it is
-/// offline on purpose while as many runners as the job limit are online. Not a fault.
+/// The runner is on standby (host/seats.rs): its unit is stopped on purpose while as many
+/// runners as the job limit are online, and the allocator starts it when a seat is for it. Not a
+/// fault.
 pub fn waiting_for_seat(host: &Host, unit: &str, service: &str) -> bool {
-    service.starts_with("activating") && host.p(format!("/run/runyard-seats/wait.{unit}")).exists()
+    service.starts_with("inactive") && host.p(format!("/run/runyard-seats/wait.{unit}")).exists()
 }
 
 fn plain_idle(r: &Row) -> bool {

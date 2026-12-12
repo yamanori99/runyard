@@ -585,8 +585,8 @@ fn check_settings(conf: &sys::Conf) -> Check {
     }
 }
 
-/// Seats: runners beyond the job limit wait offline (ExecStartPre `host seat-wait`), and the
-/// balancer gives idle runners' seats to waiting ones in turn.
+/// Seats: runners beyond the job limit stay on standby (ExecCondition `host seat-check`; before
+/// 0.18 ExecStartPre `host seat-wait`), and the allocator moves seats to where they are needed.
 fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
     let name = "seats";
     let Some(limit) = crate::host::balance::enabled(conf) else {
@@ -606,7 +606,8 @@ fn check_balance(host: &Host, conf: &sys::Conf) -> Check {
             (unit.starts_with("actions.runner.") && unit.ends_with(".service")).then_some(())?;
             // the runners of 0.10 on get the seat gate from their template
             let d = std::fs::read_to_string(e.path().join("runyard.conf")).unwrap_or_default();
-            (!d.contains("host seat-wait")).then(|| unit.to_string())
+            (!d.contains("host seat-wait") && !d.contains("host seat-check"))
+                .then(|| unit.to_string())
         })
         .collect();
     if !old.is_empty() {
@@ -1301,7 +1302,7 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
                 Level::Ok,
                 &name,
                 format!(
-                    "service {unit} is {} ({}): offline on purpose, waiting for one of this host's seats (as many runners are online as jobs may run at once); it comes online when a seat is free",
+                    "service {unit} is {} ({}): on standby, offline on purpose, waiting for one of this host's seats (as many runners are online as jobs may run at once); the allocator starts it when a seat is for it",
                     s.active, s.sub
                 ),
             )),
@@ -1424,7 +1425,7 @@ mod tests {
             super::c(
                 super::Level::Ok,
                 "runner o/r #2",
-                "service u is activating (start-pre): offline on purpose, waiting for one of this host's seats (...)",
+                "service u is inactive (dead): on standby, offline on purpose, waiting for one of this host's seats (...)",
             ),
         ];
         let rows = super::rows_of(&checks, st, false);

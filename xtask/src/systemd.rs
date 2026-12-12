@@ -363,7 +363,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     }
     must(&format!("/root/runyard host release switch {id}"))?;
     let dropin = must("cat /etc/systemd/system/actions.runner.lab-alpha-1.service.d/runyard.conf")?;
-    if !dropin.contains("host seat-wait") {
+    if !dropin.contains("ExecCondition=+/opt/runyard/current/bin/runyard host seat-check %n") {
         return Err(format!(
             "the release did not install the seat drop-in: {dropin}"
         ));
@@ -379,7 +379,30 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         30,
         &mut || Ok(running()?.len() == 2),
     )?;
-    c.ok("2 of 5 runners online with a limit of 2; the others wait in start-pre");
+    // the others: on standby, their start skipped by the ExecCondition (no failure, no restarts,
+    // no process waiting)
+    std::thread::sleep(Duration::from_secs(3));
+    for u in &units {
+        if running()?.contains(u) {
+            continue;
+        }
+        let st = must(&format!(
+            "systemctl show -p ActiveState -p Result -p NRestarts {u}; ls /run/runyard-seats/wait.{u}"
+        ))?;
+        for line in ["ActiveState=inactive", "Result=success", "NRestarts=0"] {
+            if !st.lines().any(|l| l == line) {
+                return Err(format!("{u} is not on standby as expected ({line}):\n{st}"));
+            }
+        }
+    }
+    let (_, waiting) = sh("pgrep -fc 'runyard host seat'")?;
+    if waiting.trim() != "0" {
+        return Err(format!(
+            "{} seat processes wait; none should",
+            waiting.trim()
+        ));
+    }
+    c.ok("2 of 5 runners online with a limit of 2; the other 3 are on standby: their start skipped without a failure, no restart, no process waiting");
     for u in running()? {
         let cg = must(&format!("systemctl show -p ControlGroup --value {u}"))?;
         let want = format!("/runyard.slice/runyard-{}.slice/{u}", group_of(&u));
@@ -396,8 +419,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         * 1024;
     let gib = 1024 * 1024 * 1024;
     let want = (total - (total / 8).clamp(gib, 4 * gib)) / 2;
-    // (also the runners that wait for a seat)
-    for u in &units {
+    for u in &running()? {
         let got = must(&format!(
             "systemctl show -p MemoryMax -p MemoryHigh -p IOWeight -p TasksMax {u}"
         ))?;
@@ -575,9 +597,27 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         ));
     }
     c.ok("doctor warns about the rejected token");
+    // by turns, what the host shows stands in for the demand: a repository whose runners online
+    // are all busy gets the seat of an idle runner after the dwell
     let t0 = running()?;
-    wait_for("seats move by turns", 40, &mut || Ok(running()? != t0))?;
-    c.ok("by turns, an idle runner gives its seat up after the dwell");
+    let busy = t0
+        .iter()
+        .find(|u| GROUPS.iter().any(|(g, _, n)| *g == group_of(u) && *n > 1))
+        .ok_or("no runner of a repository with two runners is online")?
+        .clone();
+    let inst = busy
+        .trim_start_matches("actions.runner.lab-")
+        .trim_end_matches(".service")
+        .to_string();
+    must(&format!(
+        "systemd-run --unit=fake-job2 --uid=gha-{inst} bash -c 'exec -a Runner.Worker sleep 300'"
+    ))?;
+    wait_for("seats move by turns", 40, &mut || {
+        let r = running()?;
+        Ok(r.contains(&busy) && r.iter().filter(|u| group_of(u) == group_of(&busy)).count() == 2)
+    })?;
+    must("systemctl stop fake-job2")?;
+    c.ok("by turns, a repository whose runners online are all busy gets an idle runner's seat after the dwell; the busy runner keeps its own");
     // no token at all: turns, and doctor does not count it as a problem
     if let Ok(mut m) = mock.lock() {
         m.force_status = None;
@@ -621,7 +661,9 @@ fn names(c: &mut Check) -> R<()> {
         "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
     ))?;
     // the stand-ins of the scenarios before step aside, so that the seat stays with this runner
-    must("systemctl stop 'actions.runner.lab-*'")?;
+    must(
+        "systemctl stop 'actions.runner.lab-*' && rm -f /run/runyard-seats/wait.actions.runner.lab-* && systemctl disable 'actions.runner.lab-*' 2>/dev/null; true",
+    )?;
     // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
     // in its queue ("inactive (dead)", nothing in its journal), which is no failure
     must(

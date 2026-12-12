@@ -10,7 +10,7 @@
 //! (IOWeight) are the same for every runner, so a job alone may use the whole host and jobs that
 //! compete get even shares. Tasks are limited per runner (TasksMax).
 //!
-//! The limits are set when a runner takes its seat (`host seat-wait`, the unit's ExecStartPre, as
+//! The limits are set when a runner takes its seat (`host seat-check`, the unit's ExecCondition, as
 //! root), with `systemctl set-property --runtime`: they follow the settings and the number of
 //! slots in effect at that moment and need no file per unit. A runner that is online keeps the
 //! share it got until it next takes a seat.

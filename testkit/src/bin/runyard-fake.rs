@@ -517,7 +517,7 @@ fn set_state(unit: &str, state: &str) {
 }
 
 /// systemctl over unit states ($FAKE/states exists): units are "UNIT STATE" lines (active,
-/// activating, inactive); start makes a unit activating (its ExecStartPre waits for a seat),
+/// activating, inactive); start makes a unit activating (its ExecCondition, `host seat-check`, then decides),
 /// stop inactive. Users are gha-<name> of actions.runner.lab-<name>.service.
 fn systemctl_states(a: &[&str]) -> bool {
     let all = fs::read_to_string(fake("states")).unwrap_or_default();
