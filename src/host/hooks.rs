@@ -382,6 +382,16 @@ pub fn job_started() -> i32 {
         q("GITHUB_JOB"),
         q("GITHUB_RUN_ID")
     ));
+    // which run this is, for runyard-master to find the job on GitHub (jobref.rs)
+    let hint = me.home.join("actions-runner").join(super::jobref::HINT);
+    let _ = fs::remove_file(&hint);
+    if let Some(t) = super::jobref::hint_text(
+        &env("GITHUB_REPOSITORY"),
+        &env("GITHUB_RUN_ID"),
+        &env("GITHUB_RUN_ATTEMPT"),
+    ) {
+        let _ = fs::write(&hint, t);
+    }
     let ev = env("GITHUB_EVENT_PATH");
     let payload = if ev.is_empty() {
         None
@@ -538,6 +548,7 @@ pub fn job_completed() -> i32 {
     let me = identity(&conf);
     report_stopped();
     report_oom(&me);
+    let _ = fs::remove_file(me.home.join("actions-runner").join(super::jobref::HINT));
     let work = me.home.join("work");
     let wr = match fs::canonicalize(&work) {
         Ok(w) if w.starts_with(&me.home) && w != me.home => w,
