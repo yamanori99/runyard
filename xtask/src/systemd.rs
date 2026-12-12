@@ -1011,7 +1011,7 @@ fn direct(c: &mut Check) -> R<()> {
     let tree = must(&format!(
         "systemd-cgls --no-pager -u {unit} 2>/dev/null || true"
     ))?;
-    if !args.contains("Runner.Listener run --startuptype service")
+    if !args.contains("Runner.Listener run --startuptype service --once")
         || tree.contains("runsvc")
         || tree.contains("node")
     {
@@ -1020,17 +1020,18 @@ fn direct(c: &mut Check) -> R<()> {
         ));
     }
     let props = must(&format!(
-        "systemctl show -p KillSignal -p RestartPreventExitStatus -p StartLimitBurst {unit}"
+        "systemctl show -p KillSignal -p Restart -p RestartPreventExitStatus -p StartLimitBurst {unit}"
     ))?;
     if !props.contains("KillSignal=2")
+        || !props.contains("Restart=always")
         || !props.contains("RestartPreventExitStatus=1 5 7")
-        || !props.contains("StartLimitBurst=10")
+        || !props.contains("StartLimitBurst=60")
     {
         return Err(format!(
             "{unit} lacks the settings of RunnerService.js:\n{props}"
         ));
     }
-    c.ok("a runner registered for runyard to keep its version runs Runner.Listener directly (no runsvc.sh, no node), stopped with SIGINT, not restarted after 1, 5 or 7");
+    c.ok("a runner registered for runyard to keep its version runs Runner.Listener directly for one job a start (run --once; no runsvc.sh, no node), stopped with SIGINT, not restarted after 1, 5 or 7");
     // the job apart from the listener: runyard-master moves what the listener started into "job"
     let props = must(&format!(
         "systemctl show -p Delegate -p OOMPolicy -p ControlGroup {unit}"
@@ -1239,6 +1240,56 @@ fn direct(c: &mut Check) -> R<()> {
         return Err(format!("a version that failed was tried again:\n{again}"));
     }
     c.ok("a version that does not stay up goes back to the old files, is marked bad and not tried again");
+    // one job a start: a stand-in that, started with --once, "runs a job" and ends with 0, as
+    // Runner.Listener run --once does after its job
+    must(&format!(
+        "printf '#!/bin/sh\\ncase \\\" $* \\\" in *\\\" --once \\\"*) ;; *) exec sleep infinity ;; esac\\nsleep 2\\necho job >> jobs.txt\\n' > {rd}/bin/Runner.Listener && chown {user}:{user} {rd}/bin/Runner.Listener && chmod 755 {rd}/bin/Runner.Listener && rm -f {rd}/jobs.txt && systemctl restart {unit}"
+    ))?;
+    let jobs = || -> R<usize> {
+        Ok(must(&format!("cat {rd}/jobs.txt 2>/dev/null || true"))?
+            .lines()
+            .count())
+    };
+    wait_for(
+        "the runner to take a job, end, and be started again for the next",
+        60,
+        &mut || Ok(jobs()? >= 2),
+    )?;
+    if must(&format!("systemctl is-failed {unit} || true"))?.trim() == "failed" {
+        return Err(format!("{unit} failed after its job ended"));
+    }
+    c.ok("a runner ends after its job and systemd starts it again through the seat check for the next one");
+    must(
+        "mkdir -p /var/lib/runyard/maintenance && echo 'draining since now' > /var/lib/runyard/maintenance/state",
+    )?;
+    wait_for(
+        "the runner to end its job and stay down during the update",
+        30,
+        &mut || {
+            Ok(
+                must(&format!("systemctl is-active {unit} || true"))?.trim() == "inactive"
+                    && sh(&format!("test -e /run/runyard-seats/wait.{unit}"))?.0,
+            )
+        },
+    )?;
+    let during = jobs()?;
+    std::thread::sleep(std::time::Duration::from_secs(12));
+    if jobs()? != during
+        || must(&format!("systemctl is-active {unit} || true"))?.trim() != "inactive"
+    {
+        return Err(format!(
+            "{unit} took another job during an update:\n{}",
+            must(&format!("journalctl -u {unit} -n 20 --no-pager"))?
+        ));
+    }
+    must("rm -f /var/lib/runyard/maintenance/state")?;
+    wait_for(
+        "runyard-master to start the runner again after the update",
+        60,
+        &mut || Ok(jobs()? > during),
+    )?;
+    c.ok("during an update a runner that ended after its job is not started again (it takes no next job); runyard-master starts it when the update is over");
+    must(&format!("systemctl stop {unit}"))?;
     let (ok, out) = sh("runyard remove 'acme/Echo.jl#1' --purge --yes --unregister-later")?;
     if !ok {
         return Err(format!("remove failed:\n{out}"));
