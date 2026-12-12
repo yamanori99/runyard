@@ -27,7 +27,7 @@ impl Fake {
         self.dir.join("root")
     }
     /// The published development build of the commit this test binary was built from (as
-    /// GitHub's release `dev` lays it out), for `run_dev`: what `--host` gives a host from a
+    /// GitHub's pre-release `dev-<commit>` lays it out), for `run_dev`: what `--host` gives a host from a
     /// development build.
     fn published_dev(&self) {
         let head = Command::new("git")
@@ -37,7 +37,10 @@ impl Fake {
         let commit = String::from_utf8_lossy(&head.stdout).trim().to_string();
         assert_eq!(commit.len(), 40, "the tests need runyard's git checkout");
         let name = format!("runyard-dev-{commit}-x86_64-unknown-linux-musl");
-        let d = self.dir.join("rel/download/dev");
+        let tag = format!("dev-{}", &commit[..12]);
+        let d = self.dir.join("rel/download").join(&tag);
+        fs::create_dir_all(self.dir.join("rel")).unwrap();
+        fs::write(self.dir.join("rel/dev-latest"), format!("{tag}\n")).unwrap();
         let stage = self.dir.join("stage").join(&name);
         fs::create_dir_all(&stage).unwrap();
         fs::create_dir_all(&d).unwrap();

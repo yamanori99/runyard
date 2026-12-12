@@ -94,7 +94,11 @@ impl T {
     /// The published development build of `commit`, whose program answers --version with `says`.
     fn dev(&self, commit: &str, says: &str) {
         let rel = self.dir.join("rel");
-        let d = rel.join("download").join("dev");
+        // one pre-release per build, dev-<12 digits>; `dev-latest` stands in for GitHub's list
+        let tag = format!("dev-{}", &commit[..12]);
+        let d = rel.join("download").join(&tag);
+        fs::create_dir_all(&rel).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(rel.join("dev-latest"), format!("{tag}\n")).unwrap_or_else(|e| panic!("{e}"));
         let name = format!("runyard-dev-{commit}-{TARGET}");
         let stage = self.dir.join("stage").join(&name);
         fs::create_dir_all(&stage).unwrap_or_else(|e| panic!("{e}"));
@@ -264,7 +268,7 @@ fn without_a_published_development_build_dev_changes_nothing() {
     let o = t.run(&["update", "--dev"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
-    assert!(out.contains("is a development build published?"), "{out}");
+    assert!(out.contains("no development build is published"), "{out}");
     assert_eq!(t.version(), before);
 }
 
@@ -277,7 +281,10 @@ fn a_development_build_gives_a_host_only_the_published_one() {
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("is a development build"), "{out}");
-    assert!(out.contains("published now is 0123456"), "{out}");
+    assert!(
+        out.contains("is not published (the newest is 0123456)"),
+        "{out}"
+    );
     assert!(out.contains("runyard update --dev"), "{out}");
     let o = t.run(&["update", "--host", "host-a", "--dev"]);
     assert!(
