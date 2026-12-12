@@ -131,6 +131,10 @@ The runner unit is hardened with systemd's sandboxing options that do not change
 
 GitHub removes a self-hosted runner after 14 days without a connection, runs a self-hosted job for at most 5 days, keeps a job queued for at most 24 hours, and requires a runner version within 30 days of its release. Seats keep runners offline on purpose, so the first is runyard's to prevent: a runner on standby for 7 days gets a seat for a while (`runyard_sched::seats::keepalive`), only from an idle runner that no queued job needs, and `doctor` reports 10 and 12 days. The time last online is kept on the wall clock in `/var/lib/runyard/seen/` (it outlives reboots); a runner never seen counts from the first record, so that installing 0.18 moves no seat by itself. The version is §2.14. The 5-day and 24-hour limits are GitHub's to enforce and not changed here.
 
+### 2.17 doctor assumes leaks nobody thought of (0.18)
+
+A check for each failure we know finds only those. So `doctor` sorts what it sees against what is expected (an allowlist), and reports everything else as unknown instead of passing over it; there is no setting that silences a finding, only a declaration of an expected service with its reason. What crosses a boundary runyard keeps (a runner user's process outside its unit, sudo for a runner user) fails. The sorting is a pure function in `runyard-sched` (`inventory`), tested with invariants: nothing the list does not name is ever expected. A single look misses what grows slowly, so a summary of each hourly look is kept for a week, and `doctor` reports what appeared and what kept growing while no job ran. Listening sockets are not sorted separately: a job's are inside its unit, whose network lists (§2.15) keep the LAN out in both directions.
+
 ## 3. Verified and unverified items
 
 ### 3.1 Checked against primary sources (2026-12-11)

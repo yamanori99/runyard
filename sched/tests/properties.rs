@@ -315,3 +315,41 @@ proptest! {
         prop_assert!(runyard_sched::threads::threads(cpus, online + 1, slots) <= n);
     }
 }
+
+mod inventory_properties {
+    use proptest::prelude::*;
+    use runyard_sched::inventory::{Class, Proc, UBUNTU_SERVICES, process, runner_user};
+    use std::collections::BTreeSet;
+
+    fn name() -> impl Strategy<Value = String> {
+        "[a-z][a-z0-9-]{0,12}"
+    }
+
+    proptest! {
+        /// Nothing is expected without a reason in the list: a service that is neither a stock
+        /// one, systemd's own, nor declared is never passed over.
+        #[test]
+        fn what_the_list_does_not_name_is_never_expected(svc in name(), comm in name()) {
+            prop_assume!(!svc.starts_with("systemd-") && !UBUNTU_SERVICES.contains(&svc.as_str()));
+            let p = Proc { pid: 500, ppid: 1, user: "root".into(), cgroup: format!("/system.slice/{svc}.service"), comm };
+            prop_assert_ne!(process(&p, &BTreeSet::new()).class, Class::Expected);
+            let declared: BTreeSet<String> = [svc.clone()].into();
+            prop_assert_eq!(process(&p, &declared).class, Class::Expected);
+        }
+
+        /// A runner user's process is expected only inside a runner unit under runyard.slice;
+        /// anywhere else it fails, whatever else is declared.
+        #[test]
+        fn a_runner_users_process_outside_its_unit_always_fails(
+            rest in name(),
+            slice in prop::sample::select(vec!["/system.slice/", "/user.slice/", "/runyard.slice/runyard-system.slice/", "/"]),
+            svc in name(),
+        ) {
+            let user = format!("ry-{rest}");
+            prop_assert!(runner_user(&user));
+            let p = Proc { pid: 500, ppid: 1, user, cgroup: format!("{slice}{svc}.service"), comm: "sh".into() };
+            let declared: BTreeSet<String> = [svc.clone()].into();
+            prop_assert_eq!(process(&p, &declared).class, Class::Unexpected);
+        }
+    }
+}

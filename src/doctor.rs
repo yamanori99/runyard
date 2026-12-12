@@ -321,7 +321,9 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     }
     out.extend(check_time_sync(opts.offline));
     out.push(check_reboot(host));
+    out.push(check_pending_updates(host, &conf));
     out.extend(check_os_update(host, &conf));
+    out.push(check_inventory(host, &conf));
     out.push(check_balance(host, &conf));
     out.push(check_auto_upgrades(host));
     out.push(check_unit_active("runyard-cleanup.timer", "cleanup timer"));
@@ -1344,6 +1346,81 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
         }
     }
     out
+}
+
+/// Everything that runs here, against what is expected (host/inventory.rs): what the list does
+/// not name is unknown (WARN), what crosses a boundary fails, and what appeared since the last
+/// hourly look or keeps growing with no job is reported too.
+fn check_inventory(host: &Host, conf: &sys::Conf) -> Check {
+    let name = "unexpected";
+    if host.is_fake() {
+        return c(Level::Skip, name, "not looked at (a test root)");
+    }
+    let (fail, warn, lines) = crate::host::inventory::report(
+        conf,
+        &crate::host::Paths::get().var_lib,
+        crate::host::demand::now_epoch(),
+    );
+    if lines.is_empty() {
+        return c(
+            Level::Ok,
+            name,
+            "every process, sudo rule, shared temporary file and journal writer is one this host is expected to have; nothing new or growing since the hourly looks",
+        );
+    }
+    let level = if fail {
+        Level::Fail
+    } else if warn {
+        Level::Warn
+    } else {
+        Level::Ok
+    };
+    c(level, name, lines.join("; "))
+}
+
+/// Updates waiting: apt's (and how many are security updates), shown for information; WARN when
+/// OS maintenance has not succeeded for 7 days, or security updates have waited a week.
+/// Firmware is left to the administrator (fwupdmgr update, with someone at the machine).
+fn check_pending_updates(host: &Host, conf: &sys::Conf) -> Check {
+    let name = "pending updates";
+    if host.is_fake() {
+        return c(Level::Skip, name, "not looked at (a test root)");
+    }
+    let p = crate::host::Paths::get();
+    let now = crate::host::demand::now_epoch();
+    let mut parts = vec![];
+    let mut level = Level::Ok;
+    match crate::host::inventory::apt_updates() {
+        Some((0, _)) => parts.push("apt: none".to_string()),
+        Some((n, s)) => parts.push(format!("apt: {n}, of which {s} security")),
+        None => parts.push("apt: could not ask (update-notifier's apt-check)".to_string()),
+    }
+    if crate::host::inventory::security_pending_for_a_week(&p.var_lib, now) {
+        level = Level::Warn;
+        parts.push(
+            "security updates have waited for a week: unattended-upgrades may be failing (journalctl -u unattended-upgrades)"
+                .into(),
+        );
+    }
+    let enabled = crate::host::osupdate::plan(conf, &crate::status::hostname(host))
+        .is_ok_and(|pl| pl.enabled);
+    if enabled {
+        match crate::host::osupdate::last_ok(&p) {
+            Some(t) if now - t > 7 * 86400 => {
+                level = Level::Warn;
+                parts.push(format!(
+                    "OS maintenance last succeeded {} days ago",
+                    (now - t) / 86400
+                ));
+            }
+            None if crate::host::osupdate::last(&p).is_some() => {
+                level = Level::Warn;
+                parts.push("OS maintenance has not succeeded yet".into());
+            }
+            _ => {}
+        }
+    }
+    c(level, name, parts.join("; "))
 }
 
 fn check_reboot(host: &Host) -> Check {
