@@ -12,20 +12,26 @@ pub enum Visibility {
 }
 
 /// GitHub answers a request without credentials with 200 only for a public repository.
-pub fn classify(ran: bool, http_code: &str) -> Visibility {
+/// `remaining`: its `x-ratelimit-remaining` header.
+pub fn classify(ran: bool, http_code: &str, remaining: &str) -> Visibility {
     match (ran, http_code.trim()) {
         (true, "200") => Visibility::Public,
         (true, "404") => Visibility::NotPublic,
+        (true, code) if rate_limited(code, remaining) => Visibility::Unknown(RATE_LIMITED.into()),
         (true, code) => Visibility::Unknown(format!("GitHub answered HTTP {code}")),
         (false, _) => Visibility::Unknown("could not reach api.github.com".into()),
     }
 }
 
-pub fn of_repo(owner: &str, repo: &str) -> Visibility {
-    if !sys::have("curl") {
-        return Visibility::Unknown("curl is not installed".into());
-    }
-    let url = format!("https://api.github.com/repos/{owner}/{repo}");
+pub const RATE_LIMITED: &str = "GitHub's limit for requests without credentials (60 an hour from this address) is used up for now; it resets within the hour";
+
+/// A 403 or 429 with no requests left is GitHub's rate limit, not a refusal.
+pub fn rate_limited(http_code: &str, remaining: &str) -> bool {
+    matches!(http_code.trim(), "403" | "429") && remaining.trim() == "0"
+}
+
+/// One GET without credentials: (curl ran, HTTP status, x-ratelimit-remaining, curl's stderr).
+pub fn get(url: &str) -> (bool, String, String, String) {
     let o = sys::capture(
         "curl",
         &[
@@ -35,11 +41,36 @@ pub fn of_repo(owner: &str, repo: &str) -> Visibility {
             "-m",
             "10",
             "-w",
-            "%{http_code}",
-            &url,
+            "%{http_code} %header{x-ratelimit-remaining}",
+            url,
         ],
     );
-    classify(o.ok, &o.stdout)
+    let mut w = o.stdout.split_whitespace();
+    let code = w.next().unwrap_or_default().to_string();
+    let remaining = w.next().unwrap_or_default().to_string();
+    (o.ok, code, remaining, o.stderr.trim().to_string())
+}
+
+/// Asked once per repository in a run (doctor checks every runner, often several of one
+/// repository, and GitHub allows 60 requests an hour without credentials).
+pub fn of_repo(owner: &str, repo: &str) -> Visibility {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<HashMap<String, Visibility>>> = OnceLock::new();
+    let key = format!("{owner}/{repo}");
+    let seen = SEEN.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = seen.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return v;
+    }
+    if !sys::have("curl") {
+        return Visibility::Unknown("curl is not installed".into());
+    }
+    let (ran, code, remaining, _) = get(&format!("https://api.github.com/repos/{key}"));
+    let v = classify(ran, &code, &remaining);
+    if let Ok(mut m) = seen.lock() {
+        m.insert(key, v.clone());
+    }
+    v
 }
 
 /// `owner/repo` from a registration URL such as https://github.com/owner/repo; None for an
@@ -59,10 +90,21 @@ mod tests {
 
     #[test]
     fn classification() {
-        assert_eq!(classify(true, "200"), Visibility::Public);
-        assert_eq!(classify(true, "404\n"), Visibility::NotPublic);
-        assert!(matches!(classify(true, "403"), Visibility::Unknown(_)));
-        assert!(matches!(classify(false, "000"), Visibility::Unknown(_)));
+        assert_eq!(classify(true, "200", "59"), Visibility::Public);
+        assert_eq!(classify(true, "404\n", "58"), Visibility::NotPublic);
+        assert_eq!(
+            classify(true, "403", "12"),
+            Visibility::Unknown("GitHub answered HTTP 403".into())
+        );
+        assert_eq!(
+            classify(true, "403", "0"),
+            Visibility::Unknown(RATE_LIMITED.into())
+        );
+        assert_eq!(
+            classify(true, "429", "0"),
+            Visibility::Unknown(RATE_LIMITED.into())
+        );
+        assert!(matches!(classify(false, "000", ""), Visibility::Unknown(_)));
     }
 
     #[test]

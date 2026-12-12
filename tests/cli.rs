@@ -1264,6 +1264,27 @@ esac"#,
             .any(|l| l.starts_with("[OK     ] runner paper ") && l.contains("is not public")),
         "{out}"
     );
+    // GitHub's limit without credentials used up: named as such, and api.github.com counts as
+    // reached
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*) printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf '403 0' ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(
+        out.lines().any(|l| l.contains("runner paper ")
+            && l.contains("could not check whether")
+            && l.contains("60 an hour")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("[OK     ] network https") && l.contains("HTTP 403")),
+        "{out}"
+    );
 }
 
 #[test]
