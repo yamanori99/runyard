@@ -3,14 +3,14 @@
 
 pub const PACKAGES: &str = include_str!("../../host/packages.txt");
 pub const RUNNER_LOCK: &str = include_str!("../../host/runner.lock");
-pub const DEFAULT_CONF: &str = include_str!("../../host/lab-runner.conf");
+pub const DEFAULT_CONF: &str = include_str!("../../host/runyard.conf");
 pub const RUNNER_DROPIN: &str = include_str!("../../host/systemd/runner-hardening.conf");
 pub const RUNNER_UNIT_TEMPLATE: &str = include_str!("../../host/systemd/runner.service.in");
 /// The runner units of 0.10 on (runyard-runner@<key>.service), part of each release.
 pub const TEMPLATE_UNIT_NAME: &str = "runyard-runner@.service";
 pub const TEMPLATE_UNIT: &str = include_str!("../../host/systemd/runyard-runner@.service");
-pub const UNATTENDED_CONF: &str = include_str!("../../host/conf/52lab-runner-unattended-upgrades");
-pub const NEEDRESTART_CONF: &str = include_str!("../../host/conf/needrestart-lab-runner.conf");
+pub const UNATTENDED_CONF: &str = include_str!("../../host/conf/52runyard-unattended-upgrades");
+pub const NEEDRESTART_CONF: &str = include_str!("../../host/conf/needrestart-runyard.conf");
 
 /// The maintenance units, installed into /etc/systemd/system: (file name, contents).
 pub const UNITS: &[(&str, &str)] = &[
@@ -23,54 +23,54 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-system.slice"),
     ),
     (
-        "lab-runner-balance.service",
-        include_str!("../../host/systemd/lab-runner-balance.service"),
+        "runyard-balance.service",
+        include_str!("../../host/systemd/runyard-balance.service"),
     ),
     (
-        "lab-runner-cleanup.service",
-        include_str!("../../host/systemd/lab-runner-cleanup.service"),
+        "runyard-cleanup.service",
+        include_str!("../../host/systemd/runyard-cleanup.service"),
     ),
     (
-        "lab-runner-cleanup.timer",
-        include_str!("../../host/systemd/lab-runner-cleanup.timer"),
+        "runyard-cleanup.timer",
+        include_str!("../../host/systemd/runyard-cleanup.timer"),
     ),
     (
-        "lab-runner-clock.service",
-        include_str!("../../host/systemd/lab-runner-clock.service"),
+        "runyard-clock.service",
+        include_str!("../../host/systemd/runyard-clock.service"),
     ),
     (
-        "lab-runner-clock.timer",
-        include_str!("../../host/systemd/lab-runner-clock.timer"),
+        "runyard-clock.timer",
+        include_str!("../../host/systemd/runyard-clock.timer"),
     ),
     (
-        "lab-runner-clock-boot.service",
-        include_str!("../../host/systemd/lab-runner-clock-boot.service"),
+        "runyard-clock-boot.service",
+        include_str!("../../host/systemd/runyard-clock-boot.service"),
     ),
     (
-        "lab-runner-recover.service",
-        include_str!("../../host/systemd/lab-runner-recover.service"),
+        "runyard-recover.service",
+        include_str!("../../host/systemd/runyard-recover.service"),
     ),
     (
-        "lab-runner-recover.timer",
-        include_str!("../../host/systemd/lab-runner-recover.timer"),
+        "runyard-recover.timer",
+        include_str!("../../host/systemd/runyard-recover.timer"),
     ),
     (
-        "lab-runner-os-update.service",
-        include_str!("../../host/systemd/lab-runner-os-update.service"),
+        "runyard-os-update.service",
+        include_str!("../../host/systemd/runyard-os-update.service"),
     ),
     (
-        "lab-runner-os-update.timer",
-        include_str!("../../host/systemd/lab-runner-os-update.timer"),
+        "runyard-os-update.timer",
+        include_str!("../../host/systemd/runyard-os-update.timer"),
     ),
 ];
 
 /// The timers and the maintenance entry point each one runs.
 pub const TIMERS: &[(&str, &str)] = &[
-    ("lab-runner-cleanup.timer", "lab-runner-cleanup.sh"),
-    ("lab-runner-clock.timer", "lab-runner-clock.sh"),
-    ("lab-runner-recover.timer", "lab-runner-recover.sh"),
-    ("lab-runner-os-update.timer", "lab-runner-os-update.sh"),
-    ("lab-runner-balance.service", "lab-runner-balance.sh"),
+    ("runyard-cleanup.timer", "runyard-cleanup.sh"),
+    ("runyard-clock.timer", "runyard-clock.sh"),
+    ("runyard-recover.timer", "runyard-recover.sh"),
+    ("runyard-os-update.timer", "runyard-os-update.sh"),
+    ("runyard-balance.service", "runyard-balance.sh"),
 ];
 
 /// The packages of packages.txt (comments and blank lines removed).

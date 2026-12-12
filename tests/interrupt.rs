@@ -18,22 +18,22 @@ fn host(name: &str) -> Sandbox {
         &["systemctl", "journalctl", "pgrep"],
     );
     for (k, v) in [
-        ("LAB_RUNNER_VAR", "var"),
-        ("LAB_RUNNER_DRAIN_DIR", "state"),
-        ("LAB_RUNNER_DRAIN_LEGACY_DIR", "legacy"),
-        ("LAB_RUNNER_LOCK", "bootstrap.pid"),
-        ("LAB_RUNNER_BALANCE_LOCK", "balance.lock"),
-        ("LAB_RUNNER_OS_DIR", "os"),
-        ("LAB_RUNNER_LOG_DIR", "logs"),
-        ("LAB_RUNNER_UPDATE_RESULT", "result"),
+        ("RUNYARD_VAR", "var"),
+        ("RUNYARD_DRAIN_DIR", "state"),
+        ("RUNYARD_DRAIN_LEGACY_DIR", "legacy"),
+        ("RUNYARD_LOCK", "bootstrap.pid"),
+        ("RUNYARD_BALANCE_LOCK", "balance.lock"),
+        ("RUNYARD_OS_DIR", "os"),
+        ("RUNYARD_LOG_DIR", "logs"),
+        ("RUNYARD_UPDATE_RESULT", "result"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
     }
     for (k, v) in [
-        ("LAB_RUNNER_TEST_ONLY_STEPS", "drain,files"),
-        ("LAB_RUNNER_DRAIN_POLL", "0.2"),
-        ("LAB_RUNNER_RESTORE_WAIT", "0"),
+        ("RUNYARD_TEST_ONLY_STEPS", "drain,files"),
+        ("RUNYARD_DRAIN_POLL", "0.2"),
+        ("RUNYARD_RESTORE_WAIT", "0"),
     ] {
         s.setenv(k, v);
     }
@@ -52,7 +52,7 @@ fn bootstrap(s: &Sandbox, files: &str) -> std::process::Command {
     s.command(
         BIN,
         &["host", "bootstrap"],
-        &[("LAB_RUNNER_TEST_FAKE_FILES", files)],
+        &[("RUNYARD_TEST_FAKE_FILES", files)],
     )
 }
 
@@ -60,7 +60,7 @@ fn start(s: &Sandbox, files: &str) -> Child {
     s.spawn(
         BIN,
         &["host", "bootstrap"],
-        &[("LAB_RUNNER_TEST_FAKE_FILES", files)],
+        &[("RUNYARD_TEST_FAKE_FILES", files)],
         "out",
     )
 }
@@ -355,9 +355,9 @@ fn an_update_of_the_shell_version_still_drains() {
 fn rollback_to_the_shell_release_drains_first() {
     let mut s = host("rollback");
     for (k, v) in [
-        ("LAB_RUNNER_OPT", "opt"),
-        ("LAB_RUNNER_SYSTEMD_DIR", "systemd"),
-        ("LAB_RUNNER_USR_BIN", "usr/lab-runner"),
+        ("RUNYARD_OPT", "opt"),
+        ("RUNYARD_SYSTEMD_DIR", "systemd"),
+        ("RUNYARD_USR_BIN", "usr/runyard"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
@@ -365,7 +365,7 @@ fn rollback_to_the_shell_release_drains_first() {
     let old = "releases/20261211T000000Z-d1ce002";
     s.set(&format!("opt/{old}/hooks/job-started.sh"), "# shell hook\n");
     s.set(
-        &format!("opt/{old}/maintenance/lab-runner-recover.sh"),
+        &format!("opt/{old}/maintenance/runyard-recover.sh"),
         "# recover\n",
     );
     s.mkdir(&format!("opt/{old}/systemd"));
@@ -393,7 +393,7 @@ fn rollback_to_the_shell_release_drains_first() {
     assert!(sw.ok(), "{}", sw.out);
     s.set(
         "active",
-        "actions.runner.a\nactions.runner.b\nlab-runner-balance.service\n",
+        "actions.runner.a\nactions.runner.b\nrunyard-balance.service\n",
     );
     s.set("busy", "gha-a\n");
     let fake = s.p("busy");
@@ -406,7 +406,7 @@ fn rollback_to_the_shell_release_drains_first() {
     let rest: String = s
         .get("active")
         .lines()
-        .filter(|l| *l != "lab-runner-balance.service")
+        .filter(|l| *l != "runyard-balance.service")
         .map(|l| format!("{l}\n"))
         .collect();
     s.set("active", &rest);
@@ -429,7 +429,25 @@ fn rollback_to_the_shell_release_drains_first() {
         })
         .unwrap_or_default();
     assert!(
-        logs.contains("turned off lab-runner-balance.service"),
+        logs.contains("turned off runyard-balance.service"),
         "{logs}"
+    );
+}
+
+#[test]
+fn an_installation_under_the_old_name_is_not_taken_over() {
+    let s = host("old-name");
+    s.mkdir("old-opt");
+    let old = s.s("old-opt");
+    let r = s.run(BIN, &["host", "bootstrap"], &[("RUNYARD_LEGACY_OPT", &old)]);
+    assert!(
+        !r.ok()
+            && r.out
+                .contains("is runyard before 0.16, under its old name lab-runner")
+            && r.out.contains("docs/migrate-0.16.md")
+            && all_running(&s)
+            && no_state(&s),
+        "{}",
+        r.out
     );
 }

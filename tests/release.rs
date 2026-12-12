@@ -46,11 +46,11 @@ impl Host {
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(BIN);
         c.args(args)
-            .env("LAB_RUNNER_TESTING", "1")
-            .env("LAB_RUNNER_OPT", self.p("opt"))
-            .env("LAB_RUNNER_SYSTEMD_DIR", self.p("systemd"))
-            .env("LAB_RUNNER_USR_BIN", self.p("usr/lab-runner"))
-            .env("LAB_RUNNER_RETRY_DELAY", "0");
+            .env("RUNYARD_TESTING", "1")
+            .env("RUNYARD_OPT", self.p("opt"))
+            .env("RUNYARD_SYSTEMD_DIR", self.p("systemd"))
+            .env("RUNYARD_USR_BIN", self.p("usr/runyard"))
+            .env("RUNYARD_RETRY_DELAY", "0");
         c
     }
     fn run(&self, c: &mut Command) -> Run {
@@ -83,7 +83,7 @@ impl Host {
         read(&self.p("opt/current/commit")).trim().to_string()
     }
     fn dropin(&self) -> String {
-        read(&self.p("systemd/actions.runner.x.service.d/lab-runner.conf"))
+        read(&self.p("systemd/actions.runner.x.service.d/runyard.conf"))
             .lines()
             .last()
             .unwrap_or("")
@@ -108,7 +108,7 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
     write(&h.p("opt/hooks/job-completed.sh"), "old");
     let _ = fs::create_dir_all(h.p("opt/maintenance"));
     write(
-        &h.p("systemd/actions.runner.x.service.d/lab-runner.conf"),
+        &h.p("systemd/actions.runner.x.service.d/runyard.conf"),
         "# marker old",
     );
 
@@ -120,30 +120,30 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
     );
     assert!(!h.p("opt/hooks").is_symlink());
     let ra = h.p(&format!("opt/releases/{a}"));
-    assert!(ra.join("bin/lab-runner").is_file());
+    assert!(ra.join("bin/runyard").is_file());
     let want = format!(
         "exec {} hook job-started \"$@\"",
-        h.p("opt/current/bin/lab-runner").display()
+        h.p("opt/current/bin/runyard").display()
     );
     assert!(
         read(&ra.join("hooks/job-started.sh")).contains(&want),
         "one-line entry point that runs the program"
     );
-    assert!(ra.join("maintenance/lab-runner-balance.sh").is_file());
+    assert!(ra.join("maintenance/runyard-balance.sh").is_file());
 
     let r = h.switch(&a);
     assert!(r.ok, "{}", r.err);
     assert!(h.p("opt/hooks").is_symlink() && h.p("opt/maintenance").is_symlink());
     assert_eq!(h.marker(), "aaaaaaa1111");
-    assert!(h.p("opt/maintenance/lab-runner-recover.sh").is_file());
+    assert!(h.p("opt/maintenance/runyard-recover.sh").is_file());
     assert_eq!(
         h.dropin(),
         "# marker aaaaaaa1111",
         "the drop-in belongs to the same release"
     );
     assert_eq!(
-        fs::read(h.p("usr/lab-runner")).ok(),
-        fs::read(ra.join("bin/lab-runner")).ok(),
+        fs::read(h.p("usr/runyard")).ok(),
+        fs::read(ra.join("bin/runyard")).ok(),
         "the command is the release's program"
     );
     assert_eq!(h.rel(&["previous"]).out, "legacy");
@@ -190,7 +190,7 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
     let _ = fs::set_permissions(&broken, fs::Permissions::from_mode(0o755));
     let c = h.run(
         h.cmd(&["host", "release", "stage", "ccccccc3333"])
-            .env("LAB_RUNNER_TEST_STAGE_BIN", &broken),
+            .env("RUNYARD_TEST_STAGE_BIN", &broken),
     );
     assert!(!c.ok && c.out.is_empty());
     assert!(
@@ -246,7 +246,7 @@ fn a_shell_release_of_0_4_to_0_6_is_taken_over_and_can_be_rolled_back_to() {
     write(&h.p(&format!("{old}/hooks/job-started.sh")), "# shell hook");
     write(&h.p(&format!("{old}/commit")), "d1ce002\n");
     write(
-        &h.p(&format!("{old}/maintenance/lab-runner-recover.sh")),
+        &h.p(&format!("{old}/maintenance/runyard-recover.sh")),
         "# recover",
     );
     write(
@@ -260,7 +260,7 @@ fn a_shell_release_of_0_4_to_0_6_is_taken_over_and_can_be_rolled_back_to() {
     link("releases/20261211T000000Z-d1ce002", "opt/current");
     link("current/hooks", "opt/hooks");
     link("current/maintenance", "opt/maintenance");
-    write(&h.p("usr/lab-runner"), "old command");
+    write(&h.p("usr/runyard"), "old command");
     next_second();
     let n = h.stage("fffffff7777");
     assert!(h.switch(&n).ok);
@@ -273,8 +273,8 @@ fn a_shell_release_of_0_4_to_0_6_is_taken_over_and_can_be_rolled_back_to() {
     assert!(h.rel(&["rollback"]).ok);
     assert_eq!(read(&h.p("opt/hooks/job-started.sh")), "# shell hook");
     assert_eq!(
-        fs::read(h.p("usr/lab-runner")).ok(),
-        fs::read(h.p(&format!("opt/releases/{n}/bin/lab-runner"))).ok(),
+        fs::read(h.p("usr/runyard")).ok(),
+        fs::read(h.p(&format!("opt/releases/{n}/bin/runyard"))).ok(),
         "the command is kept (the shell release has no program)"
     );
 }
@@ -300,12 +300,12 @@ fn preflight_says_why_it_stops() {
             read(&count).lines().count(),
         )
     };
-    let (ok, out, _) = pre(&["--disk", "/"], &[("LAB_RUNNER_TEST_FREE_MIB", "100")]);
+    let (ok, out, _) = pre(&["--disk", "/"], &[("RUNYARD_TEST_FREE_MIB", "100")]);
     assert!(
         !ok && out.contains("only 100 MiB free"),
         "low disk space: {out}"
     );
-    let (ok, _, _) = pre(&["--disk", "/"], &[("LAB_RUNNER_TEST_FREE_MIB", "9999")]);
+    let (ok, _, _) = pre(&["--disk", "/"], &[("RUNYARD_TEST_FREE_MIB", "9999")]);
     assert!(ok, "enough disk space passes");
     let (ok, out, _) = pre(&["--network", "github.com"], &[("FAKE_DNS", "down")]);
     assert!(

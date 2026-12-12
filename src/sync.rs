@@ -427,7 +427,7 @@ impl Fleet {
     }
 }
 
-/// A runner the host recorded when it was added (/etc/lab-runner/instances/<name>.json).
+/// A runner the host recorded when it was added (/etc/runyard/instances/<name>.json).
 #[derive(Debug, Clone)]
 pub struct Record {
     pub name: String,
@@ -458,7 +458,7 @@ impl HostState {
     pub fn program(&self) -> &'static str {
         match &self.version {
             Some(v) if v.starts_with("runyard ") => "runyard",
-            _ => "lab-runner",
+            _ => "runyard",
         }
     }
     pub fn version_triple(&self) -> Option<(u64, u64, u64)> {
@@ -478,24 +478,24 @@ impl HostState {
 
 /// Run on the host as the login user (no sudo): the records and the settings are readable by
 /// everyone (the hooks read the settings as the runner users).
-pub const STATE_SCRIPT: &str = r#"v=$(runyard --version 2>/dev/null || lab-runner --version 2>/dev/null || echo none)
-echo "LABRUNNER-VERSION $v"
-for f in /etc/lab-runner/instances/*.json; do
+pub const STATE_SCRIPT: &str = r#"v=$(runyard --version 2>/dev/null || runyard --version 2>/dev/null || echo none)
+echo "RUNYARD-VERSION $v"
+for f in /etc/runyard/instances/*.json; do
   [ -f "$f" ] || continue
   n=${f##*/}
-  echo "LABRUNNER-RECORD ${n%.json}"
+  echo "RUNYARD-RECORD ${n%.json}"
   tr -d '\n' < "$f"
   echo
 done
-for f in /var/lib/lab-runner/deregister/*.json; do
+for f in /var/lib/runyard/deregister/*.json; do
   [ -f "$f" ] || continue
-  echo "LABRUNNER-DEREG $(tr -d '\n' < "$f")"
+  echo "RUNYARD-DEREG $(tr -d '\n' < "$f")"
 done
-if systemctl is-active -q lab-runner-sync.service 2>/dev/null; then
-  echo "LABRUNNER-SYNC $(head -c 300 /var/lib/lab-runner/sync/state 2>/dev/null | tr -d '\n')"
+if systemctl is-active -q runyard-sync.service 2>/dev/null; then
+  echo "RUNYARD-SYNC $(head -c 300 /var/lib/runyard/sync/state 2>/dev/null | tr -d '\n')"
 fi
-echo LABRUNNER-CONF
-cat /etc/lab-runner/lab-runner.conf 2>/dev/null
+echo RUNYARD-CONF
+cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
 
 pub fn parse_state(text: &str) -> HostState {
@@ -504,10 +504,10 @@ pub fn parse_state(text: &str) -> HostState {
     let mut conf = String::new();
     while let Some(line) = lines.next() {
         let line = line.trim_end_matches('\r');
-        if let Some(v) = line.strip_prefix("LABRUNNER-VERSION ") {
+        if let Some(v) = line.strip_prefix("RUNYARD-VERSION ") {
             let v = v.trim();
             st.version = (v != "none" && !v.is_empty()).then(|| v.to_string());
-        } else if let Some(name) = line.strip_prefix("LABRUNNER-RECORD ") {
+        } else if let Some(name) = line.strip_prefix("RUNYARD-RECORD ") {
             let json = lines.next().unwrap_or("");
             let url = serde_json::from_str::<serde_json::Value>(json)
                 .ok()
@@ -517,7 +517,7 @@ pub fn parse_state(text: &str) -> HostState {
                 name: name.trim().to_string(),
                 url,
             });
-        } else if let Some(j) = line.strip_prefix("LABRUNNER-DEREG ") {
+        } else if let Some(j) = line.strip_prefix("RUNYARD-DEREG ") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) {
                 let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
                 st.pending.push(Pending {
@@ -526,9 +526,9 @@ pub fn parse_state(text: &str) -> HostState {
                     runner_name: g("runner_name"),
                 });
             }
-        } else if let Some(t) = line.strip_prefix("LABRUNNER-SYNC") {
+        } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
-        } else if line == "LABRUNNER-CONF" {
+        } else if line == "RUNYARD-CONF" {
             for l in lines.by_ref() {
                 conf.push_str(l);
                 conf.push('\n');
@@ -830,7 +830,7 @@ pub fn declared_hosts() -> Result<Option<(PathBuf, Vec<String>)>, String> {
 fn read_state(host: &str) -> Result<HostState, String> {
     let o = Captured::ssh(host, STATE_SCRIPT)?.output()?;
     let text = String::from_utf8_lossy(&o.stdout);
-    if !o.status.success() || !text.contains("LABRUNNER-VERSION") {
+    if !o.status.success() || !text.contains("RUNYARD-VERSION") {
         let err = String::from_utf8_lossy(&o.stderr);
         return Err(format!(
             "cannot read the host's state over ssh ({})",
@@ -942,7 +942,7 @@ fn control(o: &Opts) -> Result<i32, String> {
     for h in chosen(&fleet, o) {
         let prog = read_state(&h.name)
             .map(|s| s.program())
-            .unwrap_or("lab-runner");
+            .unwrap_or("runyard");
         let cmd = if o.cancel {
             format!("sudo {prog} host sync-cancel")
         } else {
@@ -1699,7 +1699,7 @@ name = "other/old"
                 ("gone-1", "acme/gone"),
                 ("acme.paper-2026.1", "acme/paper-2026"),
             ],
-            "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
+            "RUNYARD_MAX_CONCURRENT_JOBS=2\n",
         );
         // a host that keeps old runners whose replacements could not be added
         s.version = Some("runyard 0.14.1 (abcdef1)".into());
@@ -1756,7 +1756,7 @@ name = "other/old"
         let f = parse(FILE).unwrap();
         let mut s = state(
             &[("old-alpha", "acme/BetaRun-dev"), ("gone-1", "acme/gone")],
-            "LAB_RUNNER_MAX_CONCURRENT_JOBS=3\n",
+            "RUNYARD_MAX_CONCURRENT_JOBS=3\n",
         );
         let replacing = |p: &HostPlan| {
             p.steps.iter().any(|x| {
@@ -1825,7 +1825,7 @@ name = "other/old"
         // a runner of the organization is kept, one of an organization not served is left alone
         let s = state(
             &[("lab.1", "lab"), ("other.1", "other-org")],
-            "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
+            "RUNYARD_MAX_CONCURRENT_JOBS=2\n",
         );
         let mut s12 = s.clone();
         s12.version = Some("runyard 0.12.0 (abcdef1)".into());
@@ -1917,20 +1917,20 @@ name = "other/old"
     #[test]
     fn state_parsing_and_versions() {
         let s = parse_state(
-            "LABRUNNER-VERSION lab-runner 0.7.2 (8b1a454)\nLABRUNNER-RECORD a-1\n{  \"instance\": \"a-1\",  \"url\": \"https://github.com/o/r\"}\nLABRUNNER-CONF\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n",
+            "RUNYARD-VERSION runyard 0.7.2 (8b1a454)\nRUNYARD-RECORD a-1\n{  \"instance\": \"a-1\",  \"url\": \"https://github.com/o/r\"}\nRUNYARD-CONF\nRUNYARD_MAX_CONCURRENT_JOBS=3\n",
         );
         assert_eq!(s.records.len(), 1);
         assert_eq!(s.records[0].url, "https://github.com/o/r");
-        assert_eq!(s.conf.values["LAB_RUNNER_MAX_CONCURRENT_JOBS"], "3");
+        assert_eq!(s.conf.values["RUNYARD_MAX_CONCURRENT_JOBS"], "3");
         assert_eq!(s.version_triple(), Some((0, 7, 2)));
         assert!(!s.new_enough());
-        assert_eq!(s.program(), "lab-runner");
-        let t = parse_state("LABRUNNER-VERSION runyard 0.8.0 (abc)\nLABRUNNER-CONF\n");
+        assert_eq!(s.program(), "runyard");
+        let t = parse_state("RUNYARD-VERSION runyard 0.8.0 (abc)\nRUNYARD-CONF\n");
         assert!(t.new_enough());
         assert_eq!(t.program(), "runyard");
-        assert!(parse_state("LABRUNNER-VERSION none\n").version.is_none());
+        assert!(parse_state("RUNYARD-VERSION none\n").version.is_none());
         let u = parse_state(
-            "LABRUNNER-VERSION runyard 0.8.0 (abc)\nLABRUNNER-DEREG {\"instance\":\"x-1\",\"url\":\"https://github.com/o/r\",\"runner_name\":\"h-r-1\"}\nLABRUNNER-SYNC step 2/3: waiting for x-1\nLABRUNNER-CONF\n",
+            "RUNYARD-VERSION runyard 0.8.0 (abc)\nRUNYARD-DEREG {\"instance\":\"x-1\",\"url\":\"https://github.com/o/r\",\"runner_name\":\"h-r-1\"}\nRUNYARD-SYNC step 2/3: waiting for x-1\nRUNYARD-CONF\n",
         );
         assert_eq!(u.pending.len(), 1);
         assert_eq!(u.pending[0].runner_name, "h-r-1");

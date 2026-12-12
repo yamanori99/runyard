@@ -31,23 +31,23 @@ impl S {
             &["systemctl", "journalctl", "pgrep"],
         );
         for (k, v) in [
-            ("LAB_RUNNER_VAR", "var"),
-            ("LAB_RUNNER_DRAIN_DIR", "var/maintenance"),
-            ("LAB_RUNNER_DRAIN_LEGACY_DIR", "legacy"),
-            ("LAB_RUNNER_LOCK", "bootstrap.pid"),
-            ("LAB_RUNNER_BALANCE_LOCK", "balance.lock"),
-            ("LAB_RUNNER_OS_DIR", "os"),
-            ("LAB_RUNNER_CONF", "conf"),
-            ("LAB_RUNNER_SEAT_DIR", "seats"),
+            ("RUNYARD_VAR", "var"),
+            ("RUNYARD_DRAIN_DIR", "var/maintenance"),
+            ("RUNYARD_DRAIN_LEGACY_DIR", "legacy"),
+            ("RUNYARD_LOCK", "bootstrap.pid"),
+            ("RUNYARD_BALANCE_LOCK", "balance.lock"),
+            ("RUNYARD_OS_DIR", "os"),
+            ("RUNYARD_CONF", "conf"),
+            ("RUNYARD_SEAT_DIR", "seats"),
         ] {
             let p = s.s(v);
             s.setenv(k, &p);
         }
-        s.setenv("LAB_RUNNER_SEAT_POLL", "0.1");
+        s.setenv("RUNYARD_SEAT_POLL", "0.1");
         s.set("states", "");
         s.set("busy", "");
         s.set("log", "");
-        s.set("conf", "LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n");
+        s.set("conf", "RUNYARD_MAX_CONCURRENT_JOBS=2\n");
         S {
             s,
             gates: BTreeMap::new(),
@@ -207,7 +207,7 @@ fn no_seat_is_given_during_an_update() {
 #[test]
 fn without_a_limit_or_pausing_every_runner_goes_online() {
     let mut s = S::new("settings");
-    s.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=1\nLAB_RUNNER_PAUSE_WHEN_FULL=off\n");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_PAUSE_WHEN_FULL=off\n");
     s.gate("a-1");
     s.gate("b-1");
     assert!(
@@ -215,7 +215,7 @@ fn without_a_limit_or_pausing_every_runner_goes_online() {
         "pause-when-full off"
     );
     let mut s = S::new("nolimit");
-    s.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=0\n");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");
     for n in ["a-1", "b-1", "c-1"] {
         s.gate(n);
     }
@@ -228,7 +228,7 @@ fn without_a_limit_or_pausing_every_runner_goes_online() {
 #[test]
 fn a_stopped_waiter_leaves_the_queue() {
     let mut s = S::new("stopped");
-    s.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=1\n");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\n");
     s.gate("a-1");
     s.gate("b-1");
     let pid = s.gates.get("b-1").map(|c| c.id()).unwrap_or(0) as i32;
@@ -254,13 +254,13 @@ fn a_stopped_waiter_leaves_the_queue() {
 #[test]
 fn a_lowered_limit_cuts_no_job() {
     let mut s = S::new("lowered");
-    s.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=3\n");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=3\n");
     for (i, n) in ["a-1", "b-1", "c-1"].iter().enumerate() {
         s.state(n, "active");
         s.seat(n, i as u32 + 1);
     }
     s.s.set("busy", "gha-a-1\n");
-    s.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=1\n");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\n");
     let r = s.balance(&[]);
     assert_eq!(
         s.verbs(),
@@ -284,7 +284,7 @@ fn a_lowered_limit_cuts_no_job() {
     s.balance(&[]);
     assert_eq!(s.seated(), "a-1", "at the limit nothing more is stopped");
     assert!(!s.s.get("log").contains(&u("a-1")));
-    s.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=2\n");
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=2\n");
     s.gate("b-1");
     assert!(
         !s.waiting("b-1"),
@@ -303,9 +303,9 @@ fn turns_give_an_idle_runners_seat_to_a_waiting_one() {
     s.s.set("busy", "gha-b-1\n");
     s.gate("c-1");
     // idle for less than the dwell (longer than any machine's uptime)
-    s.balance(&[("LAB_RUNNER_SEAT_DWELL", "999999999")]);
+    s.balance(&[("RUNYARD_SEAT_DWELL", "999999999")]);
     assert!(!s.s.get("log").lines().any(|l| l.starts_with("stop")) && s.waiting("c-1"));
-    let r = s.balance(&[("LAB_RUNNER_SEAT_DWELL", "0")]);
+    let r = s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
     sleep(Duration::from_millis(500));
     assert_eq!(s.verbs(), "freeze stop start");
     assert!(
@@ -328,7 +328,7 @@ fn a_seat_is_not_taken_from_the_waiters_own_repository() {
     s.seat("a-1", 1);
     s.seat("b-1", 1);
     s.gate("a-2");
-    s.balance(&[("LAB_RUNNER_SEAT_DWELL", "0")]);
+    s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(s.logged(&format!("stop {}", u("b-1"))) && !s.logged(&format!("stop {}", u("a-1"))));
 }
 
@@ -342,7 +342,7 @@ fn a_runner_handed_a_job_while_frozen_keeps_its_seat() {
     s.s.set("busy", "gha-b-1\n");
     s.s.set("announce-on-freeze", &format!("{}\n", u("a-1")));
     s.gate("c-1");
-    s.balance(&[("LAB_RUNNER_SEAT_DWELL", "0")]);
+    s.balance(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(s.logged(&format!("thaw {}", u("a-1"))));
     assert!(!s.logged(&format!("stop {}", u("a-1"))));
     assert!(s.waiting("c-1"));

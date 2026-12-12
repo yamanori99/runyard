@@ -111,10 +111,7 @@ pub const FROZEN: &str = "FROZEN";
 /// The runner unit waits in its ExecStartPre for one of the host's seats (host/seats.rs): it is
 /// offline on purpose while as many runners as the job limit are online. Not a fault.
 pub fn waiting_for_seat(host: &Host, unit: &str, service: &str) -> bool {
-    service.starts_with("activating")
-        && host
-            .p(format!("/run/lab-runner-seats/wait.{unit}"))
-            .exists()
+    service.starts_with("activating") && host.p(format!("/run/runyard-seats/wait.{unit}")).exists()
 }
 
 fn plain_idle(r: &Row) -> bool {
@@ -352,7 +349,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     let line = format!("per job: {share}");
     println!("{}", if warn { st.yellow(&line) } else { line });
     if crate::host::balance::enabled(&conf).is_some() {
-        let d = crate::host::demand::load(&host.p("/run/lab-runner-seats/demand.json"));
+        let d = crate::host::demand::load(&host.p("/run/runyard-seats/demand.json"));
         let (line, problem) =
             crate::host::demand::summary(d.as_ref(), crate::host::demand::now_epoch());
         let line = format!("seats: {line}");
@@ -504,9 +501,9 @@ impl Maintenance {
     }
 }
 
-pub const MAINT_DIR: &str = "/var/lib/lab-runner/maintenance";
+pub const MAINT_DIR: &str = "/var/lib/runyard/maintenance";
 /// Where versions before 2026-12-11 kept the state.
-pub const MAINT_LEGACY_DIR: &str = "/run/lab-runner";
+pub const MAINT_LEGACY_DIR: &str = "/run/runyard";
 
 fn lines_of(p: std::path::PathBuf) -> Vec<String> {
     std::fs::read_to_string(p)
@@ -587,15 +584,15 @@ pub fn clear_leftover(host: &Host) {
 }
 
 /// What brings back runners an interrupted update left stopped, as one sentence. Hosts that last
-/// ran an update older than 0.3.0 do not have lab-runner-recover.timer, so it is named only when
+/// ran an update older than 0.3.0 do not have runyard-recover.timer, so it is named only when
 /// it is active.
 pub fn recovery_hint() -> String {
-    let o = crate::sys::capture("systemctl", &["is-active", "lab-runner-recover.timer"]);
+    let o = crate::sys::capture("systemctl", &["is-active", "runyard-recover.timer"]);
     if o.stdout.trim() == "active" {
-        "lab-runner-recover.timer starts them within 2 minutes; to do it now: sudo runyard start"
+        "runyard-recover.timer starts them within 2 minutes; to do it now: sudo runyard start"
             .into()
     } else {
-        "nothing starts them automatically here (lab-runner-recover.timer is not active on this host). \
+        "nothing starts them automatically here (runyard-recover.timer is not active on this host). \
          Update the host, which starts every enabled runner when it ends (runyard update --host <host>), \
          or start them now: sudo runyard start"
             .into()

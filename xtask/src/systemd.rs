@@ -345,7 +345,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let id = must("cd /root && ./runyard host release stage 0000000 | tail -1")?;
     let id = id.trim().rsplit(' ').next().unwrap_or("").to_string();
     must(
-        "mkdir -p /etc/lab-runner/instances && printf 'LAB_RUNNER_MAX_CONCURRENT_JOBS=2\\nLAB_RUNNER_ROOT=/srv/lab-runner\\nLAB_RUNNER_MIN_FREE_GIB=1\\n' > /etc/lab-runner/lab-runner.conf",
+        "mkdir -p /etc/runyard/instances && printf 'RUNYARD_MAX_CONCURRENT_JOBS=2\\nRUNYARD_ROOT=/srv/runyard\\nRUNYARD_MIN_FREE_GIB=1\\n' > /etc/runyard/runyard.conf",
     )?;
     let mut units = vec![];
     for (g, repo, n) in GROUPS {
@@ -353,14 +353,13 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             let inst = format!("{g}-{i}");
             let unit = format!("actions.runner.lab-{inst}.service");
             must(&format!(
-                "useradd -M -s /usr/sbin/nologin gha-{inst} && mkdir -p /etc/systemd/system/{unit}.d && printf '[Unit]\\nDescription=stand-in runner {inst}\\n[Service]\\nUser=gha-{inst}\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/{unit} && echo {unit} > /etc/lab-runner/instances/{inst}.unit && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/lab-runner/instances/{inst}.json"
+                "useradd -M -s /usr/sbin/nologin gha-{inst} && mkdir -p /etc/systemd/system/{unit}.d && printf '[Unit]\\nDescription=stand-in runner {inst}\\n[Service]\\nUser=gha-{inst}\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/{unit} && echo {unit} > /etc/runyard/instances/{inst}.unit && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/runyard/instances/{inst}.json"
             ))?;
             units.push(unit);
         }
     }
     must(&format!("/root/runyard host release switch {id}"))?;
-    let dropin =
-        must("cat /etc/systemd/system/actions.runner.lab-alpha-1.service.d/lab-runner.conf")?;
+    let dropin = must("cat /etc/systemd/system/actions.runner.lab-alpha-1.service.d/runyard.conf")?;
     if !dropin.contains("host seat-wait") {
         return Err(format!(
             "the release did not install the seat drop-in: {dropin}"
@@ -369,7 +368,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     c.ok("the release installs the seat drop-in on every runner unit");
     // the balancer, from the test build so that it may talk to the stand-in GitHub
     must(&format!(
-        "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=LAB_RUNNER_TESTING=1 LAB_RUNNER_GITHUB_API=http://{gw}:{port} LAB_RUNNER_DEMAND_POLL=3 LAB_RUNNER_SEAT_DWELL=5 LAB_RUNNER_UNSERVED_POLL=5 LAB_RUNNER_GROUP_POLL=3\\n' > /etc/systemd/system/lab-runner-balance.service && mkdir -p /etc/lab-runner/tokens && chmod 700 /etc/lab-runner/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/lab-runner/tokens/acme) && systemctl daemon-reload && systemctl start lab-runner-balance.service"
+        "printf '[Service]\\nExecStart=/root/runyard host balance\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3\\n' > /etc/systemd/system/runyard-balance.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-balance.service"
     ))?;
     must(&format!("systemctl --no-block start {}", units.join(" ")))?;
     wait_for(
@@ -433,7 +432,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     wait_for("the balancer asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
-    c.ok("the balancer asks GitHub with the owner's read token from /etc/lab-runner/tokens");
+    c.ok("the balancer asks GitHub with the owner's read token from /etc/runyard/tokens");
     wait_for("status shows seats by demand", 30, &mut || {
         Ok(must("runyard status")?.contains("seats: to the repositories whose jobs are queued"))
     })?;
@@ -465,7 +464,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         },
     )?;
     c.ok("a job queued for a repository with no runner online gets it a seat (still 2 online)");
-    let log = must("journalctl -u lab-runner-balance.service -o cat --no-pager")?;
+    let log = must("journalctl -u runyard-balance.service -o cat --no-pager")?;
     if !log.contains("job(s) queued for that repository") {
         return Err(format!(
             "the balancer did not say why the seat moved:\n{log}"
@@ -507,7 +506,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if running()? != held {
         return Err("seats moved for a repository with no runner here".into());
     }
-    let log = must("journalctl -u lab-runner-balance.service -o cat --no-pager")?;
+    let log = must("journalctl -u runyard-balance.service -o cat --no-pager")?;
     if !log.contains(&format!("jobs of {UNSERVED} wait for runners like these")) {
         return Err(format!("the balancer did not log {UNSERVED}:\n{log}"));
     }
@@ -580,7 +579,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if let Ok(mut m) = mock.lock() {
         m.force_status = None;
     }
-    must("rm -f /etc/lab-runner/tokens/acme")?;
+    must("rm -f /etc/runyard/tokens/acme")?;
     wait_for("status shows no token", 90, &mut || {
         Ok(must("runyard status")?.contains("no read token for acme"))
     })?;
@@ -614,19 +613,19 @@ fn names(c: &mut Check) -> R<()> {
             .ok_or(format!("runyard host names gave no {k}: {out}"))
     };
     let (key, unit, slice, user) = (get("key")?, get("unit")?, get("slice")?, get("user")?);
-    let home = format!("/srv/lab-runner/{key}");
+    let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "mkdir -p /srv/lab-runner && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/lab-runner/instances/{key}.json"
+        "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
     ))?;
     // the stand-ins of the scenarios before step aside, so that the seat stays with this runner
     must("systemctl stop 'actions.runner.lab-*'")?;
     // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
     // in its queue ("inactive (dead)", nothing in its journal), which is no failure
     must(
-        "printf '[Unit]\nDescription=stand-in clock check\n[Service]\nType=oneshot\nExecStart=/bin/sleep 12\n' > /etc/systemd/system/lab-runner-clock.service && systemctl daemon-reload && systemctl --no-block start lab-runner-clock.service && sleep 1",
+        "printf '[Unit]\nDescription=stand-in clock check\n[Service]\nType=oneshot\nExecStart=/bin/sleep 12\n' > /etc/systemd/system/runyard-clock.service && systemctl daemon-reload && systemctl --no-block start runyard-clock.service && sleep 1",
     )?;
     let (ok, started) = sh("runyard start 'acme/Delta.jl#1'")?;
-    must("rm -f /etc/systemd/system/lab-runner-clock.service && systemctl daemon-reload")?;
+    must("rm -f /etc/systemd/system/runyard-clock.service && systemctl daemon-reload")?;
     if !ok {
         return Err(format!("runyard start acme/Delta.jl#1 failed:\n{started}"));
     }
@@ -636,7 +635,7 @@ fn names(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("a start that systemd holds in its queue (behind the clock check) is waited for, not taken for a failure");
-    let rec = must(&format!("cat /etc/lab-runner/instances/{key}.unit"))?;
+    let rec = must(&format!("cat /etc/runyard/instances/{key}.unit"))?;
     if rec.trim() != unit {
         return Err(format!("the record names {} instead of {unit}", rec.trim()));
     }
@@ -719,9 +718,9 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
             .ok_or(format!("runyard host names gave no {k}: {out}"))
     };
     let (key, unit, user) = (get("key")?, get("unit")?, get("user")?);
-    let home = format!("/srv/lab-runner/{key}");
+    let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/lab-runner/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/lab-runner/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/lab-runner/tokens/acme)"
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme)"
     ))?;
     let (ok, started) = sh(&format!("runyard start '{ORG}#1'"))?;
     if !ok {
@@ -740,8 +739,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
         &mut || Ok(must("runyard status")?.contains(&format!("{ORG} (organization) 1 queued"))),
     )
     .map_err(|e| {
-        let seen =
-            must("runyard status; cat /run/lab-runner-seats/demand.json").unwrap_or_default();
+        let seen = must("runyard status; cat /run/runyard-seats/demand.json").unwrap_or_default();
         format!("{e}\n{seen}")
     })?;
     c.ok("an organization runner: the jobs queued in the repositories of its runner group count for its seat");

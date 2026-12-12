@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn token_file_is_checked_and_deleted() {
-        let dir = std::env::temp_dir().join(format!("lab-runner-tok-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("runyard-tok-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("t");
         fs::write(&f, "AABBCCDDEEFFGGHHIIJJKKLLMM\n").unwrap();

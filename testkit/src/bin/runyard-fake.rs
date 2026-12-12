@@ -16,7 +16,7 @@
 //!   other call runs the real pgrep.
 //! - apt-get (see apt_get) and dpkg (succeeds); `systemctl reboot` is logged as "reboot".
 //! - getent: succeeds unless FAKE_DNS is set to something other than "ok" (name resolution).
-//! - bootstrap: the stand-in of the update (LAB_RUNNER_UPDATE_BOOTSTRAP); see `bootstrap`.
+//! - bootstrap: the stand-in of the update (RUNYARD_UPDATE_BOOTSTRAP); see `bootstrap`.
 //! - echo-args: prints "ran: ARGS".
 //! - bootstrap.sh SECONDS: the update of versions before 0.7, recognised by that name: waits.
 //! - curl: appends a line to $FAKE_COUNT for each call and succeeds from the
@@ -329,7 +329,7 @@ extern "C" fn on_term(_: libc::c_int) {
 
 /// The stand-in of the update's bootstrap: exits 1 at once if SILENT is set; otherwise prints
 /// "step one (args: ARGS) color=C", waits STEP_SECONDS (default 0), prints "step two", writes
-/// "EXIT_CODE now" to $LAB_RUNNER_UPDATE_RESULT, creates $FAKE/finished and exits EXIT_CODE
+/// "EXIT_CODE now" to $RUNYARD_UPDATE_RESULT, creates $FAKE/finished and exits EXIT_CODE
 /// (default 0). On SIGTERM it prints "runners started again" and records and exits 143, as the
 /// real one does. Each run is also logged as "bootstrap ran" in $FAKE/steps.log.
 fn bootstrap(a: &[String]) -> u8 {
@@ -343,12 +343,12 @@ fn bootstrap(a: &[String]) -> u8 {
         libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
     }
     let result = |code: &str| {
-        let r = env("LAB_RUNNER_UPDATE_RESULT");
+        let r = env("RUNYARD_UPDATE_RESULT");
         if !r.is_empty() {
             let _ = fs::write(r, format!("{code} now\n"));
         }
     };
-    let color = std::env::var("LAB_RUNNER_FORCE_COLOR").unwrap_or_else(|_| "0".into());
+    let color = std::env::var("RUNYARD_FORCE_COLOR").unwrap_or_else(|_| "0".into());
     let color = if color.is_empty() { "0".into() } else { color };
     println!("step one (args: {}) color={color}", a.join(" "));
     let _ = std::io::stdout().flush();
@@ -424,7 +424,7 @@ fn systemctl_unit(a: &[String]) -> bool {
     }
 }
 
-/// The commands sync's steps run (LAB_RUNNER_SYNC_PROGRAM): each call goes to $FAKE/steps.log
+/// The commands sync's steps run (RUNYARD_SYNC_PROGRAM): each call goes to $FAKE/steps.log
 /// with the content of every token file after it; a successful remove deletes the runner's
 /// record; a runner with $FAKE/busy-<name> stays busy (exit 3) that many more tries; STEP_RC is
 /// the exit code otherwise.
@@ -462,7 +462,7 @@ fn sync_step(a: &[String]) -> u8 {
             let _ = fs::write(&b, (n - 1).to_string());
             return 3;
         }
-        if let Ok(records) = std::env::var("LAB_RUNNER_RECORDS") {
+        if let Ok(records) = std::env::var("RUNYARD_RECORDS") {
             let _ = fs::remove_file(Path::new(&records).join(format!("{name}.json")));
         }
         if a.iter().any(|x| x == "--token-file")

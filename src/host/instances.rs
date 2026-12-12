@@ -4,7 +4,7 @@
 //! instance user, so any job can change what is in it (svc.sh, the unit template, .service); root
 //! neither executes those files nor takes a unit name from them unchecked.
 //!
-//!   /etc/lab-runner/instances/<inst>.unit   root-owned record of the unit name
+//!   /etc/runyard/instances/<inst>.unit   root-owned record of the unit name
 //!   /etc/systemd/system/<unit>              written from systemd/runner.service.in
 
 use super::{Paths, SAFE_PATH, embedded, mkdir_mode, write_atomic};
@@ -73,7 +73,7 @@ pub fn render_unit(template: &str, inst: &str, runner_dir: &Path) -> String {
     template
         .replace(
             "{{Description}}",
-            &format!("GitHub Actions runner (lab-runner instance {inst})"),
+            &format!("GitHub Actions runner (runyard instance {inst})"),
         )
         .replace("{{User}}", &crate::instance::user_of(inst))
         .replace("{{RunnerRoot}}", &runner_dir.display().to_string())
@@ -166,7 +166,7 @@ pub fn enable_service(p: &Paths, inst: &str) -> Result<String, String> {
         let d = p.systemd_dir.join(format!("{u}.d"));
         mkdir_mode(&d, 0o755).map_err(|e| e.to_string())?;
         let dropin = release_file(p, "runner-hardening.conf", embedded::RUNNER_DROPIN);
-        write_atomic(&d.join("lab-runner.conf"), dropin.as_bytes(), 0o644)
+        write_atomic(&d.join("runyard.conf"), dropin.as_bytes(), 0o644)
             .map_err(|e| e.to_string())?;
     }
     super::slices::place(p, &u)?;
@@ -217,10 +217,10 @@ pub fn add_instance(p: &Paths, inst: &str) -> Result<PathBuf, String> {
 }
 
 /// The labels every runner of this host gets (besides self-hosted, Linux, X64): the setting
-/// LAB_RUNNER_LABELS (config key labels), "lab" without it.
+/// RUNYARD_LABELS (config key labels), "lab" without it.
 pub fn base_labels(conf: &crate::sys::Conf) -> String {
     conf.values
-        .get("LAB_RUNNER_LABELS")
+        .get("RUNYARD_LABELS")
         .filter(|l| {
             !l.is_empty()
                 && l.chars()
@@ -262,7 +262,7 @@ pub fn install_runner(url: &str, labels: Option<&str>, name: Option<&str>) -> Re
         ));
     }
     let (version, sha) = embedded::runner_lock()?;
-    let tarball = format!("/opt/lab-runner/dist/actions-runner-linux-x64-{version}.tar.gz");
+    let tarball = format!("/opt/runyard/dist/actions-runner-linux-x64-{version}.tar.gz");
     verify_sha256(Path::new(&tarball), &sha)?;
     println!("runyard: unpacking actions/runner {version}");
     let st = Command::new("tar")
@@ -340,8 +340,8 @@ pub fn install_runner(url: &str, labels: Option<&str>, name: Option<&str>) -> Re
     let env_path = rd.join(".env");
     let mut env = fs::read_to_string(&env_path).unwrap_or_default();
     for line in [
-        "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/lab-runner/hooks/job-started.sh",
-        "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/lab-runner/hooks/job-completed.sh",
+        "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh",
+        "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh",
         "LANG=C.UTF-8",
     ] {
         if !env.lines().any(|l| l == line) {

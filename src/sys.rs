@@ -5,10 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const CONF: &str = "/etc/lab-runner/lab-runner.conf";
-pub const RECORDS: &str = "/etc/lab-runner/instances";
-pub const HOOKS: &str = "/opt/lab-runner/hooks";
-pub const DIST: &str = "/opt/lab-runner/dist";
+pub const CONF: &str = "/etc/runyard/runyard.conf";
+pub const RECORDS: &str = "/etc/runyard/instances";
+pub const HOOKS: &str = "/opt/runyard/hooks";
+pub const DIST: &str = "/opt/runyard/dist";
 
 /// Paths on the host. `root` is "/" in normal use; tests point it at a temporary directory.
 #[derive(Debug, Clone)]
@@ -45,7 +45,7 @@ impl Host {
     }
 }
 
-/// Settings from lab-runner.conf (KEY=VALUE lines; '#' starts a comment).
+/// Settings from runyard.conf (KEY=VALUE lines; '#' starts a comment).
 #[derive(Debug, Clone, Default)]
 pub struct Conf {
     pub values: BTreeMap<String, String>,
@@ -69,14 +69,14 @@ impl Conf {
 
     pub fn runner_root(&self) -> String {
         self.values
-            .get("LAB_RUNNER_ROOT")
+            .get("RUNYARD_ROOT")
             .cloned()
-            .unwrap_or_else(|| "/srv/lab-runner".into())
+            .unwrap_or_else(|| "/srv/runyard".into())
     }
 
     pub fn min_free_gib(&self) -> u64 {
         self.values
-            .get("LAB_RUNNER_MIN_FREE_GIB")
+            .get("RUNYARD_MIN_FREE_GIB")
             .and_then(|v| v.parse().ok())
             .unwrap_or(20)
     }
@@ -162,11 +162,11 @@ mod tests {
 
     #[test]
     fn conf_parsing() {
-        let c = Conf::parse("# c\nLAB_RUNNER_ROOT=/srv/x\nLAB_RUNNER_MIN_FREE_GIB=\"30\"\n\n");
+        let c = Conf::parse("# c\nRUNYARD_ROOT=/srv/x\nRUNYARD_MIN_FREE_GIB=\"30\"\n\n");
         assert_eq!(c.runner_root(), "/srv/x");
         assert_eq!(c.min_free_gib(), 30);
         let d = Conf::parse("");
-        assert_eq!(d.runner_root(), "/srv/lab-runner");
+        assert_eq!(d.runner_root(), "/srv/runyard");
         assert_eq!(d.min_free_gib(), 20);
     }
 

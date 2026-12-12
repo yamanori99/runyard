@@ -17,7 +17,7 @@ impl Fake {
         // tests (Ubuntu gives users 002), since doctor checks their modes
         // SAFETY: umask has no preconditions.
         unsafe { libc::umask(0o022) };
-        let dir = std::env::temp_dir().join(format!("lab-runner-it-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("runyard-it-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::create_dir_all(dir.join("root")).unwrap();
@@ -73,7 +73,6 @@ impl Fake {
             .env("FAKE_DIR", &self.dir)
             .env("HOME", self.dir.join("home"))
             .env_remove("RUNYARD_DIR")
-            .env_remove("LAB_RUNNERS_DIR")
             .env_remove("RUNYARD_FLEET")
             .output()
             .unwrap();
@@ -85,8 +84,8 @@ impl Fake {
     }
     fn host(&self) {
         self.write(
-            "etc/lab-runner/lab-runner.conf",
-            "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MIN_FREE_GIB=1\n",
+            "etc/runyard/runyard.conf",
+            "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MIN_FREE_GIB=1\n",
         );
         self.write(
             "etc/os-release",
@@ -105,7 +104,7 @@ impl Fake {
             "APT::Periodic::Unattended-Upgrade \"1\";\n",
         );
         self.write(
-            "opt/lab-runner/dist/actions-runner-linux-x64-2.339.0.tar.gz",
+            "opt/runyard/dist/actions-runner-linux-x64-2.339.0.tar.gz",
             "x",
         );
         // the 0.7.0 layout: hook entry points that run the program of the release in use
@@ -114,22 +113,22 @@ impl Fake {
             ("job-completed.sh", "job-completed"),
         ] {
             self.write(
-                &format!("opt/lab-runner/hooks/{h}"),
-                &format!("#!/bin/sh\n# Installed by lab-runner: runs the program of the release in use.\nexec /opt/lab-runner/current/bin/lab-runner hook {a} \"$@\"\n"),
+                &format!("opt/runyard/hooks/{h}"),
+                &format!("#!/bin/sh\n# Installed by runyard: runs the program of the release in use.\nexec /opt/runyard/current/bin/runyard hook {a} \"$@\"\n"),
             );
         }
         self.write(
-            "opt/lab-runner/releases/20261211T120000Z-abc1234/bin/lab-runner",
+            "opt/runyard/releases/20261211T120000Z-abc1234/bin/runyard",
             "program",
         );
-        self.write("usr/local/bin/lab-runner", "program");
+        self.write("usr/local/bin/runyard", "program");
         std::os::unix::fs::symlink(
             "releases/20261211T120000Z-abc1234",
-            self.root().join("opt/lab-runner/current"),
+            self.root().join("opt/runyard/current"),
         )
         .unwrap();
         // paper: registered and running; draft: created but never registered
-        let rd = "srv/lab-runner/paper/actions-runner";
+        let rd = "srv/runyard/paper/actions-runner";
         self.write(
             &format!("{rd}/.runner"),
             "\u{feff}{\"agentName\":\"host-a-paper\",\"gitHubUrl\":\"https://github.com/example/paper-2026\"}",
@@ -143,17 +142,17 @@ impl Fake {
         );
         self.write(
             "etc/systemd/system/actions.runner.example-paper-2026.host-a-paper.service",
-            "[Service]\nExecStart=/srv/lab-runner/paper/actions-runner/runsvc.sh\nUser=gha-paper\n",
+            "[Service]\nExecStart=/srv/runyard/paper/actions-runner/runsvc.sh\nUser=gha-paper\n",
         );
         self.write(
             &format!("{rd}/.env"),
-            "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/lab-runner/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/lab-runner/hooks/job-completed.sh\n",
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\n",
         );
-        fs::create_dir_all(self.root().join("srv/lab-runner/draft/actions-runner")).unwrap();
+        fs::create_dir_all(self.root().join("srv/runyard/draft/actions-runner")).unwrap();
         for n in 1..=16 {
-            self.write(&format!("var/lib/lab-runner/slots/slot-{n}"), "");
+            self.write(&format!("var/lib/runyard/slots/slot-{n}"), "");
         }
-        fs::create_dir_all(self.root().join("var/lib/lab-runner/jobs")).unwrap();
+        fs::create_dir_all(self.root().join("var/lib/runyard/jobs")).unwrap();
         self.tool(
             "systemctl",
             r#"case "$1" in
@@ -267,7 +266,7 @@ fn doctor_flags_wrong_os_and_missing_hooks_and_heat() {
         "etc/os-release",
         "ID=ubuntu\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\n",
     );
-    fs::remove_file(f.root().join("opt/lab-runner/hooks/job-completed.sh")).unwrap();
+    fs::remove_file(f.root().join("opt/runyard/hooks/job-completed.sh")).unwrap();
     f.write("sys/class/hwmon/hwmon2/temp2_input", "97000\n");
     f.write("var/run/reboot-required", "");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -336,7 +335,7 @@ esac"#
         "ssh",
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
-  *mktemp*) cat > "$FAKE_DIR/uploaded"; printf /dev/shm/lab-runner-token.ABCDEFGH ;;
+  *mktemp*) cat > "$FAKE_DIR/uploaded"; printf /dev/shm/runyard-token.ABCDEFGH ;;
 esac
 exit 0"#,
     );
@@ -365,11 +364,11 @@ exit 0"#,
         "{calls}"
     );
     assert!(
-        calls.contains("ssh -t -- host-a sudo lab-runner add example/paper-2026 --instance paper --token-file /dev/shm/lab-runner-token.ABCDEFGH"),
+        calls.contains("ssh -t -- host-a sudo runyard add example/paper-2026 --instance paper --token-file /dev/shm/runyard-token.ABCDEFGH"),
         "{calls}"
     );
     assert!(
-        calls.contains("rm -f /dev/shm/lab-runner-token.ABCDEFGH"),
+        calls.contains("rm -f /dev/shm/runyard-token.ABCDEFGH"),
         "{calls}"
     );
     assert!(calls.contains(r#"gh variable set CI_RUNS_ON --repo example/paper-2026 --body ["self-hosted","Linux","X64","lab"]"#), "{calls}");
@@ -401,8 +400,8 @@ fn remote_remove_uses_the_host_record() {
         "ssh",
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
-  *"cat /etc/lab-runner/instances/paper.json"*) echo '{"url":"https://github.com/o/paper-repo"}' ;;
-  *mktemp*) cat > /dev/null; printf /dev/shm/lab-runner-token.ZZZZZZZZ ;;
+  *"cat /etc/runyard/instances/paper.json"*) echo '{"url":"https://github.com/o/paper-repo"}' ;;
+  *mktemp*) cat > /dev/null; printf /dev/shm/runyard-token.ZZZZZZZZ ;;
 esac"#,
     );
     let (code, _, err) = f.run(&["--host", "host-a", "remove", "paper", "--purge"]);
@@ -414,7 +413,7 @@ esac"#,
     );
     assert!(
         calls.contains(
-            "sudo lab-runner remove paper --purge --token-file /dev/shm/lab-runner-token.ZZZZZZZZ"
+            "sudo runyard remove paper --purge --token-file /dev/shm/runyard-token.ZZZZZZZZ"
         ),
         "{calls}"
     );
@@ -440,8 +439,8 @@ esac"#
         f.tool(
             "ssh",
             r#"case "$*" in
-  *"cat /etc/lab-runner/instances/paper.json"*) echo '{"url":"https://github.com/o/paper-repo"}' ;;
-  *mktemp*) cat > /dev/null; printf /dev/shm/lab-runner-token.ZZZZZZZZ ;;
+  *"cat /etc/runyard/instances/paper.json"*) echo '{"url":"https://github.com/o/paper-repo"}' ;;
+  *mktemp*) cat > /dev/null; printf /dev/shm/runyard-token.ZZZZZZZZ ;;
 esac"#,
         );
         let (code, out, err) = f.run(&["--host", "host-a", "remove", "paper", "--yes"]);
@@ -476,7 +475,7 @@ fn doctor_warns_about_leftovers_in_admin_homes() {
     f.write("home/operator/.bashrc", "");
     f.write("home/operator/.cache/motd.legal-displayed", "");
     f.write(
-        "var/tmp/lab-runner-scratch.0011223344aa/.lab-runner-scratch-pid",
+        "var/tmp/runyard-scratch.0011223344aa/.runyard-scratch-pid",
         "999999999",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -488,7 +487,7 @@ fn doctor_warns_about_leftovers_in_admin_homes() {
     );
     assert!(out.contains("[WARN   ] scratch"), "{out}");
     fs::remove_dir_all(f.root().join("home/operator/.julia")).unwrap();
-    fs::remove_dir_all(f.root().join("var/tmp/lab-runner-scratch.0011223344aa")).unwrap();
+    fs::remove_dir_all(f.root().join("var/tmp/runyard-scratch.0011223344aa")).unwrap();
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[OK     ] admin home operator"), "{out}");
     assert!(out.contains("[OK     ] scratch"), "{out}");
@@ -515,7 +514,7 @@ fn scratch_runs_a_command_and_deletes_everything() {
         "exit status of the command is passed through: {out}{err}"
     );
     assert!(
-        out.contains(&format!("home={}/lab-runner-scratch.", base.display())),
+        out.contains(&format!("home={}/runyard-scratch.", base.display())),
         "{out}"
     );
     assert!(err.contains("deleted"), "{err}");
@@ -530,13 +529,13 @@ fn scratch_runs_a_command_and_deletes_everything() {
 fn scratch_removes_leftovers_of_dead_sessions() {
     let f = Fake::new("scratch-stale");
     let base = f.dir.join("base");
-    let stale = base.join("lab-runner-scratch.deadbeef0000");
+    let stale = base.join("runyard-scratch.deadbeef0000");
     fs::create_dir_all(stale.join("home/.julia")).unwrap();
-    fs::write(stale.join(".lab-runner-scratch-pid"), "999999999").unwrap();
-    let live = base.join("lab-runner-scratch.a11ve0000000");
+    fs::write(stale.join(".runyard-scratch-pid"), "999999999").unwrap();
+    let live = base.join("runyard-scratch.a11ve0000000");
     fs::create_dir_all(&live).unwrap();
     fs::write(
-        live.join(".lab-runner-scratch-pid"),
+        live.join(".runyard-scratch-pid"),
         std::process::id().to_string(),
     )
     .unwrap();
@@ -568,7 +567,7 @@ fn start_is_passed_to_the_host_and_refuses_a_fake_root() {
     assert_eq!(code, 0, "{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
-        calls.contains("ssh -t -- host-a sudo lab-runner start paper"),
+        calls.contains("ssh -t -- host-a sudo runyard start paper"),
         "{calls}"
     );
 }
@@ -627,10 +626,10 @@ exit 0"#,
     assert!(calls.contains("api.github.com/meta"), "{calls}");
     let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
     assert!(
-        last.contains("ssh -t -- host-a sudo bash /opt/lab-runner/src/host/run-update.sh"),
+        last.contains("ssh -t -- host-a sudo bash /opt/runyard/src/host/run-update.sh"),
         "{calls}"
     );
-    assert!(last.contains("sudo lab-runner doctor"), "{calls}");
+    assert!(last.contains("sudo runyard doctor"), "{calls}");
     assert!(
         !last.contains(" -A "),
         "agent forwarding must be limited to the git step: {last}"
@@ -650,8 +649,8 @@ fn a_new_host_gets_its_checkout_directory_where_sudo_can_ask() {
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
   *"set -eu"*)
-    if [ -e "$FAKE_DIR/dir-made" ]; then echo "LABRUNNER-FETCH cloned at abc1234 First"; echo "LABRUNNER-STATE a none"; exit 0; fi
-    echo "LABRUNNER-NEEDS-DIR"; exit 3 ;;
+    if [ -e "$FAKE_DIR/dir-made" ]; then echo "RUNYARD-FETCH cloned at abc1234 First"; echo "RUNYARD-STATE a none"; exit 0; fi
+    echo "RUNYARD-NEEDS-DIR"; exit 3 ;;
   *"sudo install -d"*) touch "$FAKE_DIR/dir-made"; exit 0 ;;
 esac
 exit 0"#,
@@ -676,7 +675,7 @@ exit 0"#,
         make.starts_with("ssh -t -- host-a sudo install -d"),
         "{make}"
     );
-    assert!(make.ends_with("/opt/lab-runner/src"), "{make}");
+    assert!(make.ends_with("/opt/runyard/src"), "{make}");
     assert!(out.contains("sudo may ask for your password"), "{out}");
     assert!(out.contains("runyard source cloned at abc1234"), "{out}");
 }
@@ -778,7 +777,7 @@ fn reregister_is_passed_to_the_host() {
     assert_eq!(code, 0, "{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
-        calls.contains("sudo lab-runner add o/r --instance x --reregister"),
+        calls.contains("sudo runyard add o/r --instance x --reregister"),
         "{calls}"
     );
 }
@@ -859,15 +858,15 @@ fn status_shows_a_drain_in_progress() {
 esac"#,
     );
     f.write(
-        "var/lib/lab-runner/maintenance/state",
+        "var/lib/runyard/maintenance/state",
         "updating since 2026-12-11 09:00:00Z\npid 4321\n",
     );
     f.write(
         "proc/4321/cmdline",
-        "bash\0/opt/lab-runner/src/host/bootstrap.sh\0",
+        "bash\0/opt/runyard/src/host/bootstrap.sh\0",
     );
     f.write(
-        "var/lib/lab-runner/maintenance/drained",
+        "var/lib/runyard/maintenance/drained",
         "actions.runner.example-paper-2026.host-a-paper.service\n",
     );
     let (_, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
@@ -882,7 +881,7 @@ esac"#,
     assert_eq!(v["instances"][0]["service"], "stopped for update");
 }
 
-/// ssh that answers the fetch script with the given LABRUNNER-STATE line and logs every call.
+/// ssh that answers the fetch script with the given RUNYARD-STATE line and logs every call.
 fn fake_host_ssh(f: &Fake, head: &str, applied: &str) {
     f.checkout();
     f.tool("ssh-add", "exit 0");
@@ -891,7 +890,7 @@ fn fake_host_ssh(f: &Fake, head: &str, applied: &str) {
         &format!(
             r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
-  *"set -eu"*) echo "LABRUNNER-FETCH already at abc1234 Some commit"; echo "LABRUNNER-STATE {head} {applied}" ;;
+  *"set -eu"*) echo "RUNYARD-FETCH already at abc1234 Some commit"; echo "RUNYARD-STATE {head} {applied}" ;;
 esac
 exit 0"#
         ),
@@ -906,7 +905,7 @@ fn update_host_skips_bootstrap_when_nothing_changed() {
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("run-update.sh"), "{calls}");
-    assert!(calls.contains("sudo lab-runner doctor"), "{calls}");
+    assert!(calls.contains("sudo runyard doctor"), "{calls}");
     assert!(out.contains("bootstrap skipped"), "{out}");
     assert!(out.contains("host-a is up to date"), "{out}");
 }
@@ -1012,26 +1011,26 @@ fn doctor_and_status_show_job_slots() {
     f.host();
     // paper holds slot 1 (live holder), draft waits, an old record is stale, slot 2 is leaked
     f.write(
-        "var/lib/lab-runner/jobs/held-gha-paper",
+        "var/lib/runyard/jobs/held-gha-paper",
         "4242 1 999 2026-12-11T09:00:00Z\n",
     );
     f.write(
         "proc/4242/cmdline",
-        "bash\0-c\0while ...\0lab-runner-slot-holder\0999\0",
+        "bash\0-c\0while ...\0runyard-slot-holder\0999\0",
     );
     f.write(
-        "var/lib/lab-runner/jobs/waiting-gha-draft",
+        "var/lib/runyard/jobs/waiting-gha-draft",
         "5555 2026-12-11T09:01:00Z\n",
     );
     f.write(
         "proc/5555/cmdline",
-        "bash\0/opt/lab-runner/hooks/job-started.sh\0",
+        "bash\0/opt/runyard/hooks/job-started.sh\0",
     );
     f.write(
-        "var/lib/lab-runner/jobs/held-gha-old",
+        "var/lib/runyard/jobs/held-gha-old",
         "7777 3 888 2026-12-10T00:00:00Z\n",
     );
-    let slot = |n: u32| f.root().join(format!("var/lib/lab-runner/slots/slot-{n}"));
+    let slot = |n: u32| f.root().join(format!("var/lib/runyard/slots/slot-{n}"));
     let mut lock1 = Command::new("flock")
         .arg(slot(1))
         .args(["sleep", "20"])
@@ -1075,8 +1074,8 @@ fn doctor_and_status_show_job_slots() {
     let _ = lock2.wait();
 
     f.write(
-        "etc/lab-runner/lab-runner.conf",
-        "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MAX_CONCURRENT_JOBS=two\n",
+        "etc/runyard/runyard.conf",
+        "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=two\n",
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[WARN   ] job slots"), "{out}");
@@ -1089,15 +1088,15 @@ fn an_interrupted_update_is_reported_loudly() {
     for (name, state_file, drained_file, state) in [
         (
             "left-new",
-            "var/lib/lab-runner/maintenance/state",
-            "var/lib/lab-runner/maintenance/drained",
+            "var/lib/runyard/maintenance/state",
+            "var/lib/runyard/maintenance/drained",
             "draining since 2026-12-11 09:00:00Z\npid 4321\n",
         ),
         // written by the version that had the defect: in /run, without a pid
         (
             "left-old",
-            "run/lab-runner/maintenance",
-            "run/lab-runner/drained",
+            "run/runyard/maintenance",
+            "run/runyard/drained",
             "draining since 2026-12-11 09:00:00Z\n",
         ),
     ] {
@@ -1143,14 +1142,11 @@ esac"#,
             "systemctl",
             r#"case "$1" in
   show) printf 'ActiveState=inactive\nSubState=dead\n' ;;
-  is-active) case "$2" in lab-runner-recover.timer) echo active ;; *) echo inactive ;; esac ;;
+  is-active) case "$2" in runyard-recover.timer) echo active ;; *) echo inactive ;; esac ;;
 esac"#,
         );
         let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
-        assert!(
-            out.contains("lab-runner-recover.timer starts them"),
-            "{out}"
-        );
+        assert!(out.contains("runyard-recover.timer starts them"), "{out}");
     }
 }
 
@@ -1164,11 +1160,11 @@ fn update_follow_and_cancel_go_to_the_host_unit() {
     assert_eq!(code, 0);
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
-        calls.contains("sudo bash /opt/lab-runner/src/host/run-update.sh --follow"),
+        calls.contains("sudo bash /opt/runyard/src/host/run-update.sh --follow"),
         "{calls}"
     );
     assert!(
-        calls.contains("sudo bash /opt/lab-runner/src/host/run-update.sh --cancel"),
+        calls.contains("sudo bash /opt/runyard/src/host/run-update.sh --cancel"),
         "{calls}"
     );
     let (code, _, err) = f.run(&["update", "--cancel"]);
@@ -1182,7 +1178,7 @@ fn doctor_finds_damaged_sign_in_files() {
     f.host();
     // cut short by a power cut or a full disk
     f.write(
-        "srv/lab-runner/paper/actions-runner/.credentials",
+        "srv/runyard/paper/actions-runner/.credentials",
         "{\"scheme\":\"OAu",
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1197,11 +1193,11 @@ fn doctor_finds_damaged_sign_in_files() {
     );
     fs::remove_file(
         f.root()
-            .join("srv/lab-runner/paper/actions-runner/.credentials_rsaparams"),
+            .join("srv/runyard/paper/actions-runner/.credentials_rsaparams"),
     )
     .unwrap();
     f.write(
-        "srv/lab-runner/paper/actions-runner/.credentials",
+        "srv/runyard/paper/actions-runner/.credentials",
         "{\"scheme\":\"OAuth\"}",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1275,12 +1271,12 @@ case "$1" in
   is-active) echo active ;;
 esac"#,
     );
-    let rd = "srv/lab-runner/paper/actions-runner";
+    let rd = "srv/runyard/paper/actions-runner";
     // A job rewrote .service: an absolute path to a unit file it controls (systemctl enable
     // would link it in and --now would start it as root).
     f.write(
         &format!("{rd}/.service"),
-        "/srv/lab-runner/paper/evil.service\n",
+        "/srv/runyard/paper/evil.service\n",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(!out.contains("evil"), "{out}");
@@ -1294,7 +1290,7 @@ esac"#,
     assert!(!out.contains("actions.runner.other"), "{out}");
     // The root-owned record wins over whatever .service says.
     f.write(
-        "etc/lab-runner/instances/paper.unit",
+        "etc/runyard/instances/paper.unit",
         "actions.runner.lab-paper.service\n",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
@@ -1314,11 +1310,11 @@ fn a_reused_pid_does_not_make_a_dead_update_look_alive() {
     // pid 4321 exists and its command line mentions bootstrap.sh, but it started at another time
     // than the update that wrote the state: the PID was reused.
     f.write(
-        "var/lib/lab-runner/maintenance/state",
+        "var/lib/runyard/maintenance/state",
         "draining since 2026-12-11 09:00:00Z\npid 4321 1000\n",
     );
     f.write(
-        "var/lib/lab-runner/maintenance/drained",
+        "var/lib/runyard/maintenance/drained",
         "actions.runner.example-paper-2026.host-a-paper.service\n",
     );
     f.write("proc/4321/cmdline", "bash\0ci/bootstrap.sh\0");
@@ -1353,10 +1349,10 @@ fn config_set_changes_the_limit_atomically_and_status_shows_it() {
     use std::os::unix::fs::MetadataExt;
     let f = Fake::new("config");
     f.host();
-    let conf = f.root().join("etc/lab-runner/lab-runner.conf");
+    let conf = f.root().join("etc/runyard/runyard.conf");
     fs::write(
         &conf,
-        "# shared settings\nLAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MIN_FREE_GIB=1\nLAB_RUNNER_MAX_CONCURRENT_JOBS=2\n",
+        "# shared settings\nRUNYARD_ROOT=/srv/runyard\nRUNYARD_MIN_FREE_GIB=1\nRUNYARD_MAX_CONCURRENT_JOBS=2\n",
     )
     .unwrap();
     fs::set_permissions(&conf, fs::Permissions::from_mode(0o640)).unwrap();
@@ -1372,7 +1368,7 @@ fn config_set_changes_the_limit_atomically_and_status_shows_it() {
     let text = fs::read_to_string(&conf).unwrap();
     assert_eq!(
         text,
-        "# shared settings\nLAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MIN_FREE_GIB=1\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n"
+        "# shared settings\nRUNYARD_ROOT=/srv/runyard\nRUNYARD_MIN_FREE_GIB=1\nRUNYARD_MAX_CONCURRENT_JOBS=3\n"
     );
     let after = fs::metadata(&conf).unwrap();
     assert_eq!(after.mode() & 0o7777, 0o640);
@@ -1430,7 +1426,7 @@ fn config_set_over_ssh_checks_first() {
     assert_eq!(code, 0);
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
-        calls.contains("sudo lab-runner config set max-concurrent-jobs 3"),
+        calls.contains("sudo runyard config set max-concurrent-jobs 3"),
         "{calls}"
     );
     let (code, _, err) = f.run(&[
@@ -1451,12 +1447,12 @@ fn a_runner_waiting_for_a_seat_is_shown_and_not_a_failure() {
     let f = Fake::new("seat");
     f.host();
     let unit = "actions.runner.example-paper-2026.host-a-paper.service";
-    f.write(&format!("run/lab-runner-seats/wait.{unit}"), "12.5\n");
+    f.write(&format!("run/runyard-seats/wait.{unit}"), "12.5\n");
     f.tool(
         "systemctl",
         r#"case "$1" in
-  show) if [ "$2" = lab-runner-balance.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=activating\nSubState=start-pre\n'; fi ;;
-  is-active) if [ "$2" = -q ]; then [ "$3" = lab-runner-balance.service ]; exit; fi; if [ "$2" = lab-runner-balance.service ]; then echo active; exit 0; fi; echo activating; exit 3 ;;
+  show) if [ "$2" = runyard-balance.service ]; then printf 'ActiveState=active\nSubState=running\n'; else printf 'ActiveState=activating\nSubState=start-pre\n'; fi ;;
+  is-active) if [ "$2" = -q ]; then [ "$3" = runyard-balance.service ]; exit; fi; if [ "$2" = runyard-balance.service ]; then echo active; exit 0; fi; echo activating; exit 3 ;;
 esac"#,
     );
     f.tool("pgrep", "exit 1");
@@ -1480,7 +1476,7 @@ esac"#,
         "{out}"
     );
     // the balancer's look at queued jobs is shown; a token GitHub refuses is a warning
-    let demand = f.root().join("run/lab-runner-seats/demand.json");
+    let demand = f.root().join("run/runyard-seats/demand.json");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1522,12 +1518,12 @@ esac"#,
     );
     fs::remove_file(&demand).unwrap();
     // a unit that is activating without waiting for a seat is not mistaken for one
-    fs::remove_file(f.root().join(format!("run/lab-runner-seats/wait.{unit}"))).unwrap();
+    fs::remove_file(f.root().join(format!("run/runyard-seats/wait.{unit}"))).unwrap();
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(!out.contains("waiting for a seat"), "{out}");
     assert_eq!(code, 1, "{out}");
     // without the balancer, runners still wait, but do not take turns: a warning
-    f.write(&format!("run/lab-runner-seats/wait.{unit}"), "12.5\n");
+    f.write(&format!("run/runyard-seats/wait.{unit}"), "12.5\n");
     f.tool(
         "systemctl",
         r#"case "$1" in
@@ -1543,7 +1539,7 @@ esac"#,
     );
     // a runner unit whose drop-in predates seats is named
     f.write(
-        &format!("etc/systemd/system/{unit}.d/lab-runner.conf"),
+        &format!("etc/systemd/system/{unit}.d/runyard.conf"),
         "[Service]\nNoNewPrivileges=yes\n",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1564,9 +1560,9 @@ fn fake_sync(f: &Fake, state: &str) {
         "ssh",
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
-  *LABRUNNER-VERSION*) cat "$FAKE_DIR/state" ;;
-  *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/lab-runner-token.UP$n ;;
-  *LABRUNNER-FETCH*|*"set -eu"*) echo "LABRUNNER-FETCH already at abc"; echo "LABRUNNER-STATE a b" ;;
+  *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
+  *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
+  *RUNYARD-FETCH*|*"set -eu"*) echo "RUNYARD-FETCH already at abc"; echo "RUNYARD-STATE a b" ;;
 esac
 exit 0"#,
     );
@@ -1603,13 +1599,13 @@ fn sync_state() -> String {
     )
 }
 
-const SYNC_STATE: &str = "LABRUNNER-VERSION runyard 0.8.0 (abcdef1)
-LABRUNNER-RECORD acme.BetaRun-dev.1
+const SYNC_STATE: &str = "RUNYARD-VERSION runyard 0.8.0 (abcdef1)
+RUNYARD-RECORD acme.BetaRun-dev.1
 {\"instance\": \"acme.BetaRun-dev.1\", \"url\": \"https://github.com/acme/BetaRun-dev\"}
-LABRUNNER-RECORD old-1
+RUNYARD-RECORD old-1
 {\"instance\": \"old-1\", \"url\": \"https://github.com/acme/Gone\"}
-LABRUNNER-CONF
-LAB_RUNNER_MAX_CONCURRENT_JOBS=2
+RUNYARD-CONF
+RUNYARD_MAX_CONCURRENT_JOBS=2
 ";
 
 #[test]
@@ -1687,7 +1683,7 @@ fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
         job["steps"][1]["token"]
             .as_str()
             .unwrap()
-            .starts_with("/dev/shm/lab-runner-token.")
+            .starts_with("/dev/shm/runyard-token.")
     );
     assert!(ups[..ups.len() - 1].iter().all(|u| u.trim() == TOKEN));
     assert!(!ups.last().unwrap().contains(TOKEN));
@@ -1696,7 +1692,7 @@ fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
 #[test]
 fn sync_refuses_an_old_host_and_a_public_repository() {
     let f = Fake::new("sync-refuse");
-    fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "lab-runner 0.7.2"));
+    fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.7.2"));
     let file = f.root().join("fleet.toml");
     let (code, out, _) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 1);
@@ -1732,8 +1728,8 @@ fn doctor_refuses_unknown_and_invalid_settings() {
     let f = Fake::new("settings");
     f.host();
     fs::write(
-        f.root().join("etc/lab-runner/lab-runner.conf"),
-        "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MAX_CONCURENT_JOBS=3\nLAB_RUNNER_SLOT_WAIT_SECONDS=9999\n",
+        f.root().join("etc/runyard/runyard.conf"),
+        "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURENT_JOBS=3\nRUNYARD_SLOT_WAIT_SECONDS=9999\n",
     )
     .unwrap();
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1742,18 +1738,18 @@ fn doctor_refuses_unknown_and_invalid_settings() {
         .find(|l| l.starts_with("[FAIL   ] settings"))
         .unwrap_or_else(|| panic!("{out}"));
     assert!(
-        line.contains("unknown setting LAB_RUNNER_MAX_CONCURENT_JOBS (misspelt? it is ignored)"),
+        line.contains("unknown setting RUNYARD_MAX_CONCURENT_JOBS (misspelt? it is ignored)"),
         "{line}"
     );
     assert!(
         line.contains(
-            "LAB_RUNNER_SLOT_WAIT_SECONDS: slot-wait-seconds must be between 0 and 3600, not 9999"
+            "RUNYARD_SLOT_WAIT_SECONDS: slot-wait-seconds must be between 0 and 3600, not 9999"
         ),
         "{line}"
     );
     fs::write(
-        f.root().join("etc/lab-runner/lab-runner.conf"),
-        "LAB_RUNNER_ROOT=/srv/lab-runner\nLAB_RUNNER_MAX_CONCURRENT_JOBS=3\n",
+        f.root().join("etc/runyard/runyard.conf"),
+        "RUNYARD_ROOT=/srv/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=3\n",
     )
     .unwrap();
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);

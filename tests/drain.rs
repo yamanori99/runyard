@@ -66,15 +66,15 @@ impl Host {
         c.args(args)
             .env("FAKE", self.t.path())
             .env("PATH", &self.path)
-            .env("LAB_RUNNER_TESTING", "1")
-            .env("LAB_RUNNER_DRAIN_DIR", self.p("run"))
-            .env("LAB_RUNNER_DRAIN_LEGACY_DIR", self.p("legacy"))
-            .env("LAB_RUNNER_VAR", self.p("var"))
-            .env("LAB_RUNNER_BALANCE_LOCK", self.p("balance.lock"))
-            .env("LAB_RUNNER_LOCK", self.p("bootstrap.pid"))
-            .env("LAB_RUNNER_OS_DIR", self.p("os"))
-            .env("LAB_RUNNER_DRAIN_POLL", "0.2")
-            .env("LAB_RUNNER_RESTORE_WAIT", "0");
+            .env("RUNYARD_TESTING", "1")
+            .env("RUNYARD_DRAIN_DIR", self.p("run"))
+            .env("RUNYARD_DRAIN_LEGACY_DIR", self.p("legacy"))
+            .env("RUNYARD_VAR", self.p("var"))
+            .env("RUNYARD_BALANCE_LOCK", self.p("balance.lock"))
+            .env("RUNYARD_LOCK", self.p("bootstrap.pid"))
+            .env("RUNYARD_OS_DIR", self.p("os"))
+            .env("RUNYARD_DRAIN_POLL", "0.2")
+            .env("RUNYARD_RESTORE_WAIT", "0");
         for (k, v) in env {
             c.env(k, v);
         }

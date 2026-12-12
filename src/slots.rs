@@ -1,6 +1,6 @@
 //! Job slots: the host-wide limit on concurrent jobs kept by the hooks (host/hooks.rs).
-//! A slot is in use while some process holds flock(2) on /var/lib/lab-runner/slots/slot-<n>; the
-//! hooks record who holds or waits for one in /var/lib/lab-runner/jobs/ (held-<user>,
+//! A slot is in use while some process holds flock(2) on /var/lib/runyard/slots/slot-<n>; the
+//! hooks record who holds or waits for one in /var/lib/runyard/jobs/ (held-<user>,
 //! waiting-<user>). The records are informational; the locks are what counts.
 
 use crate::sys::{Conf, Host};
@@ -8,16 +8,16 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-pub const SLOT_DIR: &str = "/var/lib/lab-runner/slots";
-pub const JOB_DIR: &str = "/var/lib/lab-runner/jobs";
+pub const SLOT_DIR: &str = "/var/lib/runyard/slots";
+pub const JOB_DIR: &str = "/var/lib/runyard/jobs";
 pub const MAX_FILES: u32 = 16;
-const HOLDER_MARK: &str = "lab-runner-slot-holder";
+const HOLDER_MARK: &str = "runyard-slot-holder";
 
 pub fn limit(conf: &Conf) -> Result<u32, String> {
-    match conf.values.get("LAB_RUNNER_MAX_CONCURRENT_JOBS") {
+    match conf.values.get("RUNYARD_MAX_CONCURRENT_JOBS") {
         None => Ok(2),
         Some(v) => v.parse().map_err(|_| {
-            format!("LAB_RUNNER_MAX_CONCURRENT_JOBS must be a number (0 = no limit), not '{v}'")
+            format!("RUNYARD_MAX_CONCURRENT_JOBS must be a number (0 = no limit), not '{v}'")
         }),
     }
 }
@@ -122,7 +122,7 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
     if max == 0 {
         return Report {
             level: Level::Ok,
-            detail: "no limit on concurrent jobs (LAB_RUNNER_MAX_CONCURRENT_JOBS=0)".into(),
+            detail: "no limit on concurrent jobs (RUNYARD_MAX_CONCURRENT_JOBS=0)".into(),
         };
     }
     let eff = max.min(MAX_FILES);
@@ -153,7 +153,7 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
     let stale: Vec<&Record> = held.iter().filter(|r| !r.live).collect();
     let mut detail = format!(
         "limit {max} concurrent job(s) (max-concurrent-jobs{}); {} of {eff} in use",
-        if conf.values.contains_key("LAB_RUNNER_MAX_CONCURRENT_JOBS") {
+        if conf.values.contains_key("RUNYARD_MAX_CONCURRENT_JOBS") {
             ""
         } else {
             " not set, default"

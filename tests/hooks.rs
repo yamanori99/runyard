@@ -130,7 +130,7 @@ impl H {
         let _ = fs::write(
             self.p("conf"),
             format!(
-                "LAB_RUNNER_ROOT={}\nLAB_RUNNER_MIN_FREE_GIB=0\n{more}",
+                "RUNYARD_ROOT={}\nRUNYARD_MIN_FREE_GIB=0\n{more}",
                 self.root.display()
             ),
         );
@@ -153,15 +153,15 @@ impl H {
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &self.home)
-            .env("LAB_RUNNER_TESTING", "1")
-            .env("LAB_RUNNER_TEST_USER", "gha-test")
-            .env("LAB_RUNNER_CONF", self.p("conf"))
+            .env("RUNYARD_TESTING", "1")
+            .env("RUNYARD_TEST_USER", "gha-test")
+            .env("RUNYARD_CONF", self.p("conf"))
             .env(
-                "LAB_RUNNER_TEST_TMPDIRS",
+                "RUNYARD_TEST_TMPDIRS",
                 format!("{} {}", self.p("tmp").display(), self.p("shm").display()),
             )
-            .env("LAB_RUNNER_TEST_SLOTS", self.p("slots"))
-            .env("LAB_RUNNER_TEST_WORKER_PID", self.worker_pid(0))
+            .env("RUNYARD_TEST_SLOTS", self.p("slots"))
+            .env("RUNYARD_TEST_WORKER_PID", self.worker_pid(0))
             .stdin(Stdio::null());
         for (k, v) in env {
             c.env(k, v);
@@ -256,7 +256,7 @@ fn job_completed_ignores_lab_variables_of_a_job() {
         "job-completed",
         &[
             ("GITHUB_WORKSPACE", &h.ws("repo/repo")),
-            ("LAB_RUNNER_ROOT", "/tmp"),
+            ("RUNYARD_ROOT", "/tmp"),
         ],
     );
     assert!(r.ok() && !h.home.join(".gitconfig").exists(), "{}", r.out);
@@ -295,12 +295,12 @@ fn unexpected_input_stops_without_deleting_anything() {
     );
     assert!(
         !r.ok() && h.work.join("repo/repo/src/a.jl").is_file(),
-        "HOME is not LAB_RUNNER_ROOT/<instance>"
+        "HOME is not RUNYARD_ROOT/<instance>"
     );
     let r = h.hook(
         "job-completed",
         &[
-            ("LAB_RUNNER_TEST_USER", "runner"),
+            ("RUNYARD_TEST_USER", "runner"),
             ("GITHUB_WORKSPACE", &h.ws("repo/repo")),
         ],
     );
@@ -404,7 +404,7 @@ fn job_started_refuses_forks_and_public_repositories_and_a_full_disk() {
     let _ = fs::write(
         h.p("conf"),
         format!(
-            "LAB_RUNNER_ROOT={}\nLAB_RUNNER_MIN_FREE_GIB=99999999\n",
+            "RUNYARD_ROOT={}\nRUNYARD_MIN_FREE_GIB=99999999\n",
             h.root.display()
         ),
     );
@@ -427,7 +427,7 @@ fn job_slots_are_held_for_the_job_and_freed_after_it() {
     let other = h.root.join("other");
     let _ = fs::create_dir_all(other.join("work"));
     let other = other.to_string_lossy().into_owned();
-    h.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=1\nLAB_RUNNER_SLOT_WAIT_SECONDS=2\n");
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_SLOT_WAIT_SECONDS=2\n");
     let r = h.hook("job-started", &push_env(&[]));
     assert!(
         r.ok()
@@ -440,9 +440,9 @@ fn job_slots_are_held_for_the_job_and_freed_after_it() {
     h.workers.push(worker());
     let w2 = h.worker_pid(1);
     let second = push_env(&[
-        ("LAB_RUNNER_TEST_USER", "gha-other"),
+        ("RUNYARD_TEST_USER", "gha-other"),
         ("HOME", &other),
-        ("LAB_RUNNER_TEST_WORKER_PID", &w2),
+        ("RUNYARD_TEST_WORKER_PID", &w2),
     ]);
     let r = h.hook("job-started", &second);
     assert!(
@@ -458,7 +458,7 @@ fn job_slots_are_held_for_the_job_and_freed_after_it() {
         r.out
     );
     h.kill_worker(0);
-    h.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=1\nLAB_RUNNER_SLOT_WAIT_SECONDS=20\n");
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_SLOT_WAIT_SECONDS=20\n");
     let r = h.hook("job-started", &second);
     assert!(
         r.ok() && r.out.contains("got job slot 1 of 1 after waiting"),
@@ -468,9 +468,9 @@ fn job_slots_are_held_for_the_job_and_freed_after_it() {
     let r = h.hook(
         "job-completed",
         &[
-            ("LAB_RUNNER_TEST_USER", "gha-other"),
+            ("RUNYARD_TEST_USER", "gha-other"),
             ("HOME", &other),
-            ("LAB_RUNNER_TEST_WORKER_PID", &w2),
+            ("RUNYARD_TEST_WORKER_PID", &w2),
         ],
     );
     sleep(Duration::from_millis(300));
@@ -482,20 +482,20 @@ fn job_slots_are_held_for_the_job_and_freed_after_it() {
         "job-completed frees the slot at once: {}",
         r.out
     );
-    h.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=0\n");
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");
     let r = h.hook(
         "job-started",
-        &push_env(&[("LAB_RUNNER_TEST_WORKER_PID", &w2)]),
+        &push_env(&[("RUNYARD_TEST_WORKER_PID", &w2)]),
     );
     assert!(
         r.ok() && h.slot_free(1) && r.out.contains("no limit"),
         "0 means no limit: {}",
         r.out
     );
-    h.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=two\n");
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=two\n");
     let r = h.hook(
         "job-started",
-        &push_env(&[("LAB_RUNNER_TEST_WORKER_PID", &w2)]),
+        &push_env(&[("RUNYARD_TEST_WORKER_PID", &w2)]),
     );
     assert!(
         r.ok() && r.out.contains("must be a number") && r.out.contains("job slot 1 of 2"),
@@ -505,7 +505,7 @@ fn job_slots_are_held_for_the_job_and_freed_after_it() {
     let _ = fs::remove_dir_all(h.p("slots/slots"));
     let r = h.hook(
         "job-started",
-        &push_env(&[("LAB_RUNNER_TEST_WORKER_PID", &w2)]),
+        &push_env(&[("RUNYARD_TEST_WORKER_PID", &w2)]),
     );
     assert!(
         r.ok() && r.out.contains("running without the limit"),
@@ -520,7 +520,7 @@ fn job_slots_go_first_come_first_served() {
     for d in ["b/work", "c/work"] {
         let _ = fs::create_dir_all(h.root.join(d));
     }
-    h.conf("LAB_RUNNER_MAX_CONCURRENT_JOBS=1\nLAB_RUNNER_SLOT_WAIT_SECONDS=60\n");
+    h.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_SLOT_WAIT_SECONDS=60\n");
     assert!(h.hook("job-started", &push_env(&[])).ok());
     h.workers.push(worker());
     h.workers.push(worker());
@@ -535,10 +535,10 @@ fn job_slots_go_first_come_first_served() {
         .hook_cmd(
             "job-started",
             &push_env(&[
-                ("LAB_RUNNER_TEST_USER", "gha-b"),
+                ("RUNYARD_TEST_USER", "gha-b"),
                 ("HOME", &hb),
-                ("LAB_RUNNER_TEST_WORKER_PID", &wb),
-                ("LAB_RUNNER_TEST_SLOT_POLL", "2"),
+                ("RUNYARD_TEST_WORKER_PID", &wb),
+                ("RUNYARD_TEST_SLOT_POLL", "2"),
             ]),
         )
         .stdout(Stdio::piped())
@@ -550,10 +550,10 @@ fn job_slots_go_first_come_first_served() {
         .hook_cmd(
             "job-started",
             &push_env(&[
-                ("LAB_RUNNER_TEST_USER", "gha-c"),
+                ("RUNYARD_TEST_USER", "gha-c"),
                 ("HOME", &hc),
-                ("LAB_RUNNER_TEST_WORKER_PID", &wc),
-                ("LAB_RUNNER_TEST_SLOT_POLL", "0.2"),
+                ("RUNYARD_TEST_WORKER_PID", &wc),
+                ("RUNYARD_TEST_SLOT_POLL", "0.2"),
             ]),
         )
         .stdout(Stdio::piped())
@@ -601,11 +601,11 @@ fn records_planted_by_another_instance_are_ignored() {
     let script = format!(
         "set -e; chmod 0755 {d}; mkdir -p {d}/slots {d}/jobs; : > {d}/slots/slot-1; : > {d}/slots/slot-2; chmod 1777 {d}/jobs; \
          setpriv --reuid=65532 --regid=65532 --clear-groups sh -c ': > {d}/jobs/held-gha-a; : > {d}/jobs/waiting-gha-a'; \
-         printf 'LAB_RUNNER_MAX_CONCURRENT_JOBS=2\\n' > {d}/conf; chmod 0644 {d}/conf; cp {BIN} {d}/runyard; chmod 0755 {d}/runyard; \
+         printf 'RUNYARD_MAX_CONCURRENT_JOBS=2\\n' > {d}/conf; chmod 0644 {d}/conf; cp {BIN} {d}/runyard; chmod 0755 {d}/runyard; \
          sleep 60 & w=$!; rc=0; \
-         setpriv --reuid=65533 --regid=65533 --clear-groups env -i PATH=/usr/bin:/bin LAB_RUNNER_TESTING=1 LAB_RUNNER_TEST_USER=gha-a \
-           LAB_RUNNER_CONF={d}/conf LAB_RUNNER_TEST_SLOTS={d} LAB_RUNNER_TEST_WORKER_PID=$w {d}/runyard hook slot-test > {d}/out 2>&1 || rc=$?; \
-         pkill -u 65533 -f lab-runner-slot-holder || true; kill $w; exit $rc"
+         setpriv --reuid=65533 --regid=65533 --clear-groups env -i PATH=/usr/bin:/bin RUNYARD_TESTING=1 RUNYARD_TEST_USER=gha-a \
+           RUNYARD_CONF={d}/conf RUNYARD_TEST_SLOTS={d} RUNYARD_TEST_WORKER_PID=$w {d}/runyard hook slot-test > {d}/out 2>&1 || rc=$?; \
+         pkill -u 65533 -f runyard-slot-holder || true; kill $w; exit $rc"
     );
     let o = Command::new("sh").args(["-c", &script]).output();
     let out = fs::read_to_string(t.path().join("out")).unwrap_or_default();
@@ -633,7 +633,7 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
     };
     events(1);
     let cgs = cg.to_string_lossy().into_owned();
-    let env = push_env(&[("LAB_RUNNER_CGROUP_DIR", &cgs)]);
+    let env = push_env(&[("RUNYARD_CGROUP_DIR", &cgs)]);
     let r = h.hook("job-started", &env);
     assert!(
         r.ok()
@@ -645,7 +645,7 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
     // nothing was killed during the job: no word about memory
     let done = [
         ("GITHUB_WORKSPACE", h.ws("repo/repo")),
-        ("LAB_RUNNER_CGROUP_DIR", cgs.clone()),
+        ("RUNYARD_CGROUP_DIR", cgs.clone()),
     ];
     let done: Vec<(&str, &str)> = done.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let r = h.hook("job-completed", &done);

@@ -79,7 +79,7 @@ pub fn compute(mem: Memory, total: u64, slots: Option<u32>) -> Share {
 
 /// MemTotal of this host in bytes (0 if it cannot be read).
 pub fn memory_total() -> u64 {
-    let f = super::test_env("LAB_RUNNER_MEMINFO").unwrap_or_else(|| "/proc/meminfo".into());
+    let f = super::test_env("RUNYARD_MEMINFO").unwrap_or_else(|| "/proc/meminfo".into());
     fs::read_to_string(f)
         .ok()
         .and_then(|t| {
@@ -98,7 +98,7 @@ pub fn memory_total() -> u64 {
 /// reports it).
 pub fn setting(conf: &Conf) -> Memory {
     conf.values
-        .get("LAB_RUNNER_MEMORY_PER_JOB")
+        .get("RUNYARD_MEMORY_PER_JOB")
         .and_then(|v| parse_memory(v))
         .unwrap_or(Memory::Auto)
 }
@@ -155,7 +155,7 @@ pub fn describe(s: &Share) -> String {
 /// The cgroup directory of this process (cgroup v2), for the job hooks: they run inside the
 /// runner unit's cgroup.
 fn own_cgroup() -> Option<std::path::PathBuf> {
-    if let Some(d) = super::test_env("LAB_RUNNER_CGROUP_DIR") {
+    if let Some(d) = super::test_env("RUNYARD_CGROUP_DIR") {
         return Some(d.into());
     }
     let t = fs::read_to_string("/proc/self/cgroup").ok()?;

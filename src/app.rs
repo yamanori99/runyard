@@ -9,7 +9,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "runyard",
-    version = env!("LAB_RUNNER_VERSION_LONG"),
+    version = env!("RUNYARD_VERSION_LONG"),
     about = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines",
     after_help = "Run on the runner host with sudo, or from your own machine with --host <name>, in\n\
                   any position (runyard status --host node-alpha). Tokens then come from gh on your\n\
@@ -50,10 +50,10 @@ enum Cmd {
     Status(StatusArgs),
     /// Check the host: OS, hooks, disk, memory, temperature, network, time, updates, services.
     Doctor(DoctorArgs),
-    /// Show or change the host's settings (/etc/lab-runner/lab-runner.conf); nothing is restarted.
+    /// Show or change the host's settings (/etc/runyard/runyard.conf); nothing is restarted.
     Config(ConfigArgs),
     /// Run OS maintenance now: apt full-upgrade with the runners drained, and a reboot if an update
-    /// requires one (lab-runner-os-update.timer does the same every night; see config).
+    /// requires one (runyard-os-update.timer does the same every night; see config).
     OsUpdate(OsUpdateArgs),
     /// Read tokens with which the host sees which jobs are queued, so that its seats go to the
     /// repositories with work waiting (one per owner; read access to Actions only).
@@ -202,7 +202,7 @@ enum HostCmd {
         #[arg(long = "job-wait", alias = "drain-timeout", default_value = "1h", value_parser = duration)]
         drain_timeout: u64,
     },
-    /// lab-runner-balance.service: pause idle runners while every job slot is in use.
+    /// runyard-balance.service: pause idle runners while every job slot is in use.
     Balance {
         #[arg(long)]
         once: bool,
@@ -224,7 +224,7 @@ enum HostCmd {
         action: String,
         instance: String,
     },
-    /// sync --apply: take the job file (and its token files) and run it as lab-runner-sync.service.
+    /// sync --apply: take the job file (and its token files) and run it as runyard-sync.service.
     SyncStart {
         file: PathBuf,
         #[arg(long)]
@@ -363,7 +363,7 @@ struct UpdateArgs {
     /// With --host: stop the update that is running on the host; it starts the runners again first.
     #[arg(long, conflicts_with_all = ["all", "full"])]
     cancel: bool,
-    /// Your runyard checkout (default: $RUNYARD_DIR, else ~/runyard; ~/lab-runners as before 0.8.0).
+    /// Your runyard checkout (default: $RUNYARD_DIR, else ~/runyard).
     #[arg(long, value_name = "DIR")]
     repo_dir: Option<PathBuf>,
 }
@@ -489,7 +489,7 @@ struct RemoveArgs {
     scripts: Option<PathBuf>,
 }
 
-/// The program (both names, runyard and lab-runner): parse the arguments and run.
+/// The program (both names, runyard and runyard): parse the arguments and run.
 pub fn main() -> ! {
     let cli = Cli::parse();
     let code = match run(cli) {
@@ -699,7 +699,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             let r = match what {
                 ReleaseCmd::Stage { commit } => {
                     // Tests may stage another program (one that does not run, to see it refused).
-                    let exe = match host::test_env("LAB_RUNNER_TEST_STAGE_BIN") {
+                    let exe = match host::test_env("RUNYARD_TEST_STAGE_BIN") {
                         Some(b) => std::path::PathBuf::from(b),
                         None => std::env::current_exe().map_err(|e| e.to_string())?,
                     };
@@ -953,14 +953,14 @@ fn prepare_opts<'a>(
     })
 }
 
-/// The lab-runner that `cargo install` put in place: ~/.cargo/bin (or $CARGO_HOME/bin), else this
+/// The runyard that `cargo install` put in place: ~/.cargo/bin (or $CARGO_HOME/bin), else this
 /// executable's path (which then holds the new file).
-fn which_lab_runner() -> Option<std::path::PathBuf> {
+fn which_runyard() -> Option<std::path::PathBuf> {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cargo")));
     cargo_home
-        .map(|c| c.join("bin/lab-runner"))
+        .map(|c| c.join("bin/runyard"))
         .filter(|p| p.is_file())
         .or_else(|| std::env::current_exe().ok())
 }
@@ -985,8 +985,8 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
     // The hosts must be updated by the command just built, not by this older process: run it.
     if rebuilt && code == 0 && std::env::var_os(update::REEXEC_ENV).is_none() {
         use std::os::unix::process::CommandExt;
-        let exe = which_lab_runner().ok_or("cannot find the lab-runner just installed")?;
-        println!("  continuing with the new lab-runner ({})", exe.display());
+        let exe = which_runyard().ok_or("cannot find the runyard just installed")?;
+        println!("  continuing with the new runyard ({})", exe.display());
         let err = std::process::Command::new(&exe)
             .args(std::env::args_os().skip(1))
             .env(update::REEXEC_ENV, "1")

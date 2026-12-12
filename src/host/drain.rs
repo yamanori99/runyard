@@ -5,10 +5,10 @@
 //! Guarantee: every runner service that is enabled is running again when the update ends,
 //! however it ends: normally or on a failed step (the last step, or `finish`); on SIGINT, SIGHUP,
 //! SIGTERM or SIGPIPE (the program stops its step and then restores); on SIGKILL, power loss or a
-//! crash the state below stays on disk, and lab-runner-recover.timer (at boot and every 2 minutes)
+//! crash the state below stays on disk, and runyard-recover.timer (at boot and every 2 minutes)
 //! and the next update bring the runners back.
 //!
-//! State in /var/lib/lab-runner/maintenance/: `state` says what is happening and which process
+//! State in /var/lib/runyard/maintenance/: `state` says what is happening and which process
 //! does it (read by status and doctor), `drained` lists the units stopped, `frozen` the units
 //! frozen for a moment while they are checked, `cancelled` jobs that a stop cut off.
 //!
@@ -256,7 +256,7 @@ pub fn adopt_leftover(p: &Paths, out: &mut dyn Out) {
     if !leftover(p) {
         return;
     }
-    // Claim the state first, so that lab-runner-recover.timer leaves it to this update.
+    // Claim the state first, so that runyard-recover.timer leaves it to this update.
     set_state(p, "updating (taking over from an interrupted update)");
     thaw_all(p, out);
     let drained = p.drain_dir.join("drained");
@@ -513,7 +513,7 @@ pub fn drain_all(p: &Paths, timeout: u64, force: bool, out: &mut dyn Out) -> Res
         ));
         return Ok(());
     }
-    let poll = secs_or("LAB_RUNNER_DRAIN_POLL", 15.0);
+    let poll = secs_or("RUNYARD_DRAIN_POLL", 15.0);
     let start = uptime();
     let deadline = start + timeout as f64;
     let mut last_said = start;
@@ -625,7 +625,7 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
         let _ = sys::capture("systemctl", &["--no-block", "start", u]);
     }
     std::thread::sleep(std::time::Duration::from_secs_f64(secs_or(
-        "LAB_RUNNER_RESTORE_WAIT",
+        "RUNYARD_RESTORE_WAIT",
         5.0,
     )));
     let mut bad = vec![];
@@ -652,7 +652,7 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
     if bad.is_empty() { Ok(()) } else { Err(bad) }
 }
 
-/// For lab-runner-recover.timer: bring back runners left stopped by an update that died.
+/// For runyard-recover.timer: bring back runners left stopped by an update that died.
 pub fn recover(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
     if !leftover(p) {
         return Ok(());

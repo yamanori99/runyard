@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn sudo_without_n_is_refused_in_a_captured_command() {
-        assert!(check_unattended("sudo lab-runner status").is_err());
+        assert!(check_unattended("sudo runyard status").is_err());
         assert!(check_unattended("cat x && sudo rm y").is_err());
         assert!(check_unattended("if ! sudo install -d x; then :; fi").is_err());
         assert!(check_unattended("x=$(sudo id)").is_err());

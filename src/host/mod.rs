@@ -27,15 +27,15 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-/// Test mode: only when LAB_RUNNER_TESTING=1 *and* this program does not run from an installed
+/// Test mode: only when RUNYARD_TESTING=1 *and* this program does not run from an installed
 /// location. A job can set environment variables for the hooks (GITHUB_ENV), so the installed
 /// program never takes paths or users from the environment.
 pub fn testing() -> bool {
-    if std::env::var("LAB_RUNNER_TESTING").as_deref() != Ok("1") {
+    if std::env::var("RUNYARD_TESTING").as_deref() != Ok("1") {
         return false;
     }
     match std::env::current_exe().and_then(std::fs::canonicalize) {
-        Ok(p) => !(p.starts_with("/opt/lab-runner") || p.starts_with("/usr")),
+        Ok(p) => !(p.starts_with("/opt/runyard") || p.starts_with("/usr")),
         Err(_) => false,
     }
 }
@@ -82,26 +82,26 @@ pub struct Paths {
 
 impl Paths {
     pub fn get() -> Paths {
-        let var_lib = path_or("LAB_RUNNER_VAR", "/var/lib/lab-runner");
+        let var_lib = path_or("RUNYARD_VAR", "/var/lib/runyard");
         Paths {
-            opt: path_or("LAB_RUNNER_OPT", "/opt/lab-runner"),
-            systemd_dir: path_or("LAB_RUNNER_SYSTEMD_DIR", "/etc/systemd/system"),
-            records: path_or("LAB_RUNNER_RECORDS", "/etc/lab-runner/instances"),
-            conf: path_or("LAB_RUNNER_CONF", crate::sys::CONF),
-            drain_dir: test_env("LAB_RUNNER_DRAIN_DIR")
+            opt: path_or("RUNYARD_OPT", "/opt/runyard"),
+            systemd_dir: path_or("RUNYARD_SYSTEMD_DIR", "/etc/systemd/system"),
+            records: path_or("RUNYARD_RECORDS", "/etc/runyard/instances"),
+            conf: path_or("RUNYARD_CONF", crate::sys::CONF),
+            drain_dir: test_env("RUNYARD_DRAIN_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| var_lib.join("maintenance")),
-            legacy_dir: path_or("LAB_RUNNER_DRAIN_LEGACY_DIR", "/run/lab-runner"),
-            lock: path_or("LAB_RUNNER_LOCK", "/run/lab-runner-bootstrap.pid"),
-            log_dir: path_or("LAB_RUNNER_LOG_DIR", "/var/log/lab-runner"),
-            update_out: path_or("LAB_RUNNER_UPDATE_OUT", "/var/log/lab-runner/update.out"),
-            update_result: test_env("LAB_RUNNER_UPDATE_RESULT")
+            legacy_dir: path_or("RUNYARD_DRAIN_LEGACY_DIR", "/run/runyard"),
+            lock: path_or("RUNYARD_LOCK", "/run/runyard-bootstrap.pid"),
+            log_dir: path_or("RUNYARD_LOG_DIR", "/var/log/runyard"),
+            update_out: path_or("RUNYARD_UPDATE_OUT", "/var/log/runyard/update.out"),
+            update_result: test_env("RUNYARD_UPDATE_RESULT")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| var_lib.join("update-result")),
-            usr_bin: path_or("LAB_RUNNER_USR_BIN", "/usr/local/bin/lab-runner"),
-            reboot_required: path_or("LAB_RUNNER_REBOOT_REQUIRED", "/var/run/reboot-required"),
-            balance_lock: path_or("LAB_RUNNER_BALANCE_LOCK", "/run/lab-runner-balance.lock"),
-            os_dir: test_env("LAB_RUNNER_OS_DIR")
+            usr_bin: path_or("RUNYARD_USR_BIN", "/usr/local/bin/runyard"),
+            reboot_required: path_or("RUNYARD_REBOOT_REQUIRED", "/var/run/reboot-required"),
+            balance_lock: path_or("RUNYARD_BALANCE_LOCK", "/run/runyard-balance.lock"),
+            os_dir: test_env("RUNYARD_OS_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| var_lib.join("os-update")),
             var_lib,
@@ -110,7 +110,7 @@ impl Paths {
 
     /// The program the hooks, timers and the CLI run: the copy in the release in use.
     pub fn current_bin(&self) -> PathBuf {
-        self.opt.join("current/bin/lab-runner")
+        self.opt.join("current/bin/runyard")
     }
 }
 
@@ -424,11 +424,11 @@ pub fn proc_cmdline(pid: u32) -> Option<Vec<String>> {
     )
 }
 
-/// Is this command line one of the processes that own the drain state: the update (`lab-runner
+/// Is this command line one of the processes that own the drain state: the update (`runyard
 /// host bootstrap`, or bootstrap.sh of versions before 0.7.0) or OS maintenance? Tests may name
 /// another program.
 pub fn is_owner_cmdline(args: &[String]) -> bool {
-    if let Some(m) = test_env("LAB_RUNNER_DRAIN_OWNER_MATCH") {
+    if let Some(m) = test_env("RUNYARD_DRAIN_OWNER_MATCH") {
         return args.join(" ").contains(&m);
     }
     args.iter().any(|a| a.ends_with("bootstrap.sh"))
@@ -481,13 +481,13 @@ mod tests {
     fn owners() {
         let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         assert!(is_owner_cmdline(&v(
-            "bash /opt/lab-runner/src/host/bootstrap.sh --force"
+            "bash /opt/runyard/src/host/bootstrap.sh --force"
         )));
         assert!(is_owner_cmdline(&v(
-            "/opt/lab-runner/build/runyard host bootstrap"
+            "/opt/runyard/build/runyard host bootstrap"
         )));
         assert!(is_owner_cmdline(&v(
-            "/opt/lab-runner/current/bin/runyard host os-update"
+            "/opt/runyard/current/bin/runyard host os-update"
         )));
         assert!(!is_owner_cmdline(&v("runyard host recover")));
         assert!(!is_owner_cmdline(&v("vim bootstrap")));

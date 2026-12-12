@@ -1,4 +1,4 @@
-//! The host side of `sync --apply`: the steps run as the transient unit lab-runner-sync, so they
+//! The host side of `sync --apply`: the steps run as the transient unit runyard-sync, so they
 //! go on to the end when the SSH session ends. Waiting is done here: a runner that is running a
 //! job is removed as soon as the job has ended, and the update (if any) runs last.
 //!
@@ -7,10 +7,10 @@
 //!   host sync-follow       show the running sync (or the last result); needs no root
 //!   host sync-cancel       (root) stop it after the step that is running
 //!
-//! The job's token files are moved to /run/lab-runner-sync (root, 0700, tmpfs) and given to the
+//! The job's token files are moved to /run/runyard-sync (root, 0700, tmpfs) and given to the
 //! steps as files, never on a command line. A removal token is good for one hour: a runner whose
 //! job ends later is removed here without contacting GitHub, and recorded in
-//! /var/lib/lab-runner/deregister for the next sync to delete on GitHub with gh.
+//! /var/lib/runyard/deregister for the next sync to delete on GitHub with gh.
 
 use super::{Paths, say};
 use crate::sys;
@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const UNIT: &str = "lab-runner-sync.service";
+pub const UNIT: &str = "runyard-sync.service";
 
 /// How long the removal token is used after the job was received (GitHub: one hour).
 const TOKEN_FRESH_SECS: i64 = 45 * 60;
@@ -167,11 +167,11 @@ pub struct SyncPaths {
 pub fn paths() -> SyncPaths {
     let p = Paths::get();
     SyncPaths {
-        dir: super::test_env("LAB_RUNNER_SYNC_DIR")
+        dir: super::test_env("RUNYARD_SYNC_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| p.var_lib.join("sync")),
         run: PathBuf::from(
-            super::test_env("LAB_RUNNER_SYNC_RUN").unwrap_or_else(|| "/run/lab-runner-sync".into()),
+            super::test_env("RUNYARD_SYNC_RUN").unwrap_or_else(|| "/run/runyard-sync".into()),
         ),
         out: p.log_dir.join("sync.out"),
     }
@@ -269,7 +269,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
             problem.get_or_insert(e);
         }
         for t in s.token_paths() {
-            let res = if t.starts_with("/dev/shm/lab-runner-token.") {
+            let res = if t.starts_with("/dev/shm/runyard-token.") {
                 crate::token::read_token_file(Path::new(t.as_str()))
             } else {
                 Err(format!("unexpected token file {t}"))
@@ -308,7 +308,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
     let _ = sys::capture("systemctl", &["reset-failed", UNIT]);
     let exe = std::env::current_exe()
         .map(|e| e.display().to_string())
-        .unwrap_or_else(|_| "/usr/local/bin/lab-runner".into());
+        .unwrap_or_else(|_| "/usr/local/bin/runyard".into());
     let out = sp.out.display().to_string();
     let jp = job_path.display().to_string();
     for a in [&exe, &out, &jp] {
@@ -320,7 +320,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
     let ok = Command::new("systemd-run")
         .args([
             "--quiet",
-            "--unit=lab-runner-sync",
+            "--unit=runyard-sync",
             "--slice=runyard-system.slice",
             "--description=runyard sync (host sync-run)",
             "-p",
@@ -401,15 +401,14 @@ pub fn cancel() -> i32 {
 
 /// The program the steps run: this one (tests: a stand-in).
 fn step_cmd(args: &[&str]) -> Command {
-    match super::test_env("LAB_RUNNER_SYNC_PROGRAM") {
+    match super::test_env("RUNYARD_SYNC_PROGRAM") {
         Some(p) => {
             let mut c = Command::new(p);
             c.args(args);
             c
         }
         None => {
-            let exe =
-                std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/lab-runner".into());
+            let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/runyard".into());
             let mut c = Command::new(exe);
             c.args(args);
             c
@@ -533,7 +532,7 @@ pub fn run(file: &Path) -> i32 {
                 true
             }
             JobStep::Update => {
-                let st = match super::test_env("LAB_RUNNER_UPDATE_BOOTSTRAP") {
+                let st = match super::test_env("RUNYARD_UPDATE_BOOTSTRAP") {
                     Some(b) => Command::new(b).status().ok(),
                     None => std::env::current_exe()
                         .ok()
@@ -583,7 +582,7 @@ fn remove(
     total: usize,
 ) -> Result<(), String> {
     let start = super::uptime();
-    let poll = super::secs_or("LAB_RUNNER_SYNC_POLL", 15.0);
+    let poll = super::secs_or("RUNYARD_SYNC_POLL", 15.0);
     let mut said = false;
     loop {
         if !instance_exists(p, inst) {
@@ -593,7 +592,7 @@ fn remove(
             return Ok(());
         }
         let age = super::unix_now() - job.received;
-        let limit = super::secs_or("LAB_RUNNER_SYNC_TOKEN_FRESH", TOKEN_FRESH_SECS as f64) as i64;
+        let limit = super::secs_or("RUNYARD_SYNC_TOKEN_FRESH", TOKEN_FRESH_SECS as f64) as i64;
         let fresh = token.filter(|t| age < limit && Path::new(t).exists());
         let mut a = vec!["remove", inst, "--purge", "--yes", "--idle-only"];
         match fresh {
@@ -656,7 +655,7 @@ mod tests {
     #[test]
     fn job_round_trip_and_checks() {
         let j = r#"{"steps":[{"do":"config","key":"max-concurrent-jobs","value":"3"},
-            {"do":"add","repo":"o/r","instance":"r","count":2,"labels":null,"token":"/dev/shm/lab-runner-token.A","removal-token":"/dev/shm/lab-runner-token.B"},
+            {"do":"add","repo":"o/r","instance":"r","count":2,"labels":null,"token":"/dev/shm/runyard-token.A","removal-token":"/dev/shm/runyard-token.B"},
             {"do":"remove","instance":"old-1","token":null},{"do":"remove","instance":"old-2","token":null,"after-add":"o/r"},{"do":"forget","instance":"x-1"},{"do":"update"}],
             "wait_timeout":3600}"#;
         let job: Job = serde_json::from_str(j).unwrap();

@@ -15,7 +15,7 @@ Run a yard of self-hosted GitHub Actions runners on your own Linux machines, so 
 
 ## 1. Overview
 
-A host runs runners for one or more repositories. Each repository gets several runners per host (by default as many as the host may run jobs at once, `max-concurrent-jobs`), so a matrix runs side by side. Each runner has its own Unix user and directory under `/srv/lab-runner`, and every name is derived from the repository: `status` shows `owner/repo #n`, GitHub `<host>-<n>`, systemd `runyard-runner@owner.repo.n` in the slice `runyard-owner_repo.slice`. Only as many runners as jobs may run are online at a time; the others wait offline for a seat. With a read token on the host, seats go to the repositories whose jobs are queued; without one, runners take turns ([docs/cli.md](docs/cli.md), "Seats").
+A host runs runners for one or more repositories. Each repository gets several runners per host (by default as many as the host may run jobs at once, `max-concurrent-jobs`), so a matrix runs side by side. Each runner has its own Unix user and directory under `/srv/runyard`, and every name is derived from the repository: `status` shows `owner/repo #n`, GitHub `<host>-<n>`, systemd `runyard-runner@owner.repo.n` in the slice `runyard-owner_repo.slice`. Only as many runners as jobs may run are online at a time; the others wait offline for a seat. With a read token on the host, seats go to the repositories whose jobs are queued; without one, runners take turns ([docs/cli.md](docs/cli.md), "Seats").
 
 No label names a host, so `CI_RUNS_ON` stays the same when hosts are added: declare the repository on the new host too, and GitHub sends its jobs to whichever host has an online, idle runner.
 
@@ -121,7 +121,7 @@ host/                 files for the host; the program embeds them
   install-cli.sh        stage 0: builds the program on the host with a temporary Rust toolchain (root)
   bootstrap.sh          builds, then runs `runyard host bootstrap` (root)
   run-update.sh         builds, then runs `runyard host update`: the update, detached from the session (root)
-  lab-runner.conf       default settings (installed once; change them with `runyard config` or `sync`)
+  runyard.conf       default settings (installed once; change them with `runyard config` or `sync`)
   packages.txt          packages installed with apt
   runner.lock           runner version and SHA-256
   conf/                 apt and needrestart settings (no automatic reboot by unattended-upgrades)

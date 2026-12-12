@@ -1,4 +1,0 @@
-// Installed by lab-runner. unattended-upgrades installs security updates daily but never reboots:
-// a reboot needed by an update happens in lab-runner's OS maintenance, after the runners are drained
-// (lab-runner config os-update-*), never in the middle of a job.
-Unattended-Upgrade::Automatic-Reboot "false";

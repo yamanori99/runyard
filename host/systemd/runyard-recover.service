@@ -1,0 +1,9 @@
+[Unit]
+Description=Start runners left stopped by an interrupted runyard update
+After=runyard-clock.service
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+ExecStart=/opt/runyard/maintenance/runyard-recover.sh
+TimeoutStartSec=5min

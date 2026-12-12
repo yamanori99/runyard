@@ -429,7 +429,7 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
     // systemd may hold the start in its queue for a while (behind the clock check the runner is
     // ordered after, or other queued jobs): the unit is "inactive (dead)" then, yet starting. Only a
     // unit that is down with no start queued has failed to start.
-    let wait = crate::host::secs_or("LAB_RUNNER_START_WAIT", 120.0);
+    let wait = crate::host::secs_or("RUNYARD_START_WAIT", 120.0);
     let begun = std::time::Instant::now();
     let mut said = false;
     loop {
@@ -605,7 +605,7 @@ pub struct RemoveOpts {
     /// Keep a runner that is running a job (exit code 3 if any was kept) instead of cancelling it.
     pub idle_only: bool,
     /// Do not contact GitHub: forget the registration here and record it in
-    /// /var/lib/lab-runner/deregister, for `sync` to delete with gh on your machine (when the
+    /// /var/lib/runyard/deregister, for `sync` to delete with gh on your machine (when the
     /// removal token has expired while waiting for a job).
     pub unregister_later: bool,
 }

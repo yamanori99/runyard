@@ -9,7 +9,7 @@
 //!
 //! A job can set environment variables for these hooks (GITHUB_ENV, its own environment), so the
 //! installed program takes its settings only from the root-owned config file and its user and home
-//! from the passwd database; LAB_RUNNER_TESTING is honoured only outside the installed locations.
+//! from the passwd database; RUNYARD_TESTING is honoured only outside the installed locations.
 
 use super::{Paths, test_env, testing};
 use crate::sys::Conf;
@@ -27,18 +27,18 @@ fn name() -> &'static str {
 }
 
 pub fn log(s: &str) {
-    super::say(&format!("lab-runner[{}]: {s}", name()));
+    super::say(&format!("runyard[{}]: {s}", name()));
 }
 
 /// Stop the hook (and so the job) with the reason. Nothing more is deleted.
 pub fn die(s: &str) -> ! {
-    eprintln!("lab-runner[{}]: STOP: {s}", name());
+    eprintln!("runyard[{}]: STOP: {s}", name());
     std::process::exit(1);
 }
 
 pub fn user_name() -> Option<String> {
     if testing()
-        && let Ok(u) = std::env::var("LAB_RUNNER_TEST_USER")
+        && let Ok(u) = std::env::var("RUNYARD_TEST_USER")
     {
         return Some(u);
     }
@@ -76,11 +76,8 @@ fn load_conf(p: &Paths) -> Conf {
         ))
     });
     let c = Conf::parse(&text);
-    if c.values.get("LAB_RUNNER_ROOT").is_none_or(|v| v.is_empty()) {
-        die(&format!(
-            "LAB_RUNNER_ROOT is not set ({})",
-            p.conf.display()
-        ));
+    if c.values.get("RUNYARD_ROOT").is_none_or(|v| v.is_empty()) {
+        die(&format!("RUNYARD_ROOT is not set ({})", p.conf.display()));
     }
     c
 }
@@ -92,7 +89,7 @@ pub struct Me {
 }
 
 /// We run as the instance's user (ry-... for a runner key, gha-<instance> before 0.10) whose home
-/// is LAB_RUNNER_ROOT/<instance>. This guards against deleting the wrong tree; if it does not
+/// is RUNYARD_ROOT/<instance>. This guards against deleting the wrong tree; if it does not
 /// hold, stop without deleting anything.
 fn identity(conf: &Conf) -> Me {
     let user = user_name().unwrap_or_else(|| die("cannot determine the current user"));
@@ -115,7 +112,7 @@ fn identity(conf: &Conf) -> Me {
     .unwrap_or_else(|| die(&format!("not running as a runner user of runyard: {user}")));
     let root = fs::canonicalize(conf.runner_root()).unwrap_or_else(|_| {
         die(&format!(
-            "LAB_RUNNER_ROOT does not exist: {}",
+            "RUNYARD_ROOT does not exist: {}",
             conf.runner_root()
         ))
     });
@@ -200,7 +197,7 @@ fn reset_home(me: &Me) {
 /// Delete the top-level entries this user owns in /tmp, /var/tmp and /dev/shm (the service has
 /// PrivateTmp=yes, so /tmp and /var/tmp are its own and persist until it restarts).
 fn clean_tmp() {
-    let dirs: Vec<PathBuf> = match test_env("LAB_RUNNER_TEST_TMPDIRS") {
+    let dirs: Vec<PathBuf> = match test_env("RUNYARD_TEST_TMPDIRS") {
         Some(v) => v.split_whitespace().map(PathBuf::from).collect(),
         None => ["/tmp", "/var/tmp", "/dev/shm"]
             .iter()
@@ -317,18 +314,18 @@ pub fn public_check(payload: Option<&str>) -> Result<Option<String>, String> {
 }
 
 // ---- job slots ------------------------------------------------------------------------------
-// Slots are the root-owned files /var/lib/lab-runner/slots/slot-1..16. A job holds a slot by
+// Slots are the root-owned files /var/lib/runyard/slots/slot-1..16. A job holds a slot by
 // holding flock(2) on one of them. The lock belongs to a small holder process that job-started
 // leaves behind: it lives while the job's Runner.Worker lives, so the slot is freed when the job
 // ends in any way (job-completed stops the holder; on a crash or cancel the holder sees the worker
 // gone within 5 s; at the latest the kernel drops the lock when the holder dies). The records in
-// /var/lib/lab-runner/jobs/ (mode 1777) are only for status and doctor.
+// /var/lib/runyard/jobs/ (mode 1777) are only for status and doctor.
 
 const SLOT_FILES: u32 = 16;
-const HOLDER: &str = "lab-runner-slot-holder";
+const HOLDER: &str = "runyard-slot-holder";
 
 fn slot_dirs() -> (PathBuf, PathBuf) {
-    match test_env("LAB_RUNNER_TEST_SLOTS") {
+    match test_env("RUNYARD_TEST_SLOTS") {
         Some(b) => (Path::new(&b).join("slots"), Path::new(&b).join("jobs")),
         None => (
             PathBuf::from(crate::slots::SLOT_DIR),
@@ -352,7 +349,7 @@ fn ppid_of(pid: u32) -> Option<u32> {
 
 /// PID of the Runner.Worker process that runs this hook (an ancestor of this process).
 fn worker_pid() -> Option<u32> {
-    if let Some(w) = test_env("LAB_RUNNER_TEST_WORKER_PID") {
+    if let Some(w) = test_env("RUNYARD_TEST_WORKER_PID") {
         return w.parse().ok();
     }
     let mut pid = ppid_of(std::process::id())?;
@@ -454,36 +451,36 @@ pub const SLOT_WAIT_DEFAULT: u64 = 60;
 /// none became free in time: the job is then refused (it would otherwise wait, counting against
 /// its timeout, for a slot this host promised it would have).
 pub fn slot_acquire(conf: &Conf, user: &str) -> Result<(), String> {
-    let mut max: u32 = match conf.values.get("LAB_RUNNER_MAX_CONCURRENT_JOBS") {
+    let mut max: u32 = match conf.values.get("RUNYARD_MAX_CONCURRENT_JOBS") {
         None => 2,
         Some(v) => v.parse().unwrap_or_else(|_| {
             log(&format!(
-                "WARNING: LAB_RUNNER_MAX_CONCURRENT_JOBS must be a number (0 = no limit), not '{v}'; using 2"
+                "WARNING: RUNYARD_MAX_CONCURRENT_JOBS must be a number (0 = no limit), not '{v}'; using 2"
             ));
             2
         }),
     };
-    let wait: u64 = match conf.values.get("LAB_RUNNER_SLOT_WAIT_SECONDS") {
+    let wait: u64 = match conf.values.get("RUNYARD_SLOT_WAIT_SECONDS") {
         None => SLOT_WAIT_DEFAULT,
         Some(v) => v.parse().unwrap_or_else(|_| {
             log(&format!(
-                "WARNING: LAB_RUNNER_SLOT_WAIT_SECONDS must be a number of seconds, not '{v}'; using {SLOT_WAIT_DEFAULT}"
+                "WARNING: RUNYARD_SLOT_WAIT_SECONDS must be a number of seconds, not '{v}'; using {SLOT_WAIT_DEFAULT}"
             ));
             SLOT_WAIT_DEFAULT
         }),
     };
     if max == 0 {
-        log("no limit on concurrent jobs (LAB_RUNNER_MAX_CONCURRENT_JOBS=0)");
+        log("no limit on concurrent jobs (RUNYARD_MAX_CONCURRENT_JOBS=0)");
         return Ok(());
     }
     if max > SLOT_FILES {
         log(&format!(
-            "LAB_RUNNER_MAX_CONCURRENT_JOBS={max} is above {SLOT_FILES}; using {SLOT_FILES}"
+            "RUNYARD_MAX_CONCURRENT_JOBS={max} is above {SLOT_FILES}; using {SLOT_FILES}"
         ));
         max = SLOT_FILES;
     }
     let poll = if testing() {
-        super::secs_or("LAB_RUNNER_TEST_SLOT_POLL", 1.0)
+        super::secs_or("RUNYARD_TEST_SLOT_POLL", 1.0)
     } else {
         2.0
     };
@@ -606,7 +603,7 @@ pub fn slot_acquire(conf: &Conf, user: &str) -> Result<(), String> {
                     used.iter().map(|u| format!("{u} ")).collect()
                 };
                 log(&format!(
-                    "all {max} job slots of this host are in use ({used}); waiting for one, at most {wait} s, then this job is refused (limit set by LAB_RUNNER_MAX_CONCURRENT_JOBS in /etc/lab-runner/lab-runner.conf)"
+                    "all {max} job slots of this host are in use ({used}); waiting for one, at most {wait} s, then this job is refused (limit set by RUNYARD_MAX_CONCURRENT_JOBS in /etc/runyard/runyard.conf)"
                 ));
                 told = Some(0.0);
             }
@@ -697,14 +694,14 @@ pub fn job_started() -> i32 {
     }
     let min: u64 = conf
         .values
-        .get("LAB_RUNNER_MIN_FREE_GIB")
+        .get("RUNYARD_MIN_FREE_GIB")
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
     let free = free_gib(&me.home.join("work"))
         .unwrap_or_else(|| die("could not read free disk space. Not running"));
     if free < min {
         die(&format!(
-            "free disk space {free} GiB is below the minimum {min} GiB. Admin: run sudo systemctl start lab-runner-cleanup.service"
+            "free disk space {free} GiB is below the minimum {min} GiB. Admin: run sudo systemctl start runyard-cleanup.service"
         ));
     }
     log(&format!("free disk space {free} GiB (minimum {min} GiB)"));

@@ -1,7 +1,7 @@
 //! `runyard host update`: run the bootstrap on this host detached from the terminal, and show
 //! its output. `runyard init --host <host>|update` calls this over SSH (through
 //! host/run-update.sh, which builds this program first). The bootstrap runs as the transient
-//! systemd unit lab-runner-update, so it does not depend on the SSH session: Ctrl-C or a lost
+//! systemd unit runyard-update, so it does not depend on the SSH session: Ctrl-C or a lost
 //! connection ends only the view; the update goes on and starts the runners again when it ends.
 //! Exit code: that of the bootstrap (1 if it ended without recording one).
 
@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-const UNIT: &str = "lab-runner-update.service";
+const UNIT: &str = "runyard-update.service";
 
 fn running() -> bool {
     unit_running(UNIT)
@@ -46,7 +46,7 @@ fn finish(p: &Paths, host: &str) -> i32 {
     ));
     if fs::metadata(&p.update_out).map(|m| m.len()).unwrap_or(0) == 0 {
         say(
-            "the bootstrap printed nothing, so it most likely did not start. What systemd logged for lab-runner-update.service:",
+            "the bootstrap printed nothing, so it most likely did not start. What systemd logged for runyard-update.service:",
         );
         let j = sys::capture(
             "journalctl",
@@ -72,14 +72,9 @@ fn finish(p: &Paths, host: &str) -> i32 {
         say("every enabled runner service is running.");
     } else {
         say(&format!("runner services not running: {}", down.join(" ")));
-        if leftover
-            && sys::capture(
-                "systemctl",
-                &["is-enabled", "-q", "lab-runner-recover.timer"],
-            )
-            .ok
+        if leftover && sys::capture("systemctl", &["is-enabled", "-q", "runyard-recover.timer"]).ok
         {
-            say("lab-runner-recover.timer starts the ones an update stopped within 2 minutes.");
+            say("runyard-recover.timer starts the ones an update stopped within 2 minutes.");
         } else {
             say(&format!(
                 "nothing starts them automatically on this host yet. Run the update again; it starts every enabled runner when it ends. To start them without updating: runyard start --host {host}"
@@ -218,9 +213,9 @@ pub fn main(o: Opts) -> i32 {
     let _ = sys::capture("systemctl", &["reset-failed", UNIT]);
     let exe = std::env::current_exe()
         .map(|e| e.display().to_string())
-        .unwrap_or_else(|_| "/usr/local/bin/lab-runner".into());
+        .unwrap_or_else(|_| "/usr/local/bin/runyard".into());
     // What the unit runs: this program's bootstrap (tests: a stand-in program).
-    let mut target: Vec<String> = match super::test_env("LAB_RUNNER_UPDATE_BOOTSTRAP") {
+    let mut target: Vec<String> = match super::test_env("RUNYARD_UPDATE_BOOTSTRAP") {
         Some(b) => vec![b],
         None => vec![exe.clone(), "host".into(), "bootstrap".into()],
     };
@@ -236,7 +231,7 @@ pub fn main(o: Opts) -> i32 {
     let mut cmd = std::process::Command::new("systemd-run");
     cmd.args([
         "--quiet",
-        "--unit=lab-runner-update",
+        "--unit=runyard-update",
         "--slice=runyard-system.slice",
         "--description=runyard update (runyard host bootstrap)",
         "-p",
@@ -247,7 +242,7 @@ pub fn main(o: Opts) -> i32 {
         "--setenv=HOME=/root",
     ]);
     if o.color {
-        cmd.arg("--setenv=LAB_RUNNER_FORCE_COLOR=1");
+        cmd.arg("--setenv=RUNYARD_FORCE_COLOR=1");
     }
     if o.utf8 {
         cmd.args(["--setenv=LANG=C.UTF-8", "--setenv=LC_ALL=C.UTF-8"]);
@@ -261,7 +256,7 @@ pub fn main(o: Opts) -> i32 {
     drop(lock);
     if !started {
         eprintln!(
-            "runyard: could not start lab-runner-update.service with systemd-run; running the bootstrap in this session instead"
+            "runyard: could not start runyard-update.service with systemd-run; running the bootstrap in this session instead"
         );
         let Some((prog, args)) = target.split_first() else {
             return 1;

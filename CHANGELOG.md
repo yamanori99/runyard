@@ -4,6 +4,16 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-12
+
+### Changed
+
+- **runyard uses its own name everywhere on a host** (breaking). Before, runyard used its earlier name, lab-runner. Paths: `/opt/runyard`, `/etc/runyard/runyard.conf`, `/var/lib/runyard`, `/var/log/runyard`, `/srv/runyard` and `/run/runyard-*`. Units: `runyard-balance.service`, `runyard-recover.timer`, and so on. Settings in the host's file: `RUNYARD_*`. The test variables changed the same way. A host with an installation under the old name is not taken over: `update` stops before it changes anything and points to [docs/migrate-0.16.md](docs/migrate-0.16.md), which takes the runners off, removes the old installation and sets the host up again.
+
+### Removed
+
+- The `lab-runner` command (the same program as `runyard`, under its name before 0.8.0), and the fallback to a checkout at `~/lab-runners` or `$LAB_RUNNERS_DIR`.
+
 ### Fixed
 
 - A runner that waits for a seat already has the memory limit of a job, not the limit of the unit file (85 % of the host) until it first takes a seat. The limit was always set before a job could start; the old value only read as if memory were not divided.
@@ -46,12 +56,12 @@ First version in this repository. Earlier versions were developed privately; thi
 
 ### Added
 
-- `runyard update --host` moves a host's checkout of another origin aside (`/opt/lab-runner/src.before-<time>`) and clones the new one, so a host can follow runyard to a new repository.
+- `runyard update --host` moves a host's checkout of another origin aside (`/opt/runyard/src.before-<time>`) and clones the new one, so a host can follow runyard to a new repository.
 - `cargo xtask check-public` also reads the denylist from `~/.config/runyard/denylist.txt`.
 
 ### Removed
 
-- The compatibility package `cli/` (`lab-runner`, for `lab-runner update` from 0.7). The `lab-runner` command itself is still built and installed with `runyard`.
+- The compatibility package `cli/` (`runyard`, for `runyard update` from 0.7). The `runyard` command itself is still built and installed with `runyard`.
 
 ### State at this version
 
@@ -61,7 +71,8 @@ First version in this repository. Earlier versions were developed privately; thi
 - Updates, OS maintenance and removals that never cut a running job, and leave every enabled runner running however they end.
 - Tests against stand-ins of the system programs (`cargo test`) and against the real systemd 259 in a container (`cargo xtask systemd-test`).
 
-[Unreleased]: https://github.com/yamanori99/runyard/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/yamanori99/runyard/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/yamanori99/runyard/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/yamanori99/runyard/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/yamanori99/runyard/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/yamanori99/runyard/releases/tag/v0.14.0

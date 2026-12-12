@@ -27,9 +27,9 @@ fn remote_cmd(args: &[String]) -> String {
         .join(" ")
 }
 
-/// Run `sudo lab-runner <args>` on the host (the name every host version has) with a terminal (for sudo's password prompt).
+/// Run `sudo runyard <args>` on the host (the name every host version has) with a terminal (for sudo's password prompt).
 fn ssh_sudo(host: &str, args: &[String]) -> Result<i32, String> {
-    let mut full = vec!["sudo".to_string(), "lab-runner".to_string()];
+    let mut full = vec!["sudo".to_string(), "runyard".to_string()];
     full.extend_from_slice(args);
     let st = Interactive::ssh(host, &remote_cmd(&full)).status()?;
     Ok(st.code().unwrap_or(1))
@@ -58,9 +58,9 @@ fn upload_token(host: &str, tok: &str) -> Result<String, String> {
 
 /// Put `data` into a fresh 0600 file in /dev/shm on the host (tmpfs); returns its path.
 pub fn upload_private(host: &str, data: &str) -> Result<String, String> {
-    let cmd = r#"umask 077 && f=$(mktemp /dev/shm/lab-runner-token.XXXXXXXX) && cat > "$f" && printf %s "$f""#;
+    let cmd = r#"umask 077 && f=$(mktemp /dev/shm/runyard-token.XXXXXXXX) && cat > "$f" && printf %s "$f""#;
     let path = ssh_capture(host, cmd, Some(data))?.trim().to_string();
-    if path.starts_with("/dev/shm/lab-runner-token.") && !path.contains(char::is_whitespace) {
+    if path.starts_with("/dev/shm/runyard-token.") && !path.contains(char::is_whitespace) {
         Ok(path)
     } else {
         Err(format!(
@@ -152,7 +152,7 @@ pub fn source_url(explicit: Option<&str>, checkout: Option<&Path>) -> Result<Str
         )
     })
 }
-pub const SRC: &str = "/opt/lab-runner/src";
+pub const SRC: &str = "/opt/runyard/src";
 
 /// Shell script run on the host (as the admin user, with your ssh-agent forwarded) to get or
 /// update the host's checkout of runyard. A checkout of another origin (runyard moved, or a fork)
@@ -195,14 +195,14 @@ if [ -d "$d/.git" ]; then
   if [ "$old" = "$new" ]; then what="already at"; else what="updated $old ->"; fi
 else
   if [ ! -d "$d" ] && ! sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$d" 2>/dev/null; then
-    echo "LABRUNNER-NEEDS-DIR"
+    echo "RUNYARD-NEEDS-DIR"
     exit 3
   fi
   git clone -q {url} "$d"
   what="cloned at"
 fi
-echo "LABRUNNER-FETCH $what $(git -C "$d" log -1 --format='%h %s')"
-echo "LABRUNNER-STATE $(git -C "$d" rev-parse HEAD) $(cat /opt/lab-runner/bootstrapped-commit 2>/dev/null || echo none)""#,
+echo "RUNYARD-FETCH $what $(git -C "$d" log -1 --format='%h %s')"
+echo "RUNYARD-STATE $(git -C "$d" rev-parse HEAD) $(cat /opt/runyard/bootstrapped-commit 2>/dev/null || echo none)""#,
         src = SRC,
         url = sh_quote(repo_url)
     )
@@ -279,8 +279,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     }
     // One ssh session, so sudo asks for the password once. run-update.sh starts bootstrap.sh as a
     // unit on the host and shows its output: ending this session does not end the update.
-    let cmd =
-        format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo lab-runner doctor");
+    let cmd = format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo runyard doctor");
     let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
     println!();
@@ -298,7 +297,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     Ok(code)
 }
 
-/// Get or update the checkout on the host (/opt/lab-runner/src) with your ssh-agent forwarded for
+/// Get or update the checkout on the host (/opt/runyard/src) with your ssh-agent forwarded for
 /// this one call. True if the host has already applied the checkout's commit.
 pub fn fetch(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<bool, String> {
     // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
@@ -344,12 +343,12 @@ fn fetch_once(host: &str, repo_url: &str, st: crate::ui::Style) -> Result<Fetche
     let mut current = false;
     let mut needs_dir = false;
     let status = Captured::ssh_with_agent(host, &fetch_script(repo_url))?.each_line(|line| {
-        if let Some(rest) = line.strip_prefix("LABRUNNER-FETCH ") {
+        if let Some(rest) = line.strip_prefix("RUNYARD-FETCH ") {
             ok(&format!("runyard source {rest}"));
-        } else if let Some(rest) = line.strip_prefix("LABRUNNER-STATE ") {
+        } else if let Some(rest) = line.strip_prefix("RUNYARD-STATE ") {
             let mut w = rest.split_whitespace();
             current = matches!((w.next(), w.next()), (Some(a), Some(b)) if a == b && a.len() >= 7);
-        } else if line == "LABRUNNER-NEEDS-DIR" {
+        } else if line == "RUNYARD-NEEDS-DIR" {
             needs_dir = true;
         } else if !line.trim().is_empty() {
             println!("    {}", st.dim(line));
@@ -369,7 +368,7 @@ pub fn update_control(host: &str, what: &str) -> Result<i32, String> {
     let st = crate::ui::Style::detect();
     st.header(host, &format!("update {what}"));
     let cmd = format!(
-        "sudo bash {SRC}/host/run-update.sh {what}; rc=$?; echo; sudo lab-runner status; exit $rc"
+        "sudo bash {SRC}/host/run-update.sh {what}; rc=$?; echo; sudo runyard status; exit $rc"
     );
     let status = Interactive::ssh(host, &cmd).status()?;
     Ok(status.code().unwrap_or(1))
@@ -511,7 +510,7 @@ pub fn remove(host: &str, o: &RemoteRemove) -> Result<i32, String> {
         Some(t) => Some(t.clone()),
         None if o.instance.contains('/') => Some(Target::parse(&o.instance, false)?),
         None => {
-            let path = format!("/etc/lab-runner/instances/{}.json", o.instance);
+            let path = format!("/etc/runyard/instances/{}.json", o.instance);
             match ssh_capture(host, &format!("cat {}", sh_quote(&path)), None) {
                 Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
@@ -611,7 +610,7 @@ mod tests {
         let s = fetch_script("git@github.com:example/runyard.git");
         assert!(s.contains("sparse-checkout disable"));
         assert!(s.contains("pull -q --ff-only"));
-        assert!(s.contains("LABRUNNER-STATE"));
+        assert!(s.contains("RUNYARD-STATE"));
     }
 
     #[test]
@@ -681,7 +680,7 @@ mod tests {
             first.contains("the old commit is kept as branch before-"),
             "{first}"
         );
-        assert!(first.contains("LABRUNNER-FETCH already at"), "{first}");
+        assert!(first.contains("RUNYARD-FETCH already at"), "{first}");
         let log = Command::new("git")
             .args(["-C", &src.to_string_lossy(), "log", "-1", "--format=%s"])
             .output()
@@ -706,7 +705,7 @@ mod tests {
         );
         let second = run();
         assert!(
-            second.contains("LABRUNNER-FETCH already at") && !second.contains("switched"),
+            second.contains("RUNYARD-FETCH already at") && !second.contains("switched"),
             "{second}"
         );
         let _ = std::fs::remove_dir_all(&t);

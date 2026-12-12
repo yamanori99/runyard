@@ -59,9 +59,9 @@ Julia comes from `julia-actions/setup-julia` with `Manifest.toml`, other languag
 
 The hooks run as the same user as the job, so they do not defend against a malicious job. A job could, for example, modify the runner itself (`~/actions-runner`) or the shell start-up files that the hooks keep, and affect later jobs. The purpose of the hooks is to keep state left by well-meaning jobs (packages, compiled output, configuration files, caches) from carrying over. Even so, so that a job cannot change the hooks' behaviour by setting environment variables through `GITHUB_ENV`:
 
-- Settings are read only from the root-owned `/etc/lab-runner/lab-runner.conf`; environment variables of the same names are discarded.
+- Settings are read only from the root-owned `/etc/runyard/runyard.conf`; environment variables of the same names are discarded.
 - The home directory is taken from the passwd database, not from the `HOME` variable.
-- Test mode (`LAB_RUNNER_TESTING=1`) only takes effect when the hooks are outside the install location (`/opt/lab-runner/`).
+- Test mode (`RUNYARD_TESTING=1`) only takes effect when the hooks are outside the install location (`/opt/runyard/`).
 
 ### 2.8 Divergence from GitHub-hosted runners caused by clearing the tool cache
 

@@ -4,11 +4,11 @@
 //! Every POLL seconds (15) the balancer asks GitHub, for each repository with runners here, for
 //! its queued and in-progress workflow runs and their queued jobs, and counts the jobs that this
 //! host's runners of that repository could take (their labels are all among the runners'). The
-//! answer goes to /run/lab-runner-seats/demand.json, which the seat queue and `status` read.
+//! answer goes to /run/runyard-seats/demand.json, which the seat queue and `status` read.
 //!
 //! GitHub needs a token to show a private repository's runs. Only a read token is kept on the
 //! host: a fine-grained personal access token with read access to Actions and Metadata of the
-//! owner's repositories, in /etc/lab-runner/tokens/<owner> (root only, mode 0600). Without a
+//! owner's repositories, in /etc/runyard/tokens/<owner> (root only, mode 0600). Without a
 //! token for every owner, or when GitHub cannot be asked (network, an expired token, the rate
 //! limit), the balancer falls back to turns: an idle runner gives its seat up after 30 s. Nothing
 //! here can cut a job: seats move only by the safe stop of drain.rs.
@@ -88,9 +88,7 @@ pub trait Api {
 }
 
 pub fn tokens_dir() -> PathBuf {
-    PathBuf::from(
-        super::test_env("LAB_RUNNER_TOKENS").unwrap_or_else(|| "/etc/lab-runner/tokens".into()),
-    )
+    PathBuf::from(super::test_env("RUNYARD_TOKENS").unwrap_or_else(|| "/etc/runyard/tokens".into()))
 }
 
 /// An owner name as GitHub allows it (letters, digits, single dashes): safe as a file name.
@@ -174,7 +172,7 @@ impl Api for Curl {
             return Err(ApiError::BadReply(format!("refusing the path {path}")));
         }
         let token = read_token(&self.dir, owner)?;
-        let base = super::test_env("LAB_RUNNER_GITHUB_API")
+        let base = super::test_env("RUNYARD_GITHUB_API")
             .unwrap_or_else(|| "https://api.github.com".into());
         let config = format!(
             "silent\nshow-error\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nurl = \"{base}{path}\"\nwrite-out = \"\\n%{{http_code}}\"\n"
@@ -432,7 +430,7 @@ pub fn base_labels(conf: &Conf) -> BTreeSet<String> {
 }
 
 /// The repositories with runners on this host, by runner group, from the root-owned records
-/// written at registration (/etc/lab-runner/instances/<instance>.unit and .json).
+/// written at registration (/etc/runyard/instances/<instance>.unit and .json).
 pub fn served(records: &Path, conf: &Conf) -> BTreeMap<String, Served> {
     let base = base_labels(conf);
     let mut out: BTreeMap<String, Served> = BTreeMap::new();
@@ -715,7 +713,7 @@ pub fn summary(st: Option<&State>, now: i64) -> (String, bool) {
     if st.fresh(now).is_none() {
         return (
             format!(
-                "by turns: the last look at queued jobs is {age} s old (is lab-runner-balance.service running?)"
+                "by turns: the last look at queued jobs is {age} s old (is runyard-balance.service running?)"
             ),
             true,
         );
