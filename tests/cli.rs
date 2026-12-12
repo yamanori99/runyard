@@ -743,6 +743,25 @@ fn init_needs_host() {
 }
 
 #[test]
+fn add_has_no_count_of_its_own() {
+    // the number of runners follows the host's seats (0.21): no second setting beside them
+    let f = Fake::new("add-count");
+    for args in [
+        &["add", "acme/x", "--count", "2"][..],
+        &["add", "acme/x", "--count", "2", "--host", "host-a"][..],
+    ] {
+        let (code, _, err) = f.run(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains(
+                "--count 2: since 0.21 a repository gets as many runners as the host has seats"
+            ),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[test]
 fn doctor_fails_on_clock_skew_against_github() {
     let f = Fake::new("skew");
     f.host();
