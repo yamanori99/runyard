@@ -31,7 +31,7 @@ description = "An e-mail address other than a reserved example"
 regex = '''[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'''
 keywords = ["@"]
 [[rules.allowlists]]
-regexes = ['''@(?:[A-Za-z0-9-]+\.)*example\.(?:com|org|net)\b''', '''@[A-Za-z0-9.-]+\.(?:invalid|example|test)\b''', '''^git@github\.com$''', '''^runyard-runner@''']
+regexes = ['''@(?:[A-Za-z0-9-]+\.)*example\.(?:com|org|net)\b''', '''@[A-Za-z0-9.-]+\.(?:invalid|example|test)\b''', '''^git@github\.com$''', '''^runyard-runner@''', '''@[A-Za-z0-9.-]+\.service$''']
 
 [[rules]]
 id = "home-directory"
