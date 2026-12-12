@@ -248,6 +248,13 @@ pub fn wait(unit: &str) -> i32 {
                 if told {
                     say("a job slot is free: going online");
                 }
+                // what a job of this runner may use of the host (share.rs)
+                match super::share::apply(unit, &conf) {
+                    Ok(s) => say(&format!("a job here gets: {}", super::share::describe(&s))),
+                    Err(e) => say(&format!(
+                        "could not set the limits of a job ({e}); the limit of the unit file holds"
+                    )),
+                }
                 return 0;
             }
         }

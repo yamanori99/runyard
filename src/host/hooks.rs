@@ -713,11 +713,52 @@ pub fn job_started() -> i32 {
     reset_home(&me);
     clean_tmp();
     log("emptied home and temp directories");
+    // What the host lets this job use; the count of kills so far, for the end of the job.
+    if let Some(b) = super::share::own_memory_limit() {
+        log(&format!(
+            "this job may use up to {:.1} GiB of memory (enforced by the host; a process beyond it is killed). Admin: runyard config get memory-per-job",
+            b as f64 / super::share::GIB as f64
+        ));
+    }
+    let _ = fs::write(
+        oom_file(&me.user),
+        format!("{}\n", super::share::own_oom_kills().unwrap_or(0)),
+    );
     // Last, so that a job refused above never waits for a slot.
     if let Err(e) = slot_acquire(&conf, &me.user) {
         die(&e);
     }
     0
+}
+
+/// Where job-started notes how many processes of the unit had been killed for memory.
+fn oom_file(user: &str) -> PathBuf {
+    slot_dirs().1.join(format!("oom.{user}"))
+}
+
+/// Say so when the kernel killed a process of this job for exceeding its memory limit: the job's
+/// own log then shows only a step that ended with "Killed" or exit code 137.
+fn report_oom(user: &str) {
+    let f = oom_file(user);
+    let before: Option<u64> = fs::read_to_string(&f)
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
+    let _ = fs::remove_file(&f);
+    let (Some(before), Some(now)) = (before, super::share::own_oom_kills()) else {
+        return;
+    };
+    if now > before {
+        let limit = super::share::own_memory_limit().map_or("its memory limit".to_string(), |b| {
+            format!(
+                "its memory limit of {:.1} GiB",
+                b as f64 / super::share::GIB as f64
+            )
+        });
+        log(&format!(
+            "OUT OF MEMORY: the kernel killed {} process(es) of this job because the job exceeded {limit}. The limit is this host's memory divided by the jobs it runs at once. Use less memory (fewer parallel workers), or ask the admin to raise it: runyard config set memory-per-job <size>, or lower max-concurrent-jobs",
+            now - before
+        ));
+    }
 }
 
 pub fn job_completed() -> i32 {
@@ -726,6 +767,7 @@ pub fn job_completed() -> i32 {
     let p = Paths::get();
     let conf = load_conf(&p);
     let me = identity(&conf);
+    report_oom(&me.user);
     let work = me.home.join("work");
     let wr = match fs::canonicalize(&work) {
         Ok(w) if w.starts_with(&me.home) && w != me.home => w,

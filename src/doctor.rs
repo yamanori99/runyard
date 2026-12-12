@@ -299,6 +299,12 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     ));
     let slots = crate::slots::doctor(host, &conf);
     out.push(c(slots.level, "job slots", slots.detail));
+    let (warn, share) = crate::host::share::report(&conf);
+    out.push(c(
+        if warn { Level::Warn } else { Level::Ok },
+        "per job",
+        share,
+    ));
     out.extend(check_admin_homes(host));
     out.push(check_stale_scratch(host));
     match instance::discover(host) {

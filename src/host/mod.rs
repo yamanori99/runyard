@@ -16,6 +16,7 @@ pub mod preflight;
 pub mod release;
 pub mod run_update;
 pub mod seats;
+pub mod share;
 pub mod slices;
 pub mod steps;
 pub mod sync_job;

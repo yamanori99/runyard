@@ -73,6 +73,7 @@ Set up toolchains with `setup-*` actions: `julia-actions/setup-julia` with `Mani
 | Tool cache | some versions of Python, Node.js, Go, Ruby, etc. preinstalled; no Julia | empty every time; `setup-*` downloads every time (same result, only slower; design section 2.8) |
 | Julia depot and language caches | empty every time (restored from workflow caches) | empty every time (same) |
 | Concurrency | practically unlimited | at most `max-concurrent-jobs` jobs per host over all repositories; only that many runners are online, so further jobs wait on GitHub (or go to another host), not on the host |
+| CPU and memory | 2 CPU and 8 GB for a private repository, 4 CPU and 16 GB for a public one (standard Linux runner) | memory: the host's, less a reserve, divided by `max-concurrent-jobs` and enforced (`memory-per-job`); a job over its share is slowed down, then its process is killed, and the job's log says so. CPU and disk I/O: all of it when alone, an even share when jobs compete |
 | Pull requests from forks | run | do not run (refused twice: by the workflow expression and by the runner hook) |
 | Public repositories | free | not registered (`add` and `sync` refuse them; use GitHub-hosted runners), and a job of a repository made public later is refused by the runner hook |
 
