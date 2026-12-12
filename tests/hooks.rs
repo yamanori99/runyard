@@ -666,3 +666,42 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
     );
     assert!(!h.p("slots/jobs/oom.gha-test").exists());
 }
+
+/// runyard-master stopped the job's steps for lack of memory and kept Runner.Worker: the
+/// job-completed hook puts the reason into the job's log, as an error annotation. A record of
+/// another job (another worker) says nothing.
+#[test]
+fn job_completed_says_why_runyard_stopped_the_job() {
+    let h = H::new("stopped");
+    let unit = "runyard-runner@me.repo.1.service";
+    let seats = h.p("seats");
+    let _ = fs::create_dir_all(&seats);
+    let reason = "runyard stopped the steps of this job because the host ran short of memory: the job used 5.6 GiB";
+    let worker = h.worker_pid(0);
+    let _ = fs::write(
+        seats.join(format!("stopped.{unit}")),
+        format!("{worker}\n{reason}\n"),
+    );
+    let s = seats.to_string_lossy().into_owned();
+    let ws = h.ws("repo/repo");
+    let env = [
+        ("GITHUB_WORKSPACE", ws.as_str()),
+        ("RUNYARD_SEAT_DIR", s.as_str()),
+        ("RUNYARD_TEST_UNIT", unit),
+    ];
+    let r = h.hook("job-completed", &env);
+    assert!(
+        r.ok()
+            && r.out
+                .contains(&format!("::error title=runyard stopped this job::{reason}"))
+            && r.out.contains("STOPPED: runyard stopped the steps"),
+        "{}",
+        r.out
+    );
+    let _ = fs::write(
+        seats.join(format!("stopped.{unit}")),
+        format!("1\n{reason}\n"),
+    );
+    let r = h.hook("job-completed", &env);
+    assert!(r.ok() && !r.out.contains("STOPPED"), "{}", r.out);
+}

@@ -128,11 +128,22 @@ pub struct Job {
     pub current: u64,
     /// memory.high in force, in bytes.
     pub high: u64,
+    /// A job runs on it (Runner.Worker is there); an idle runner is only its listener.
+    pub busy: bool,
+    /// Its own tasks wait for memory (its memory pressure is high).
+    pub waiting: bool,
 }
 
-/// What each job holds back from the others: its share, or what it uses if more.
+/// What each job holds back from the others: its share, or what it uses if more. An idle runner
+/// holds only what it uses: its share is kept for the job it may get, which takes it back from
+/// the others (M3) once it runs, not before. Holding it for an idle runner slowed and then
+/// stopped a job that ran alone (0.18.2).
 fn held(j: &Job, share: u64) -> u64 {
-    j.current.max(share)
+    if j.busy {
+        j.current.max(share)
+    } else {
+        j.current
+    }
 }
 
 /// M1: may another runner go online? The memory that is free, plus what running jobs use beyond
@@ -179,14 +190,21 @@ pub const STALL_SECS: f64 = 30.0;
 /// as high pressure.
 pub const PRESSURE: f64 = 10.0;
 
-/// M4: the job to stop, if the pressure has stayed high for [`STALL_SECS`] while a job within its
-/// share runs next to one beyond it: the one furthest beyond its share. Never a job within it.
+/// Is this a job within its share that waits for memory: one that M4 stops another job for?
+pub fn starved(j: &Job, share: u64) -> bool {
+    j.busy && j.waiting && j.current <= share
+}
+
+/// M4: the job to stop, if for [`STALL_SECS`] a job within its share has waited for memory
+/// ([`starved`]; the caller counts the time) while another runs beyond its share: the one
+/// furthest beyond it. Never a job within its share, never an idle runner, and nothing when no
+/// other job waits: a job slowed only by its own memory.high is not in anybody's way.
 pub fn victim(jobs: &[Job], share: u64, stalled_for: f64) -> Option<&Job> {
-    if stalled_for < STALL_SECS || !jobs.iter().any(|j| j.current <= share) {
+    if stalled_for < STALL_SECS || !jobs.iter().any(|j| starved(j, share)) {
         return None;
     }
     jobs.iter()
-        .filter(|j| j.current > share)
+        .filter(|j| j.busy && j.current > share)
         .max_by_key(|j| (j.current - share, std::cmp::Reverse(j.unit.clone())))
 }
 
@@ -289,7 +307,43 @@ mod tests {
             unit: unit.into(),
             current,
             high,
+            busy: true,
+            waiting: false,
         }
+    }
+
+    fn idle(unit: &str, current: u64, high: u64) -> Job {
+        Job {
+            busy: false,
+            ..job(unit, current, high)
+        }
+    }
+
+    fn waiting(unit: &str, current: u64, high: u64) -> Job {
+        Job {
+            waiting: true,
+            ..job(unit, current, high)
+        }
+    }
+
+    #[test]
+    fn idle_runners_do_not_squeeze_a_job_that_runs_alone() {
+        // 0.18.2 on a real host: one job of 5.6 GiB, three idle runners, share 4.1 of 16.4 GiB.
+        // Its memory.high was brought down to 4.2 GiB, and M4 stopped it.
+        let share = 4_400_000_000;
+        let budget = 17_630_900_224;
+        let jobs = [
+            job("studies", 6_000_000_000, budget),
+            idle("a", 150_000_000, budget),
+            idle("b", 150_000_000, budget),
+            idle("c", 150_000_000, budget),
+        ];
+        let h = highs(&jobs, share, budget);
+        assert!(
+            h.iter().all(|(u, v)| u != "studies" || *v >= 6_000_000_000),
+            "{h:?}"
+        );
+        assert_eq!(victim(&jobs, share, 600.0), None);
     }
 
     #[test]
@@ -331,7 +385,7 @@ mod tests {
     fn only_a_job_beyond_its_share_is_stopped_and_only_under_pressure() {
         let jobs = [
             job("a", 9 * GIB, 0),
-            job("b", 3 * GIB, 0),
+            waiting("b", 3 * GIB, 0),
             job("c", 7 * GIB, 0),
         ];
         assert_eq!(victim(&jobs, 5 * GIB, 5.0), None);
@@ -343,7 +397,13 @@ mod tests {
         let over = [job("a", 9 * GIB, 0), job("c", 7 * GIB, 0)];
         assert_eq!(victim(&over, 5 * GIB, 60.0), None);
         // all within the share: nobody
-        assert_eq!(victim(&[job("b", 3 * GIB, 0)], 5 * GIB, 60.0), None);
+        assert_eq!(victim(&[waiting("b", 3 * GIB, 0)], 5 * GIB, 60.0), None);
+        // the job within its share does not wait: nobody (a job slowed by its own limit)
+        let calm = [job("a", 9 * GIB, 0), job("b", 3 * GIB, 0)];
+        assert_eq!(victim(&calm, 5 * GIB, 60.0), None);
+        // an idle runner is neither stopped nor a reason to stop
+        let idle_only = [job("a", 9 * GIB, 0), idle("b", GIB, 0)];
+        assert_eq!(victim(&idle_only, 5 * GIB, 60.0), None);
     }
 
     #[test]
