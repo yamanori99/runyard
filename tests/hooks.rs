@@ -456,7 +456,7 @@ fn job_completed_says_why_runyard_stopped_the_job() {
     let seats = h.p("seats");
     let _ = fs::create_dir_all(&seats);
     let reason = "runyard stopped the steps of this job because the host ran short of memory: the job used 5.6 GiB";
-    let worker = h.worker_pid(0);
+    let worker = "4242";
     let _ = fs::write(
         seats.join(format!("stopped.{unit}")),
         format!("{worker}\n{reason}\n"),
@@ -467,6 +467,7 @@ fn job_completed_says_why_runyard_stopped_the_job() {
         ("GITHUB_WORKSPACE", ws.as_str()),
         ("RUNYARD_SEAT_DIR", s.as_str()),
         ("RUNYARD_TEST_UNIT", unit),
+        ("RUNYARD_TEST_WORKER_PID", worker),
     ];
     let r = h.hook("job-completed", &env);
     assert!(
@@ -483,4 +484,22 @@ fn job_completed_says_why_runyard_stopped_the_job() {
     );
     let r = h.hook("job-completed", &env);
     assert!(r.ok() && !r.out.contains("STOPPED"), "{}", r.out);
+}
+
+/// The job's log says which runyard runs it (name, version, commit) and on which host.
+#[test]
+fn job_started_names_runyard_and_its_version() {
+    let h = H::new("version");
+    let r = h.hook(
+        "job-started",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REPOSITORY", "me/repo"),
+        ],
+    );
+    let want = format!(
+        "runyard[job-started]: runyard {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(r.out.contains(&want) && r.out.contains(" on "), "{}", r.out);
 }

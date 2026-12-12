@@ -367,6 +367,12 @@ pub fn job_started() -> i32 {
         let v = env(k);
         if v.is_empty() { "?".to_string() } else { v }
     };
+    // which runyard ran this job, in the job's log ("Set up runner")
+    log(&format!(
+        "runyard {} on {}",
+        env!("RUNYARD_VERSION_LONG"),
+        super::hostname()
+    ));
     log(&format!(
         "instance={} repo={} event={} workflow={} job={} run={}",
         me.inst,

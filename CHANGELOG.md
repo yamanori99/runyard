@@ -12,6 +12,7 @@ All notable changes to runyard are listed here. The format follows [Keep a Chang
 - The units are renamed to match: `runyard-balance.service` is `runyard-master.service`, `runyard-recover.service` and `.timer` are `runyard-wreck.service` and `.timer`.
 - `sync` first fetches the configuration repository and stops, changing nothing, when the checkout is behind origin's default branch, has changes that are not committed, follows another branch, or when another branch of origin changes the declaration in a way the default branch does not have. It never pulls, merges, commits or pushes. `--no-fetch` skips the fetch.
 - `doctor` warns while the default route goes over Wi-Fi, and recommends a wired link.
+- The job-started hook names runyard, its version and commit, and the host at the top of what it writes into the job's log.
 
 ### Upgrading
 
