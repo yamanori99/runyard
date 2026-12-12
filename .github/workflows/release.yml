@@ -1,15 +1,18 @@
 # Release: build runyard for the hosts (Linux x86-64, statically linked with musl, so it runs on
 # any of them without a toolchain) and for macOS on Apple silicon (aarch64), and publish them on
 # GitHub Releases with SHA256SUMS and a signed build provenance (artifact attestation).
-# Runs on a tag vX.Y.Z pushed by hand; the tag must equal the version in Cargo.toml, and each
-# binary must report the tagged commit. Meant for the public repository, whose GitHub-hosted
-# runners are free (a private repository would spend minutes, and its assets would need
-# credentials to download).
+# Runs on a tag vX.Y.Z pushed by hand; the tag must equal the version in Cargo.toml, CHANGELOG.md
+# must have its section (the release notes), and each binary must be a release build of the
+# tagged commit. Run by hand (workflow_dispatch) it is a dry run: the same builds and checks, as
+# development builds, and nothing is published. Meant for the public repository, whose
+# GitHub-hosted runners are free (a private repository would spend minutes, and its assets would
+# need credentials to download).
 name: Release
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,39 +34,58 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0   # with the tags: build.rs tells a release build by the tag of its commit
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: The tag is the version of Cargo.toml
+      - name: The tag is the version of Cargo.toml and has release notes
         env:
-          TAG: ${{ github.ref_name }}
+          REF: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if [[ "${TAG}" != "v${version}" ]]; then
-            echo "::error::tag ${TAG} is not the version of Cargo.toml (${version}); nothing is released"
+          if [[ "${REF_TYPE}" != tag ]]; then
+            echo "dry run of v${version} from ${REF}: development builds, nothing is published"
+            echo "TAG=v${version}" >> "${GITHUB_ENV}"
+            exit 0
+          fi
+          if [[ "${REF}" != "v${version}" ]]; then
+            echo "::error::tag ${REF} is not the version of Cargo.toml (${version}); nothing is released"
             exit 1
           fi
+          if ! grep -q "^## \[${version}\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## [${version}]' (the release notes); nothing is released"
+            exit 1
+          fi
+          echo "TAG=${REF}" >> "${GITHUB_ENV}"
 
       - name: Test
         if: runner.os == 'Linux'   # the tests drive Linux hosts; on macOS only --host and sync run
         run: cargo test --locked
 
       - name: Build
+        env:
+          # build.rs makes a release build only of the tag's commit, and only with this set
+          RUNYARD_RELEASE_BUILD: ${{ github.ref_type == 'tag' && '1' || '0' }}
         run: cargo build --locked --release --target "${{ matrix.target }}" --bin runyard
 
       - name: Package
         env:
-          TAG: ${{ github.ref_name }}
           TARGET: ${{ matrix.target }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
           bin="target/${TARGET}/release/runyard"
-          # the binary says which commit it was built from: it must be the tagged one
+          # the binary says which commit it was built from: it must be the tagged one, as a
+          # release build (a dry run makes development builds)
           got="$("${bin}" --version)"
           want="runyard ${TAG#v} (${GITHUB_SHA:0:7})"
+          if [[ "${REF_TYPE}" != tag ]]; then
+            want="runyard ${TAG#v} (${GITHUB_SHA:0:7}, dev build)"
+          fi
           if [[ "${got}" != "${want}" ]]; then
             echo "::error::${bin} --version says '${got}', expected '${want}'"
             exit 1
@@ -83,6 +105,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -90,6 +113,22 @@ jobs:
       id-token: write        # sign the build provenance
       attestations: write    # store it
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # the section of this version, up to the next one
+          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md > "${RUNNER_TEMP}/notes.md"
+          [[ -s "${RUNNER_TEMP}/notes.md" ]] || { echo "::error::no notes for ${TAG} in CHANGELOG.md"; exit 1; }
+          cat "${RUNNER_TEMP}/notes.md"
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -110,4 +149,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "${TAG}" dist/*.tar.gz dist/SHA256SUMS --repo "${GITHUB_REPOSITORY}" --verify-tag --title "runyard ${TAG}" --generate-notes
+        run: gh release create "${TAG}" dist/*.tar.gz dist/SHA256SUMS --repo "${GITHUB_REPOSITORY}" --verify-tag --title "runyard ${TAG}" --notes-file "${RUNNER_TEMP}/notes.md"

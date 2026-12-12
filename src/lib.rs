@@ -23,6 +23,7 @@ pub mod app;
 mod clock;
 mod config;
 mod discover;
+mod dist;
 mod doctor;
 mod host;
 mod instance;

@@ -320,10 +320,15 @@ enum ConfigCmd {
 
 #[derive(Args)]
 struct HostRunArgs {
-    /// Git URL of runyard's source, cloned on the host with your forwarded ssh-agent (default:
-    /// the origin of your local checkout).
+    /// Git URL of runyard's source, cloned on the host (default: runyard's repository on GitHub;
+    /// with --dev, the origin of your local checkout). An SSH URL uses your forwarded ssh-agent.
     #[arg(long)]
     repo_url: Option<String>,
+    /// Use a development build instead of a release. Without --host: build runyard from your
+    /// checkout (cargo install). With --host: the host takes the head of the source's default
+    /// branch and builds it (a few minutes, with a temporary Rust toolchain).
+    #[arg(long)]
+    dev: bool,
     /// Show the full output of every bootstrap step instead of one line per step.
     #[arg(long, short)]
     verbose: bool,
@@ -346,10 +351,14 @@ struct InitArgs {
 struct UpdateArgs {
     #[command(flatten)]
     run: HostRunArgs,
-    /// After this machine, update every host of your declaration file (~/.config/runyard/fleet.toml).
-    /// Without one, the installed hosts of inventory/hosts.md in the checkout (as before 0.8.0).
+    /// After this machine, update every host of your declaration file (~/.config/runyard/fleet.toml)
+    /// to the same release.
     #[arg(long, conflicts_with = "full")]
     all: bool,
+    /// Without --host: install this release (vX.Y.Z) instead of the latest, also an older one.
+    /// The hosts always get the release this machine runs.
+    #[arg(long, value_name = "vX.Y.Z", conflicts_with = "dev")]
+    release: Option<String>,
     /// With --all: do not bring the hosts in line with the declaration file afterwards (by default
     /// `runyard sync --apply` follows: it shows its plan and asks before it changes anything).
     #[arg(long, requires = "all")]
@@ -363,8 +372,8 @@ struct UpdateArgs {
     /// With --host: stop the update that is running on the host; it starts the runners again first.
     #[arg(long, conflicts_with_all = ["all", "full"])]
     cancel: bool,
-    /// Your runyard checkout (default: $RUNYARD_DIR, else ~/runyard).
-    #[arg(long, value_name = "DIR")]
+    /// With --dev: your runyard checkout (default: $RUNYARD_DIR, else ~/runyard).
+    #[arg(long, value_name = "DIR", requires = "dev")]
     repo_dir: Option<PathBuf>,
 }
 
@@ -823,7 +832,14 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
         Cmd::Init(a) => remote::prepare(host, &prepare_opts("init", &a.run, false, None)?),
         Cmd::Update(u) => {
             if u.all {
-                return Err("--all updates every host of the inventory; leave out --host".into());
+                return Err(
+                    "--all updates every host of your declaration file; leave out --host".into(),
+                );
+            }
+            if u.release.is_some() {
+                return Err(
+                    "--release is for this machine; a host gets the release this machine runs (update this machine first: runyard update --release vX.Y.Z)".into(),
+                );
             }
             if u.repo_dir.is_some() {
                 return Err(
@@ -946,9 +962,26 @@ fn prepare_opts<'a>(
     skip_if_current: bool,
     checkout: Option<&std::path::Path>,
 ) -> Result<remote::Prepare<'a>, String> {
+    // A release build gives the hosts its own release; a development build only with --dev.
+    let release = if r.dev {
+        None
+    } else if crate::dist::is_release_build() {
+        Some(crate::dist::own_tag())
+    } else {
+        return Err(format!(
+            "this runyard is a development build ({}), so it has no release to give the host. \
+             Install the latest release first (runyard update), or pass --dev to give the host a development build",
+            env!("RUNYARD_VERSION_LONG")
+        ));
+    };
     Ok(remote::Prepare {
         title,
-        repo_url: remote::source_url(r.repo_url.as_deref(), checkout)?,
+        repo_url: match (&r.repo_url, &release) {
+            (Some(u), _) => u.clone(),
+            (None, Some(_)) => format!("https://github.com/{}.git", crate::dist::repo()),
+            (None, None) => remote::source_url(None, checkout)?,
+        },
+        release,
         verbose: r.verbose,
         force: r.force,
         drain_timeout: (r.drain_timeout != 3600).then_some(r.drain_timeout),
@@ -976,19 +1009,27 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
         );
     }
     let st = ui::Style::detect();
-    let (mut code, dir, rebuilt) = update::local(
-        &update::Local {
-            repo_dir: u.repo_dir,
-        },
-        st,
-    )?;
+    let (mut code, checkout, replaced) = if u.run.dev {
+        let (c, dir, rebuilt) = update::local(
+            &update::Local {
+                repo_dir: u.repo_dir.clone(),
+            },
+            st,
+        )?;
+        (c, Some(dir), rebuilt.then(which_runyard).flatten())
+    } else {
+        let (c, installed) = update::release(u.release.as_deref(), st)?;
+        (c, None, installed)
+    };
     if !u.all {
         return Ok(code);
     }
-    // The hosts must be updated by the command just built, not by this older process: run it.
-    if rebuilt && code == 0 && std::env::var_os(update::REEXEC_ENV).is_none() {
+    // The hosts must be updated by the command just installed, not by this older process: run it.
+    if let Some(exe) = replaced
+        && code == 0
+        && std::env::var_os(update::REEXEC_ENV).is_none()
+    {
         use std::os::unix::process::CommandExt;
-        let exe = which_runyard().ok_or("cannot find the runyard just installed")?;
         println!("  continuing with the new runyard ({})", exe.display());
         let err = std::process::Command::new(&exe)
             .args(std::env::args_os().skip(1))
@@ -996,35 +1037,23 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
             .exec();
         return Err(format!("cannot run {}: {err}", exe.display()));
     }
-    // the hosts: those of your declaration file (sync), else, as before 0.8.0, the installed
-    // hosts of inventory/hosts.md in the checkout
-    let (from, hosts, declared) = match crate::sync::declared_hosts()? {
-        Some((file, hosts)) => (file, hosts, true),
-        None => {
-            let inv = ["lab/inventory/hosts.md", "inventory/hosts.md"]
-                .iter()
-                .map(|r| dir.join(r))
-                .find(|p| p.exists())
-                .unwrap_or_else(|| dir.join("inventory/hosts.md"));
-            let text = std::fs::read_to_string(&inv).map_err(|e| {
-                format!(
-                    "cannot tell which hosts to update: no declaration file ({}) and cannot read {}: {e}",
-                    crate::sync::default_file()
-                        .map(|f| f.display().to_string())
-                        .unwrap_or_else(|| "~/.config/runyard/fleet.toml".into()),
-                    inv.display()
-                )
-            })?;
-            (inv, update::inventory_hosts(&text), false)
-        }
+    let Some((from, hosts)) = crate::sync::declared_hosts()? else {
+        return Err(format!(
+            "cannot tell which hosts to update: no declaration file ({})",
+            crate::sync::default_file()
+                .map(|f| f.display().to_string())
+                .unwrap_or_else(|| "~/.config/runyard/fleet.toml".into())
+        ));
     };
+    let declared = true;
+    let dir = checkout;
     if hosts.is_empty() {
         println!("no hosts in {}", from.display());
         return Ok(code);
     }
     let mut failed = vec![];
     for h in &hosts {
-        let c = prepare_opts("update", &u.run, true, Some(&dir))
+        let c = prepare_opts("update", &u.run, true, dir.as_deref())
             .and_then(|o| remote::prepare(h, &o))
             .unwrap_or_else(|e| {
                 st.fail(&e);

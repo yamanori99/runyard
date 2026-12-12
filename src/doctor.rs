@@ -308,6 +308,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     for f in ["job-started.sh", "job-completed.sh"] {
         out.push(check_hook(host, f));
     }
+    out.push(check_version());
     out.push(check_release(host));
     out.push(check_runner_package(host));
     out.push(check_disk(host, &conf));
@@ -473,6 +474,26 @@ fn check_hook(host: &Host, file: &str) -> Check {
 }
 
 /// The release in use and the command: the same program.
+/// Which runyard this is: a release, or a development build (which only `--dev` installs).
+fn check_version() -> Check {
+    let v = env!("RUNYARD_VERSION_LONG");
+    if crate::dist::is_release_build() {
+        c(
+            Level::Ok,
+            "version",
+            format!("runyard {v}, release {}", crate::dist::own_tag()),
+        )
+    } else {
+        c(
+            Level::Warn,
+            "version",
+            format!(
+                "runyard {v} is a development build, not a release; to put a release here, run runyard update --host <this host> from a release of runyard on your machine"
+            ),
+        )
+    }
+}
+
 fn check_release(host: &Host) -> Check {
     let cur = host.p("/opt/runyard/current");
     let id = fs::read_link(&cur)
