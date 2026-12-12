@@ -617,7 +617,7 @@ exit 0"#,
     assert!(lines[0].contains("BatchMode=yes"), "{calls}");
     assert!(lines[1].starts_with("ssh-copy-id host-a"), "{calls}");
     assert!(
-        lines[2].starts_with("ssh -A -t -- host-a set -eu"),
+        lines[2].starts_with("ssh -A -T -- host-a set -eu"),
         "{calls}"
     );
     assert!(
@@ -636,6 +636,47 @@ exit 0"#,
         "agent forwarding must be limited to the git step: {last}"
     );
     assert!(out.contains("host-a is ready"), "{out}");
+}
+
+#[test]
+fn a_new_host_gets_its_checkout_directory_where_sudo_can_ask() {
+    // The fetch runs without a terminal and must not wait on sudo: when the directory needs root,
+    // it says so, runyard creates it in a session of its own (ssh -t, prompt visible), and
+    // fetches again.
+    let f = Fake::new("init-newdir");
+    f.tool("ssh-add", "exit 0");
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *"set -eu"*)
+    if [ -e "$FAKE_DIR/dir-made" ]; then echo "LABRUNNER-FETCH cloned at abc1234 First"; echo "LABRUNNER-STATE a none"; exit 0; fi
+    echo "LABRUNNER-NEEDS-DIR"; exit 3 ;;
+  *"sudo install -d"*) touch "$FAKE_DIR/dir-made"; exit 0 ;;
+esac
+exit 0"#,
+    );
+    f.checkout();
+    let (code, out, err) = f.run(&["--host", "host-a", "init"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let fetches: Vec<&str> = calls.lines().filter(|l| l.contains("set -eu")).collect();
+    assert_eq!(fetches.len(), 2, "{calls}");
+    assert!(
+        fetches.iter().all(|l| l.starts_with("ssh -A -T -- ")),
+        "{calls}"
+    );
+    let make = calls
+        .lines()
+        .find(|l| l.contains("sudo install -d"))
+        .unwrap();
+    assert!(
+        make.starts_with("ssh -t -- host-a sudo install -d"),
+        "{make}"
+    );
+    assert!(make.ends_with("/opt/lab-runner/src"), "{make}");
+    assert!(out.contains("sudo may ask for your password"), "{out}");
+    assert!(out.contains("runyard source cloned at abc1234"), "{out}");
 }
 
 #[test]
