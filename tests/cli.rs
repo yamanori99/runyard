@@ -74,6 +74,7 @@ impl Fake {
             .env("HOME", self.dir.join("home"))
             .env_remove("RUNYARD_DIR")
             .env_remove("RUNYARD_FLEET")
+            .env_remove("XDG_CONFIG_HOME")
             .output()
             .unwrap();
         (
