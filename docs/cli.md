@@ -127,6 +127,12 @@ A runner takes one job at a time, so a repository with one runner runs its matri
 - The labels are `self-hosted`, `Linux`, `X64` and the host's labels (`labels`, default `lab`). None of them names the host or the repository, so `CI_RUNS_ON` (`["self-hosted","Linux","X64","lab"]`) is the same everywhere, and adding a host needs no change to any workflow or variable.
 - **From 0.9 and before.** Runners added before 0.10 keep their names (`gha-<name>`, `actions.runner.lab-<name>.service`) and keep working. `runyard update --all` updates the hosts and then runs `sync`, which adds the runners under their new names (tokens from `gh` on your machine) and removes the old ones once each is idle; seats are shared, so the limit on concurrent jobs holds throughout. Delete `instance = ...` from your declaration (it is ignored, with a warning).
 
+## The runners' version
+
+Runners added by 0.18 or later are registered with `--disableupdate`: they do not update themselves, systemd runs their listener directly, and runyard keeps their version. `runyard-runner-follow.timer` checks hourly for a new actions/runner, downloads it once, checks its SHA-256 against the one GitHub publishes, and moves each idle runner to it (the first one is tried out; a version it fails with is never used). Nothing is asked of you. `doctor` shows the versions (`runner version`); it warns while runners are behind and fails if GitHub turned one away as too old. `sudo systemctl start runyard-runner-follow.service` runs the check now.
+
+Runners registered earlier keep updating themselves; the next `runyard sync --apply` registers them again under the same names (each only while idle), shown in its plan as `switch`. Without a declaration file, `runyard add <owner/repo> --host <host>` does the same.
+
 ## OS maintenance
 
 `runyard-os-update.timer` checks every 15 minutes whether this host's turn has come: by default every night in the window 18:00-21:00 UTC, the hosts 20 minutes apart when their names end in a Greek letter (`node-alpha` at the start, `node-beta` 20 minutes in, ... `node-zeta` 100 minutes in; other names get an offset from a hash), once per window. Then:

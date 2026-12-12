@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for a new actions/runner hourly (runyard keeps the runners' version)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

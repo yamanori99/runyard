@@ -640,6 +640,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     }
     c.ok("no runner left frozen");
     names(&mut c)?;
+    direct(&mut c)?;
     organization(&mut c, mock)?;
     Ok(c)
 }
@@ -748,6 +749,117 @@ fn names(c: &mut Check) -> R<()> {
         return Err(format!("remove deleted the template:\n{left}"));
     }
     c.ok("remove --purge stops the runner and deletes its user, files, drop-ins and slice; the template stays");
+    Ok(())
+}
+
+/// A runner registered for runyard to keep its version (0.18): systemd runs its listener
+/// directly, and runner-follow moves it to a new actions/runner (a stand-in tarball checked
+/// against the digest of a stand-in release), or back to its files when it does not stay up.
+fn direct(c: &mut Check) -> R<()> {
+    let out = must("runyard host names acme/Echo.jl 1")?;
+    let get = |k: &str| -> R<String> {
+        out.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k} ")))
+            .map(str::to_string)
+            .ok_or(format!("runyard host names gave no {k}: {out}"))
+    };
+    let (key, unit, user) = (get("key")?, get("unit")?, get("user")?);
+    let home = format!("/srv/runyard/{key}");
+    let rd = format!("{home}/actions-runner");
+    // a stand-in listener that says which version it is and stays up (or, for 2.341.0, fails)
+    let listener = |v: &str, ok: bool| {
+        format!(
+            "printf '#!/bin/sh\\necho \"listener {v} $*\"\\n{}\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && echo {v} > bin/VERSION",
+            if ok { "sleep infinity" } else { "exit 2" }
+        )
+    };
+    must(&format!(
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
+        listener("2.339.0", true)
+    ))?;
+    let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
+    if !ok {
+        return Err(format!("runyard start acme/Echo.jl#1 failed:\n{started}"));
+    }
+    wait_for(&format!("{unit} is running"), 60, &mut || {
+        Ok(running()?.contains(&unit))
+    })?;
+    let pid = must(&format!("systemctl show -p MainPID --value {unit}"))?;
+    let args = must(&format!("ps -o args= -p {}", pid.trim()))?;
+    let tree = must(&format!(
+        "systemd-cgls --no-pager -u {unit} 2>/dev/null || true"
+    ))?;
+    if !args.contains("Runner.Listener run --startuptype service")
+        || tree.contains("runsvc")
+        || tree.contains("node")
+    {
+        return Err(format!(
+            "{unit} does not run its listener directly: main process {args}\n{tree}"
+        ));
+    }
+    let props = must(&format!(
+        "systemctl show -p KillSignal -p RestartPreventExitStatus -p StartLimitBurst {unit}"
+    ))?;
+    if !props.contains("KillSignal=2")
+        || !props.contains("RestartPreventExitStatus=1 5 7")
+        || !props.contains("StartLimitBurst=10")
+    {
+        return Err(format!(
+            "{unit} lacks the settings of RunnerService.js:\n{props}"
+        ));
+    }
+    c.ok("a runner registered for runyard to keep its version runs Runner.Listener directly (no runsvc.sh, no node), stopped with SIGINT, not restarted after 1, 5 or 7");
+    // stand-in releases: 2.340.0 stays up, 2.341.0 does not
+    for (v, good) in [("2.340.0", true), ("2.341.0", false)] {
+        must(&format!(
+            "rm -rf /tmp/rt && mkdir -p /tmp/rt/bin && cd /tmp/rt && {} && printf '#!/bin/sh\\nrm -f .runner .credentials\\n' > config.sh && chmod 755 config.sh && mkdir -p /opt/runyard/dist && tar -czf /opt/runyard/dist/actions-runner-linux-x64-{v}.tar.gz -C /tmp/rt . && sha=$(sha256sum /opt/runyard/dist/actions-runner-linux-x64-{v}.tar.gz | cut -d' ' -f1) && printf '{{\"tag_name\": \"v{v}\", \"assets\": [{{\"name\": \"actions-runner-linux-x64-{v}.tar.gz\", \"digest\": \"sha256:%s\"}}]}}' $sha > /tmp/release-{v}.json",
+            listener(v, good)
+        ))?;
+    }
+    let (ok, out) = sh("runyard host runner-follow --release /tmp/release-2.340.0.json")?;
+    let rec = must(&format!("cat /etc/runyard/instances/{key}.json"))?;
+    let have = must(&format!("cat {rd}/bin/VERSION; ls -a {rd}"))?;
+    if !ok
+        || !out.contains("tried out")
+        || !rec.contains("\"runner_version\": \"2.340.0\"")
+        || !have.starts_with("2.340.0")
+        || !have.contains(".runner")
+    {
+        return Err(format!(
+            "runner-follow did not move the runner to 2.340.0:\n{out}\n{rec}\n{have}"
+        ));
+    }
+    wait_for(&format!("{unit} is running again"), 30, &mut || {
+        Ok(running()?.contains(&unit))
+    })?;
+    c.ok("runner-follow checks a new actions/runner against GitHub's digest, swaps an idle runner's files as its user, tries it out and keeps the registration");
+    let (ok, out) = sh("runyard host runner-follow --release /tmp/release-2.341.0.json")?;
+    let rec = must(&format!("cat /etc/runyard/instances/{key}.json"))?;
+    let have = must(&format!("cat {rd}/bin/VERSION"))?;
+    let bad = must("cat /var/lib/runyard/runner/bad")?;
+    if ok
+        || !out.contains("did not stay up")
+        || !rec.contains("\"runner_version\": \"2.340.0\"")
+        || have.trim() != "2.340.0"
+        || !bad.contains("2.341.0")
+    {
+        return Err(format!(
+            "a version that does not stay up was not rolled back:\n{out}\n{rec}\n{have}\n{bad}"
+        ));
+    }
+    wait_for(&format!("{unit} runs its old files again"), 30, &mut || {
+        Ok(running()?.contains(&unit))
+    })?;
+    let (_, again) = sh("runyard host runner-follow --release /tmp/release-2.341.0.json")?;
+    if !again.contains("staying on 2.340.0") {
+        return Err(format!("a version that failed was tried again:\n{again}"));
+    }
+    c.ok("a version that does not stay up goes back to the old files, is marked bad and not tried again");
+    let (ok, out) = sh("runyard remove 'acme/Echo.jl#1' --purge --yes --unregister-later")?;
+    if !ok {
+        return Err(format!("remove failed:\n{out}"));
+    }
+    must("rm -rf /var/lib/runyard/runner /opt/runyard/dist/actions-runner-linux-x64-2.34*.tar.gz")?;
     Ok(())
 }
 

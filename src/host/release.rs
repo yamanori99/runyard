@@ -32,6 +32,11 @@ pub const ENTRY_POINTS: &[(&str, &str, &str)] = &[
         "host os-update --scheduled",
     ),
     ("maintenance", "runyard-balance.sh", "host balance"),
+    (
+        "maintenance",
+        "runyard-runner-follow.sh",
+        "host runner-follow",
+    ),
 ];
 
 pub fn entry_point(p: &Paths, args: &str) -> String {

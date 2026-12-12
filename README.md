@@ -123,7 +123,7 @@ host/                 files for the host; the program embeds them
   run-update.sh         builds, then runs `runyard host update`: the update, detached from the session (root)
   runyard.conf       default settings (installed once; change them with `runyard config` or `sync`)
   packages.txt          packages installed with apt
-  runner.lock           runner version and SHA-256
+  runner.lock           the lowest runner version and its SHA-256 (newer ones: runner-follow)
   conf/                 apt and needrestart settings (no automatic reboot by unattended-upgrades)
   systemd/              timers, services and the runner unit template
 sched/                the scheduler's decisions as pure functions (who holds the job slots, what a job may use); no I/O

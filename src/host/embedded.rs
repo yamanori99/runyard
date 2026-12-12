@@ -55,6 +55,14 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-recover.timer"),
     ),
     (
+        "runyard-runner-follow.service",
+        include_str!("../../host/systemd/runyard-runner-follow.service"),
+    ),
+    (
+        "runyard-runner-follow.timer",
+        include_str!("../../host/systemd/runyard-runner-follow.timer"),
+    ),
+    (
         "runyard-os-update.service",
         include_str!("../../host/systemd/runyard-os-update.service"),
     ),
@@ -70,6 +78,7 @@ pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-clock.timer", "runyard-clock.sh"),
     ("runyard-recover.timer", "runyard-recover.sh"),
     ("runyard-os-update.timer", "runyard-os-update.sh"),
+    ("runyard-runner-follow.timer", "runyard-runner-follow.sh"),
     ("runyard-balance.service", "runyard-balance.sh"),
 ];
 

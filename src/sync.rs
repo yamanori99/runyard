@@ -39,6 +39,8 @@ pub const ORG_HOST_VERSION: (u64, u64, u64) = (0, 12, 0);
 /// The oldest host program that keeps a repository's old runners when its new ones could not be
 /// added (the `after-add` of a removal). An older host is sent no such removal.
 pub const GUARDED_REMOVAL_HOST_VERSION: (u64, u64, u64) = (0, 14, 1);
+/// The first host program that registers runners for runyard to keep their version (0.18).
+pub const DIRECT_HOST_VERSION: (u64, u64, u64) = (0, 18, 0);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -432,6 +434,8 @@ impl Fleet {
 pub struct Record {
     pub name: String,
     pub url: String,
+    /// Registered with --disableupdate: systemd starts its listener, runyard keeps its version.
+    pub direct: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -509,13 +513,16 @@ pub fn parse_state(text: &str) -> HostState {
             st.version = (v != "none" && !v.is_empty()).then(|| v.to_string());
         } else if let Some(name) = line.strip_prefix("RUNYARD-RECORD ") {
             let json = lines.next().unwrap_or("");
-            let url = serde_json::from_str::<serde_json::Value>(json)
-                .ok()
-                .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(String::from))
+            let v = serde_json::from_str::<serde_json::Value>(json).unwrap_or_default();
+            let url = v
+                .get("url")
+                .and_then(|u| u.as_str())
+                .map(String::from)
                 .unwrap_or_default();
             st.records.push(Record {
                 name: name.trim().to_string(),
                 url,
+                direct: v.get("start").and_then(|x| x.as_str()) == Some("direct"),
             });
         } else if let Some(j) = line.strip_prefix("RUNYARD-DEREG ") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) {
@@ -559,6 +566,14 @@ pub enum Step {
         base: String,
         count: u32,
         have: Vec<u32>,
+    },
+    /// Runners registered before 0.18 (they update themselves): register them again for
+    /// runyard to keep their version. Done by `add` with the same count, each one when idle.
+    Switch {
+        repo: String,
+        base: String,
+        count: u32,
+        members: Vec<u32>,
     },
     /// The host's program is older than this one: update it (last, after the other steps).
     Update { from: String },
@@ -679,7 +694,24 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
         nums.sort_unstable();
         let want: Vec<u32> = (1..=count).collect();
         if nums == want {
-            in_sync.push((r.full.clone(), count, r.base.clone()));
+            let mut old: Vec<u32> = st
+                .records
+                .iter()
+                .filter(|x| !x.direct)
+                .filter(|x| repo_of_url(&x.url).is_some_and(|u| u.eq_ignore_ascii_case(&r.full)))
+                .filter_map(|x| names::member_number(&r.base, &x.name))
+                .collect();
+            old.sort_unstable();
+            if old.is_empty() || st.version_triple().is_none_or(|v| v < DIRECT_HOST_VERSION) {
+                in_sync.push((r.full.clone(), count, r.base.clone()));
+            } else {
+                steps.push(Step::Switch {
+                    repo: r.full.clone(),
+                    base: r.base.clone(),
+                    count,
+                    members: old,
+                });
+            }
         } else {
             steps.push(Step::Add {
                 repo: r.full.clone(),
@@ -741,7 +773,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
     // then removals (they may wait for a job), and the update last (it waits for every job)
     steps.sort_by_key(|s| match s {
         Step::Config { .. } => 0,
-        Step::Add { .. } => 1,
+        Step::Add { .. } | Step::Switch { .. } => 1,
         Step::Remove { .. } => 2,
         Step::Update { .. } => 3,
     });
@@ -784,6 +816,14 @@ pub fn describe(s: &Step) -> String {
             } else {
                 ""
             }
+        ),
+        Step::Switch { repo, members, .. } => format!(
+            "switch  {repo}: {} registered again so that runyard keeps the actions/runner version (each when idle)",
+            members
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         Step::Add {
             repo, count, have, ..
@@ -1418,6 +1458,9 @@ fn start_host(
             }),
             Step::Add {
                 repo, base, count, ..
+            }
+            | Step::Switch {
+                repo, base, count, ..
             } => {
                 let spec = fleet
                     .repos
@@ -1564,6 +1607,7 @@ runs-on = false
                 .map(|(n, r)| Record {
                     name: n.to_string(),
                     url: format!("https://github.com/{r}"),
+                    direct: false,
                 })
                 .collect(),
             conf: Conf::parse(conf),
@@ -1903,6 +1947,39 @@ name = "other/old"
                 have: vec![1, 2]
             }]
         );
+    }
+
+    #[test]
+    fn runners_that_update_themselves_are_registered_again() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(&[("acme.paper-2026.1", "acme/paper-2026")], "");
+        s.version = Some("runyard 0.18.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
+        assert_eq!(
+            p.steps,
+            vec![Step::Switch {
+                repo: "acme/paper-2026".into(),
+                base: "acme.paper-2026".into(),
+                count: 1,
+                members: vec![1]
+            }]
+        );
+        assert!(describe(&p.steps[0]).contains("keeps the actions/runner version"));
+        // already switched: as declared
+        s.records[0].direct = true;
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        // a host before 0.18 cannot: it is updated first, the sync after the update switches
+        s.records[0].direct = false;
+        s.version = Some("runyard 0.17.1 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
+        assert_eq!(p.steps.len(), 1, "{:?}", p.steps);
+        assert!(matches!(p.steps[0], Step::Update { .. }));
+        // what the host reports
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.18.0 (abc)\nRUNYARD-RECORD acme.paper-2026.1\n{\"url\": \"https://github.com/acme/paper-2026\", \"start\": \"direct\"}\nRUNYARD-CONF\n",
+        );
+        assert!(st.records[0].direct);
     }
 
     #[test]

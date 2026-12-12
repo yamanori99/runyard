@@ -263,6 +263,28 @@ enum HostCmd {
         labels: Option<String>,
         #[arg(long)]
         name: Option<String>,
+        /// Register with --disableupdate from this actions/runner version (runyard keeps it).
+        #[arg(long, requires = "sha256")]
+        version: Option<String>,
+        #[arg(long, requires = "version")]
+        sha256: Option<String>,
+    },
+    /// As the runner user: move the files of another actions/runner version in (the version's
+    /// tarball in /opt/runyard/dist, checked), or with --back the files before the last swap.
+    SwapRunner {
+        #[arg(long, required_unless_present = "back", requires = "sha256")]
+        version: Option<String>,
+        #[arg(long, requires = "version")]
+        sha256: Option<String>,
+        #[arg(long, conflicts_with = "version")]
+        back: bool,
+    },
+    /// runyard-runner-follow.timer: install a new actions/runner on idle runners that start
+    /// directly (a canary first).
+    RunnerFollow {
+        /// GitHub's answer for the latest release, from a file (tests).
+        #[arg(long)]
+        release: Option<PathBuf>,
     },
     Preflight {
         #[arg(long)]
@@ -778,8 +800,27 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             println!("github-name {}", r.github_name(&host::hostname()));
             0
         }
-        HostCmd::InstallRunner { url, labels, name } => {
-            host::instances::install_runner(&url, labels.as_deref(), name.as_deref())?
+        HostCmd::InstallRunner {
+            url,
+            labels,
+            name,
+            version,
+            sha256,
+        } => {
+            let direct = version.as_deref().zip(sha256.as_deref());
+            host::instances::install_runner(&url, labels.as_deref(), name.as_deref(), direct)?
+        }
+        HostCmd::SwapRunner {
+            version,
+            sha256,
+            back,
+        } => match (back, version, sha256) {
+            (true, _, _) => host::listener::swap_back()?,
+            (false, Some(v), Some(s)) => host::listener::swap(&v, &s)?,
+            _ => return Err("--version and --sha256, or --back".into()),
+        },
+        HostCmd::RunnerFollow { release } => {
+            host::listener::follow(&host::listener::FollowOpts { release })
         }
         HostCmd::Preflight { disk, network } => {
             let d: Vec<&str> = disk.iter().map(String::as_str).collect();
