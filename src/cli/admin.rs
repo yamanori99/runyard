@@ -155,7 +155,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             forget_local_registration(&existing)?;
             existing = instance::load(host, &inst, home.clone());
         }
-        // Registered before 0.18: it runs runsvc.sh and updates itself. Register it again with
+        // Registered before 0.18, without --disableupdate. Register it again with
         // --disableupdate (same name; GitHub replaces the old registration), only while it is
         // idle: a busy one keeps its job and switches at the next sync.
         if existing.registration.is_ok()
@@ -321,22 +321,8 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
 
 /// Make sure a registered instance has its service and that it runs.
 fn ensure_service(p: &crate::host::Paths, inst: &str) -> Result<(), String> {
-    prepare_as_runner(inst)?;
     let unit = crate::host::runner::instances::enable_service(p, inst)?;
     start_unit(&unit)
-}
-
-/// `host prepare-runner` as the runner's user (it writes into the runner directory, which root
-/// must not do: any job of the runner can change that directory).
-/// A runner whose listener systemd starts directly needs no runsvc.sh.
-fn prepare_as_runner(inst: &str) -> Result<(), String> {
-    let p = crate::host::Paths::get();
-    if crate::host::runner::listener::info(&p, inst).start
-        == crate::host::runner::listener::Start::Direct
-    {
-        return Ok(());
-    }
-    crate::host::runner::instances::as_runner(inst, &["prepare-runner"])
 }
 
 /// Create the user, register the runner (as that user) and start its service.
@@ -415,7 +401,6 @@ fn forget_local_registration(i: &Instance) -> Result<(), String> {
         let _ = std::fs::remove_file(format!("{}/{}.unit", sys::RECORDS, i.name));
         let _ = sys::capture("systemctl", &["daemon-reload"]);
     }
-    crate::host::runner::instances::as_runner(&i.name, &["forget-service"])?;
     let user = i.user();
     let st = Command::new("runuser")
         .args(["-u", &user, "--", "./config.sh", "remove", "--local"])
@@ -641,13 +626,7 @@ pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
                 failed += 1;
             }
             Some(unit) => {
-                // Runners registered by 0.7.0 before 0.7.1 lack runsvc.sh where the unit runs it.
-                let ready = if i.registration.is_ok() && !host.is_fake() {
-                    prepare_as_runner(&i.name)
-                } else {
-                    Ok(())
-                };
-                if let Err(e) = ready.and_then(|()| start_unit(unit)) {
+                if let Err(e) = start_unit(unit) {
                     eprintln!("runyard: {}: {e}", i.name);
                     failed += 1;
                 }

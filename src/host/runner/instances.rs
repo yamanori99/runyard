@@ -4,8 +4,8 @@
 //! instance user, so any job can change what is in it (svc.sh, the unit template, .service); root
 //! neither executes those files nor takes a unit name from them unchecked.
 //!
-//!   /etc/runyard/instances/<inst>.unit   root-owned record of the unit name
-//!   /etc/systemd/system/<unit>              written from systemd/runner.service.in
+//!   /etc/runyard/instances/<inst>.unit         root-owned record of the unit name
+//!   /etc/systemd/system/<unit>.d/instance.conf  its drop-in (runyard-runner@.service)
 
 use crate::host::{Paths, SAFE_PATH, embedded, mkdir_mode, runner::listener, write_atomic};
 use crate::instance::{unit_in, valid_unit};
@@ -44,60 +44,18 @@ pub fn record(p: &Paths, inst: &str, unit: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Record the unit of every instance installed by svc.sh before root-owned records existed, so
-/// that nothing later takes the name from the runner directory.
-pub fn adopt_all(p: &Paths, out: &mut dyn crate::host::Out) {
-    let Ok(root) = runner_root(p) else { return };
-    let Ok(rd) = fs::read_dir(&root) else { return };
-    let mut names: Vec<String> = rd
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| crate::target::valid_instance(n))
-        .collect();
-    names.sort();
-    for inst in names {
-        if p.records.join(format!("{inst}.unit")).is_file() {
-            continue;
-        }
-        if let Some(u) = unit(p, &root, &inst)
-            && record(p, &inst, &u).is_ok()
-        {
-            out.line(&format!("recorded the unit of {inst}: {u}"));
-        }
-    }
-}
-
-/// The unit file text for `inst` from `template`.
-pub fn render_unit(template: &str, inst: &str, runner_dir: &Path) -> String {
-    template
-        .replace(
-            "{{Description}}",
-            &format!("GitHub Actions runner (runyard instance {inst})"),
-        )
-        .replace("{{User}}", &crate::instance::user_of(inst))
-        .replace("{{RunnerRoot}}", &runner_dir.display().to_string())
-}
-
 fn release_file(p: &Paths, name: &str, fallback: &str) -> String {
     fs::read_to_string(p.opt.join("current/systemd").join(name)).unwrap_or_else(|_| fallback.into())
 }
 
 /// The drop-in of a template runner: what differs per runner (user, directory, how it starts),
-/// written by root from the instance name and its root-owned record, never from the runner's
-/// directory. A runner registered with --disableupdate runs its listener directly (listener.rs);
-/// one registered before 0.18 runs runsvc.sh and updates itself.
-pub fn instance_dropin(inst: &str, runner_dir: &Path, start: listener::Start) -> String {
-    let (unit_extra, service) = match start {
-        listener::Start::Direct => (
-            listener::DIRECT_UNIT_LINES.to_string(),
-            listener::direct_service_lines(runner_dir),
-        ),
-        listener::Start::Service => (
-            String::new(),
-            format!("ExecStart={}/runsvc.sh\n", runner_dir.display()),
-        ),
-    };
+/// written by root from the instance name, never from the runner's directory. systemd starts
+/// the listener directly (listener.rs).
+pub fn instance_dropin(inst: &str, runner_dir: &Path) -> String {
+    let (unit_extra, service) = (
+        listener::DIRECT_UNIT_LINES,
+        listener::direct_service_lines(runner_dir),
+    );
     format!(
         "# runyard: {} (written by root; see runyard-runner@.service)\n[Unit]\nDescription=GitHub Actions runner for {} (runyard)\n{unit_extra}\n[Service]\nUser={}\nWorkingDirectory={}\n{service}",
         crate::instance::display_of(inst),
@@ -125,7 +83,7 @@ pub fn refresh_dropin(p: &Paths, unit: &str) -> Result<(), String> {
         return Ok(());
     }
     let rd = runner_root(p)?.join(inst).join("actions-runner");
-    let text = instance_dropin(inst, &rd, listener::info(p, inst).start);
+    let text = instance_dropin(inst, &rd);
     if fs::read_to_string(&f).ok().as_deref() != Some(text.as_str()) {
         write_atomic(&f, text.as_bytes(), 0o644)
             .map_err(|e| format!("cannot write {}: {e}", f.display()))?;
@@ -140,7 +98,7 @@ pub fn install_unit(p: &Paths, root: &Path, inst: &str) -> Result<String, String
     if !valid_unit(&u) {
         return Err(format!("invalid unit name {u}"));
     }
-    if crate::instance::is_template_unit(&u) {
+    {
         let t = p.systemd_dir.join(embedded::TEMPLATE_UNIT_NAME);
         if !t.exists() {
             let text = release_file(p, embedded::TEMPLATE_UNIT_NAME, embedded::TEMPLATE_UNIT);
@@ -151,18 +109,10 @@ pub fn install_unit(p: &Paths, root: &Path, inst: &str) -> Result<String, String
         mkdir_mode(&d, 0o755).map_err(|e| e.to_string())?;
         write_atomic(
             &d.join("instance.conf"),
-            instance_dropin(inst, &rd, listener::info(p, inst).start).as_bytes(),
+            instance_dropin(inst, &rd).as_bytes(),
             0o644,
         )
         .map_err(|e| e.to_string())?;
-        record(p, inst, &u)?;
-        return Ok(u);
-    }
-    let path = p.systemd_dir.join(&u);
-    if !path.exists() {
-        let t = release_file(p, "runner.service.in", embedded::RUNNER_UNIT_TEMPLATE);
-        write_atomic(&path, render_unit(&t, inst, &rd).as_bytes(), 0o644)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     record(p, inst, &u)?;
     Ok(u)
@@ -178,12 +128,9 @@ pub fn uninstall_unit(p: &Paths, root: &Path, inst: &str, out: &mut dyn crate::h
     };
     out.line(&format!("stopping and removing {u}"));
     let _ = sys::capture("systemctl", &["disable", "--now", &u]);
-    if !crate::instance::is_template_unit(&u) {
-        let _ = fs::remove_file(p.systemd_dir.join(&u));
-    }
     let _ = fs::remove_dir_all(p.systemd_dir.join(format!("{u}.d")));
     let _ = fs::remove_file(rec);
-    // the slice of its repository, once no runner is in it (also a slice of a name before 0.10)
+    // the slice of its repository, once no runner is in it
     super::slices::prune(p);
     let _ = sys::capture("systemctl", &["daemon-reload"]);
     // a unit that ended in "failed" stays listed (not-found failed) until this
@@ -198,14 +145,6 @@ pub fn enable_service(p: &Paths, inst: &str) -> Result<String, String> {
         return Err(format!("{} is not registered", rd.display()));
     }
     let u = install_unit(p, &root, inst)?;
-    if !crate::instance::is_template_unit(&u) {
-        // before 0.10: the hardening is a drop-in of each unit (the template has it built in)
-        let d = p.systemd_dir.join(format!("{u}.d"));
-        mkdir_mode(&d, 0o755).map_err(|e| e.to_string())?;
-        let dropin = release_file(p, "runner-hardening.conf", embedded::RUNNER_DROPIN);
-        write_atomic(&d.join("runyard.conf"), dropin.as_bytes(), 0o644)
-            .map_err(|e| e.to_string())?;
-    }
     super::slices::place(p, &u)?;
     let o = sys::capture("systemctl", &["daemon-reload"]);
     if !o.ok {
@@ -409,32 +348,8 @@ pub fn install_runner(
         }
     }
     fs::write(&env_path, env).map_err(|e| format!("cannot write {}: {e}", env_path.display()))?;
-    prepare_runner()?;
     println!("runyard: registered {name}");
     Ok(0)
-}
-
-/// As the runner's own user, after root has removed the unit: delete `.service`, the marker that
-/// actions/runner's svc.sh left in the runner directory. While it exists, `config.sh remove`
-/// refuses with "Uninstall service first" (ConfigurationStore.IsServiceConfigured, v2.339.0);
-/// svc.sh uninstall deletes it the same way. Only that file; nothing else is touched.
-pub fn forget_service() -> Result<i32, String> {
-    let me = crate::host::clerk::hooks::user_name().ok_or("cannot determine the current user")?;
-    if crate::instance::instance_of_user(&me).is_none() {
-        return Err(format!(
-            "must run as a runner user of runyard (current: {me})"
-        ));
-    }
-    let home = crate::host::clerk::hooks::passwd_home(&me).ok_or("no home directory in passwd")?;
-    let f = home.join("actions-runner/.service");
-    match fs::remove_file(&f) {
-        Ok(()) => {
-            println!("runyard: removed {} (left by svc.sh)", f.display());
-            Ok(0)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(format!("cannot remove {}: {e}", f.display())),
-    }
 }
 
 /// Run a `runyard host ...` step as the runner's user (never as root in its directory).
@@ -464,36 +379,6 @@ pub fn as_runner(inst: &str, args: &[&str]) -> Result<(), String> {
             args.join(" ")
         ))
     }
-}
-
-/// As the runner's own user: put the service script where the unit runs it. actions/runner ships
-/// it as bin/runsvc.sh, and its svc.sh copies it to the runner directory (the script works from
-/// the directory it is in); svc.sh is not used here, so this does the same. Done by the runner
-/// user, never by root: the directory is writable by every job of the runner.
-pub fn prepare_runner() -> Result<i32, String> {
-    let me = crate::host::clerk::hooks::user_name().ok_or("cannot determine the current user")?;
-    if crate::instance::instance_of_user(&me).is_none() {
-        return Err(format!(
-            "must run as a runner user of runyard (current: {me})"
-        ));
-    }
-    let home = crate::host::clerk::hooks::passwd_home(&me).ok_or("no home directory in passwd")?;
-    let rd = home.join("actions-runner");
-    let from = rd.join("bin/runsvc.sh");
-    let data = fs::read(&from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    let to = rd.join("runsvc.sh");
-    if fs::read(&to).is_ok_and(|d| d == data) {
-        return Ok(0);
-    }
-    let tmp = rd.join(format!(".runsvc.sh.{}", std::process::id()));
-    fs::write(&tmp, &data).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, &to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-    println!("runyard: installed {} (from bin/runsvc.sh)", to.display());
-    Ok(0)
 }
 
 pub fn verify_sha256(path: &Path, want: &str) -> Result<(), String> {
@@ -532,7 +417,6 @@ pub fn remove_instance(
     uninstall_unit(p, &root, inst, out);
     if rd.join(".runner").is_file() {
         let t = token.ok_or("a removal token is needed to unregister the runner")?;
-        as_runner(inst, &["forget-service"])?;
         out.line("unregistering the runner from GitHub");
         let st = Command::new("runuser")
             .args(["-u", &user, "--", "./config.sh", "remove"])

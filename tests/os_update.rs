@@ -30,6 +30,7 @@ fn host(name: &str) -> Sandbox {
         ("RUNYARD_OS_DIR", "var/os-update"),
         ("RUNYARD_LOG_DIR", "logs"),
         ("RUNYARD_REBOOT_REQUIRED", "reboot-required"),
+        ("RUNYARD_RECORDS", "records"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
@@ -44,8 +45,21 @@ fn host(name: &str) -> Sandbox {
         s.setenv(k, v);
     }
     s.set("conf", "RUNYARD_MAX_CONCURRENT_JOBS=2\n");
-    s.set("active", "actions.runner.a\nactions.runner.b\n");
-    s.set("enabled", "actions.runner.a\nactions.runner.b\n");
+    s.set(
+        "active",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\n",
+    );
+    s.set(
+        "enabled",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\n",
+    );
+    // the root-owned records name the runner units (a template's instances are not unit files)
+    for k in ["o.r.1", "o.r.2"] {
+        s.set(
+            &format!("records/{k}.unit"),
+            &format!("runyard-runner@{k}.service\n"),
+        );
+    }
     for f in ["busy", "log", "apt", "frozen-units"] {
         s.set(f, "");
     }
@@ -71,7 +85,10 @@ fn recover(s: &Sandbox, now: i64, extra: &[(&str, &str)]) -> Run {
 fn all_running(s: &Sandbox) -> bool {
     let mut v: Vec<String> = s.get("active").lines().map(String::from).collect();
     v.sort();
-    v == ["actions.runner.a", "actions.runner.b"]
+    v == [
+        "runyard-runner@o.r.1.service",
+        "runyard-runner@o.r.2.service",
+    ]
 }
 
 fn last(s: &Sandbox) -> String {
@@ -125,7 +142,7 @@ fn nothing_to_upgrade_stops_nothing() {
 fn upgrades_with_the_runners_drained_and_once_per_window() {
     let s = host("upgrade");
     s.set("upgradable", LIBFOO);
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     let busy = s.p("busy");
     let t = std::thread::spawn(move || {
         sleep(Duration::from_secs(1));
@@ -133,11 +150,7 @@ fn upgrades_with_the_runners_drained_and_once_per_window() {
     });
     let r = os(&s, T0, &["--scheduled"], &[]);
     let _ = t.join();
-    assert!(
-        r.ok() && r.out.contains("waiting for actions.runner.a"),
-        "{}",
-        r.out
-    );
+    assert!(r.ok() && r.out.contains("waiting for o/r #1"), "{}", r.out);
     assert!(
         s.get("apt").contains("--force-confold full-upgrade"),
         "non-interactive, keeping changed config files"
@@ -182,7 +195,10 @@ fn a_reboot_keeps_the_runners_stopped_until_they_come_back() {
         "before the reboot the recover check starts nothing"
     );
     // the boot starts the enabled runners
-    s.set("active", "actions.runner.a\nactions.runner.b\n");
+    s.set(
+        "active",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\n",
+    );
     let _ = std::fs::remove_file(s.p("reboot-required"));
     recover(&s, T0 + 300, &[("RUNYARD_TEST_BOOT_ID", "boot-2")]);
     assert!(
@@ -218,7 +234,7 @@ fn a_job_past_the_window_skips_the_cycle() {
     );
     let s = host("busy");
     s.set("upgradable", LIBFOO);
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     // the old name of --job-wait still works
     os(&s, T0, &["--drain-timeout", "1"], &[]);
     assert!(!s.get("apt").contains("--force-confold") && all_running(&s));
@@ -230,7 +246,7 @@ fn a_job_past_the_window_skips_the_cycle() {
     assert!(!s.exists("var/maintenance/state"));
     let s = host("busy-new");
     s.set("upgradable", LIBFOO);
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     os(&s, T0, &["--job-wait", "1s"], &[]);
     assert!(
         last(&s).contains(" skipped a job did not finish within --job-wait") && all_running(&s)
@@ -241,7 +257,7 @@ fn a_job_past_the_window_skips_the_cycle() {
 fn sigterm_while_draining_upgrades_nothing() {
     let s = host("term");
     s.set("upgradable", LIBFOO);
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     let mut c = Command::new(BIN);
     c.args(["host", "os-update", "--scheduled"])
         .env("FAKE", s.t.path())

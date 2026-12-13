@@ -36,7 +36,10 @@ impl Host {
             path: path_with(&bin),
             t,
         };
-        h.set("active", "actions.runner.a\nactions.runner.b\n");
+        h.set(
+            "active",
+            "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\n",
+        );
         for f in ["busy", "log", "frozen-units"] {
             h.set(f, "");
         }
@@ -130,7 +133,7 @@ fn idle_runners_are_stopped_and_restored() {
         "state says updating"
     );
     assert!(
-        h.get("log").contains("freeze actions.runner.a"),
+        h.get("log").contains("freeze runyard-runner@o.r.1.service"),
         "frozen before the stop"
     );
     assert!(
@@ -148,7 +151,7 @@ fn idle_runners_are_stopped_and_restored() {
 #[test]
 fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
     let h = Host::new("busy");
-    h.set("busy", "gha-a\n");
+    h.set("busy", "user-o.r.1\n");
     let busy = h.p("busy");
     let t = thread::spawn(move || {
         thread::sleep(ms(700));
@@ -157,22 +160,23 @@ fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
     let r = h.drain("10");
     let _ = t.join();
     assert!(h.empty("active"));
-    assert!(r.out.contains("waiting for actions.runner.a"), "{}", r.out);
+    assert!(r.out.contains("waiting for o/r #1"), "{}", r.out);
     assert_eq!(
-        r.out.matches("waiting for actions.runner.a").count(),
+        r.out.matches("waiting for o/r #1").count(),
         1,
         "said once, not once per poll"
     );
     assert!(
-        r.out
-            .contains("stopped actions.runner.b (idle; it takes no new job during the update)"),
+        r.out.contains(
+            "stopped runyard-runner@o.r.2.service (idle; it takes no new job during the update)"
+        ),
         "{}",
         r.out
     );
     let first_stop = h.lines("log").into_iter().find(|l| l.starts_with("stop "));
     assert_eq!(
         first_stop.as_deref(),
-        Some("stop actions.runner.b"),
+        Some("stop runyard-runner@o.r.2.service"),
         "the idle one is stopped first"
     );
 }
@@ -180,17 +184,21 @@ fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
 #[test]
 fn a_job_seen_only_in_the_runners_log_counts_as_busy() {
     let h = Host::new("journal");
-    h.job("actions.runner.a", "build (1)", None);
+    h.job("runyard-runner@o.r.1.service", "build (1)", None);
     let dir = h.t.path().to_path_buf();
     let t = thread::spawn(move || {
         thread::sleep(ms(700));
-        job_at(&dir, "actions.runner.a", "build (1)", Some("Succeeded"));
+        job_at(
+            &dir,
+            "runyard-runner@o.r.1.service",
+            "build (1)",
+            Some("Succeeded"),
+        );
     });
     let r = h.drain("10");
     let _ = t.join();
     assert!(
-        r.out.contains("waiting for actions.runner.a: build (1)")
-            && r.out.contains("no job is cut off"),
+        r.out.contains("waiting for o/r #1: build (1)") && r.out.contains("no job is cut off"),
         "the job's name and what the one watching can do: {}",
         r.out
     );
@@ -200,15 +208,17 @@ fn a_job_seen_only_in_the_runners_log_counts_as_busy() {
 #[test]
 fn a_timeout_forces_nothing() {
     let h = Host::new("timeout");
-    h.set("busy", "gha-a\n");
+    h.set("busy", "user-o.r.1\n");
     let r = h.drain("1");
     assert!(!r.ok, "timeout fails");
     assert!(
-        h.lines("active").contains(&"actions.runner.a".to_string()),
+        h.lines("active")
+            .contains(&"runyard-runner@o.r.1.service".to_string()),
         "the busy runner keeps running"
     );
     assert!(
-        !h.lines("active").contains(&"actions.runner.b".to_string()),
+        !h.lines("active")
+            .contains(&"runyard-runner@o.r.2.service".to_string()),
         "the idle one was stopped at once"
     );
     assert!(
@@ -223,7 +233,7 @@ fn a_timeout_forces_nothing() {
 #[test]
 fn force_stops_a_busy_runner() {
     let h = Host::new("force");
-    h.set("busy", "gha-a\n");
+    h.set("busy", "user-o.r.1\n");
     assert!(
         h.run(&["host", "drain", "--timeout", "1", "--force"], &[])
             .ok
@@ -235,11 +245,16 @@ fn force_stops_a_busy_runner() {
 fn a_job_announced_while_frozen_is_seen_by_the_second_check() {
     // job 149899093775 on 2026-12-11
     let h = Host::new("race");
-    h.set("announce-on-freeze", "actions.runner.b\n");
+    h.set("announce-on-freeze", "runyard-runner@o.r.2.service\n");
     let dir = h.t.path().to_path_buf();
     let t = thread::spawn(move || {
         thread::sleep(ms(1000));
-        job_at(&dir, "actions.runner.b", "slipped", Some("Succeeded"));
+        job_at(
+            &dir,
+            "runyard-runner@o.r.2.service",
+            "slipped",
+            Some("Succeeded"),
+        );
     });
     let r = h.drain("10");
     let _ = t.join();
@@ -249,7 +264,7 @@ fn a_job_announced_while_frozen_is_seen_by_the_second_check() {
         r.out
     );
     assert!(
-        h.get("log").contains("thaw actions.runner.b"),
+        h.get("log").contains("thaw runyard-runner@o.r.2.service"),
         "thawed, not stopped"
     );
     assert!(h.empty("active") && h.empty("run/cancelled") && !r.out.contains("WARNING"));
@@ -262,15 +277,18 @@ fn a_job_announced_while_frozen_is_seen_by_the_second_check() {
 #[test]
 fn a_job_that_slipped_in_at_the_very_stop_is_reported_and_recorded() {
     let h = Host::new("slip");
-    h.set("announce-on-stop", "actions.runner.a\n");
+    h.set("announce-on-stop", "runyard-runner@o.r.1.service\n");
     let r = h.drain("10");
     assert!(
         r.out
-            .contains("WARNING: actions.runner.a took the job \"slipped\""),
+            .contains("WARNING: runyard-runner@o.r.1.service took the job \"slipped\""),
         "{}",
         r.out
     );
-    assert!(h.get("run/cancelled").contains("actions.runner.a: slipped"));
+    assert!(
+        h.get("run/cancelled")
+            .contains("runyard-runner@o.r.1.service: slipped")
+    );
     let _ = h.restore();
     assert!(
         !h.empty("run/cancelled"),
@@ -281,13 +299,13 @@ fn a_job_that_slipped_in_at_the_very_stop_is_reported_and_recorded() {
 #[test]
 fn recover_thaws_a_runner_left_frozen_by_a_killed_drain() {
     let h = Host::new("killed");
-    h.set("busy", "gha-a\n");
-    h.set("frozen-units", "actions.runner.a\n");
-    h.set("run/frozen", "actions.runner.a\n");
+    h.set("busy", "user-o.r.1\n");
+    h.set("frozen-units", "runyard-runner@o.r.1.service\n");
+    h.set("run/frozen", "runyard-runner@o.r.1.service\n");
     h.set("run/state", "updating since 2000-01-01 pid 999999 1\n");
     h.set("run/drained", "");
     let _ = h.run(&["host", "wreck"], &[]);
-    assert!(h.get("log").contains("thaw actions.runner.a"));
+    assert!(h.get("log").contains("thaw runyard-runner@o.r.1.service"));
     assert!(h.empty("frozen-units"));
 }
 
@@ -323,7 +341,7 @@ fn every_runner_is_thawed_right_before_its_stop() {
     let order: Vec<String> = h
         .lines("log")
         .into_iter()
-        .filter(|l| l.ends_with(" actions.runner.a"))
+        .filter(|l| l.ends_with(" runyard-runner@o.r.1.service"))
         .filter_map(|l| l.split(' ').next().map(String::from))
         .collect();
     assert_eq!(order, ["freeze", "thaw", "stop"]);
@@ -334,10 +352,10 @@ fn a_unit_that_is_not_active_is_not_frozen() {
     let h = Host::new("gone");
     h.set(
         "enabled",
-        "actions.runner.a\nactions.runner.b\nactions.runner.gone\n",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\nrunyard-runner@o.r.3.service\n",
     );
     let r = h.drain("5");
-    assert!(!h.get("log").contains("freeze actions.runner.gone"));
+    assert!(!h.get("log").contains("freeze runyard-runner@o.r.3.service"));
     assert!(!r.out.contains("could not freeze"), "{}", r.out);
 }
 
@@ -349,7 +367,7 @@ fn a_stop_that_fails_is_not_reported_as_done() {
     let wrap = h.p("wrap");
     let _ = fs::create_dir_all(&wrap);
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = stop ] && [ \"$2\" = actions.runner.b ]; then echo \"Job for $2 failed.\" >&2; exit 1; fi\nexec {} \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" = stop ] && [ \"$2\" = runyard-runner@o.r.2.service ]; then echo \"Job for $2 failed.\" >&2; exit 1; fi\nexec {} \"$@\"\n",
         real.display()
     );
     fs::write(wrap.join("systemctl"), script).unwrap_or_else(|e| panic!("{e}"));
@@ -362,16 +380,16 @@ fn a_stop_that_fails_is_not_reported_as_done() {
     assert!(!r.ok, "the drain fails: {}", r.out);
     assert!(
         r.out.contains(
-            "could not stop actions.runner.b: it is still active (Job for actions.runner.b failed.)"
+            "could not stop runyard-runner@o.r.2.service: it is still active (Job for runyard-runner@o.r.2.service failed.)"
         ),
         "{}",
         r.out
     );
-    assert!(!r.out.contains("\nstopped actions.runner.b"));
+    assert!(!r.out.contains("\nstopped runyard-runner@o.r.2.service"));
     assert!(h.empty("frozen-units"), "not left frozen");
     assert!(
         !h.lines("run/drained")
-            .contains(&"actions.runner.b".to_string()),
+            .contains(&"runyard-runner@o.r.2.service".to_string()),
         "not recorded as stopped"
     );
 }
@@ -379,11 +397,11 @@ fn a_stop_that_fails_is_not_reported_as_done() {
 #[test]
 fn restore_thaws_a_runner_frozen_by_anything() {
     let h = Host::new("restore-thaw");
-    h.set("frozen-units", "actions.runner.a\n");
+    h.set("frozen-units", "runyard-runner@o.r.1.service\n");
     let r = h.restore();
     assert!(
         r.out
-            .contains("thawed actions.runner.a: it was left frozen"),
+            .contains("thawed runyard-runner@o.r.1.service: it was left frozen"),
         "{}",
         r.out
     );
@@ -393,8 +411,8 @@ fn restore_thaws_a_runner_frozen_by_anything() {
 #[test]
 fn the_recover_timer_thaws_a_frozen_runner_when_no_drain_is_under_way() {
     let h = Host::new("recover-thaw");
-    h.set("frozen-units", "actions.runner.b\n");
+    h.set("frozen-units", "runyard-runner@o.r.2.service\n");
     let _ = h.run(&["host", "wreck"], &[]);
-    assert!(h.get("log").contains("thaw actions.runner.b"));
+    assert!(h.get("log").contains("thaw runyard-runner@o.r.2.service"));
     assert!(h.empty("frozen-units"));
 }

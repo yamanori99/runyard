@@ -18,9 +18,7 @@
 //!   seats than the limit allows: idle ones give their seats up one by one, longest idle first,
 //!   and go on standby; a runner with a job keeps its seat until the job ends. No job is cut.
 //!
-//! Nothing is changed while an update or OS maintenance runs. Before 0.8.0 this loop paused idle
-//! runners in /var/lib/runyard/paused; such runners are started again (they then take a seat or
-//! go on standby like the others).
+//! Nothing is changed while an update or OS maintenance runs.
 
 pub mod demand;
 pub mod drain;
@@ -39,43 +37,8 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-pub fn paused_file(p: &Paths) -> PathBuf {
-    p.var_lib.join("paused")
-}
-
 pub fn lock_file(p: &Paths) -> PathBuf {
     p.master_lock.clone()
-}
-
-/// The paused units and since when (unix seconds).
-pub fn paused(p: &Paths) -> Vec<(String, u64)> {
-    fs::read_to_string(paused_file(p))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            let u = w.next()?;
-            let since = w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            crate::instance::is_runner_unit(u).then(|| (u.to_string(), since))
-        })
-        .collect()
-}
-
-fn write_paused(p: &Paths, list: &[(String, u64)]) {
-    let path = paused_file(p);
-    if list.is_empty() {
-        let _ = fs::remove_file(&path);
-        return;
-    }
-    let _ = crate::host::mkdir_mode(&p.var_lib, 0o755);
-    let body: String = list.iter().map(|(u, t)| format!("{u} {t}\n")).collect();
-    let _ = crate::host::write_atomic(&path, body.as_bytes(), 0o644);
-}
-
-/// Forget a unit (removed for good, or started by someone else).
-pub fn forget(p: &Paths, unit: &str) {
-    let list: Vec<_> = paused(p).into_iter().filter(|(u, _)| u != unit).collect();
-    write_paused(p, &list);
 }
 
 /// Held for each pause or resume, and briefly by a drain before it looks at the runners.
@@ -114,22 +77,6 @@ pub fn maintenance(p: &Paths) -> bool {
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
     let max = crate::seat_limit::limit(conf).unwrap_or(2);
     (max > 0).then_some(max)
-}
-
-/// Start the paused runners (those still enabled) and clear the list.
-pub fn resume_all(p: &Paths, why: &str, out: &mut dyn Out) {
-    let list = paused(p);
-    if list.is_empty() {
-        return;
-    }
-    let enabled = drain::units_enabled();
-    for (u, _) in &list {
-        if enabled.contains(u) {
-            let _ = sys::capture("systemctl", &["--no-block", "start", u]);
-            out.line(&format!("started {u} again ({why}); it waits for a seat"));
-        }
-    }
-    write_paused(p, &[]);
 }
 
 /// What the loop remembers between looks: when each online runner was last seen busy, and the
@@ -334,8 +281,6 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
     drain::thaw_single(p, out);
     drain::thaw_stray(out);
-    // runners paused by an earlier version: they queue for a seat like the others
-    resume_all(p, "runners are no longer paused; they take turns", out);
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let d = seats::dir();
     let Some(limit) = enabled(&conf) else {
@@ -916,8 +861,7 @@ impl Out for Quiet {
     fn line(&mut self, _: &str) {}
 }
 
-/// runyard-master.service: look every 2 s. On a signal, the paused runners are started
-/// before the loop ends (unless an update runs: its restore starts them).
+/// runyard-master.service: look every 2 s.
 pub fn main(once: bool) -> i32 {
     crate::host::guard_signals();
     let p = Paths::get();
@@ -1001,12 +945,4 @@ pub fn revive(p: &Paths, out: &mut dyn Out) {
             if started { "started it" } else { "could not start it" }
         ));
     }
-    if paused(p).is_empty()
-        || sys::capture("systemctl", &["is-active", "-q", "runyard-master.service"]).ok
-    {
-        return;
-    }
-    let Some(_l) = lock(p, false) else { return };
-    drain::thaw_single(p, out);
-    resume_all(p, "runyard-master.service is not running", out);
 }

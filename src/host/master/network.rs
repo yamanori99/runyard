@@ -244,24 +244,13 @@ pub fn state() -> State {
         .unwrap_or(State::Unknown)
 }
 
-/// Where the lists go: the drop-in directory of the template, and of each runner unit of the
-/// naming before 0.10.
+/// Where the lists go: the drop-in directory of the template.
 fn dropin_paths(p: &Paths) -> Vec<PathBuf> {
-    let mut v = vec![
+    vec![
         p.systemd_dir
-            .join(format!("{}.d", crate::host::embedded::TEMPLATE_UNIT_NAME)),
-    ];
-    if let Ok(rd) = fs::read_dir(&p.systemd_dir) {
-        let mut old: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("actions.runner.") && n.ends_with(".service"))
-            .map(|n| p.systemd_dir.join(format!("{n}.d")))
-            .collect();
-        old.sort();
-        v.extend(old);
-    }
-    v.into_iter().map(|d| d.join("network.conf")).collect()
+            .join(format!("{}.d", crate::host::embedded::TEMPLATE_UNIT_NAME))
+            .join("network.conf"),
+    ]
 }
 
 fn setting(conf: &sys::Conf) -> Result<Vec<Allow>, String> {

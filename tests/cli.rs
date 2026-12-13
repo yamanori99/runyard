@@ -161,28 +161,28 @@ impl Fake {
             self.root().join("opt/runyard/current"),
         )
         .unwrap();
-        // paper: registered and running; draft: created but never registered
-        let rd = "srv/runyard/paper/actions-runner";
+        // example.paper-2026.1: registered and running; example.draft.1: created but never
+        // registered
+        let rd = "srv/runyard/example.paper-2026.1/actions-runner";
         self.write(
             &format!("{rd}/.runner"),
-            "\u{feff}{\"agentName\":\"host-a-paper\",\"gitHubUrl\":\"https://github.com/example/paper-2026\"}",
+            "\u{feff}{\"agentName\":\"host-a-1\",\"gitHubUrl\":\"https://github.com/example/paper-2026\"}",
         );
         self.write(&format!("{rd}/.credentials"), "{\"scheme\":\"OAuth\"}");
         self.write(&format!("{rd}/.credentials_rsaparams"), "{\"d\":\"x\"}");
-        // installed by svc.sh before root-owned records existed: .service plus systemd's unit file
         self.write(
-            &format!("{rd}/.service"),
-            "actions.runner.example-paper-2026.host-a-paper.service\n",
-        );
-        self.write(
-            "etc/systemd/system/actions.runner.example-paper-2026.host-a-paper.service",
-            "[Service]\nExecStart=/srv/runyard/paper/actions-runner/runsvc.sh\nUser=gha-paper\n",
+            "etc/runyard/instances/example.paper-2026.1.unit",
+            &format!("{PAPER_UNIT}\n"),
         );
         self.write(
             &format!("{rd}/.env"),
             "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\n",
         );
-        fs::create_dir_all(self.root().join("srv/runyard/draft/actions-runner")).unwrap();
+        fs::create_dir_all(
+            self.root()
+                .join("srv/runyard/example.draft.1/actions-runner"),
+        )
+        .unwrap();
         self.tool(
             "systemctl",
             r#"case "$1" in
@@ -213,6 +213,11 @@ impl Drop for Fake {
     }
 }
 
+/// The unit and key of the runner the fake host has.
+const PAPER_UNIT: &str = "runyard-runner@example.paper-2026.1.service";
+const PAPER: &str = "example.paper-2026.1";
+const DRAFT: &str = "example.draft.1";
+
 fn root_arg(f: &Fake) -> String {
     f.root().display().to_string()
 }
@@ -229,18 +234,19 @@ fn status_lists_instances_and_jobs() {
     );
     assert!(out.contains("example/paper-2026"), "{out}");
     assert!(
-        out.contains(" 1 busy ") && out.contains("paper: test (2), since 2026-12-11 08:06:00Z"),
+        out.contains(" 1 busy ")
+            && out.contains("example/paper-2026 #1: test (2), since 2026-12-11 08:06:00Z"),
         "the table counts the busy runner, the list under it names its job: {out}"
     );
     assert!(
         out.contains("test (1): Succeeded at 2026-12-11 08:05:00Z"),
         "{out}"
     );
-    // draft: no service and no registration, i.e. a removed instance whose files were kept;
+    // the draft: no service and no registration, i.e. a removed instance whose files were kept;
     // it is listed apart with the command that deletes it, and does not make the host unhealthy
     assert!(out.contains("(removed)"), "{out}");
     assert!(
-        out.contains("delete with: sudo runyard remove draft --purge"),
+        out.contains("delete with: sudo runyard remove example.draft.1 --purge"),
         "{out}"
     );
     assert!(out.contains("still running"), "{out}");
@@ -257,9 +263,9 @@ fn status_json() {
     let inst = v["instances"].as_array().unwrap();
     assert_eq!(inst.len(), 2);
     // removed instances come last
-    assert_eq!(inst[0]["instance"], "paper");
+    assert_eq!(inst[0]["instance"], PAPER);
     assert_eq!(inst[0]["url"], "https://github.com/example/paper-2026");
-    assert_eq!(inst[1]["instance"], "draft");
+    assert_eq!(inst[1]["instance"], DRAFT);
     assert_eq!(inst[1]["registration_error"], "not registered");
 }
 
@@ -277,13 +283,16 @@ fn doctor_reports_each_check() {
     assert!(out.contains("[SKIP   ] network"), "{out}");
     assert!(out.contains("clock synchronized; time zone UTC"), "{out}");
     assert!(
-        out.contains("registered to example/paper-2026 as host-a-paper"),
+        out.contains("registered to example/paper-2026 as host-a-1"),
         "{out}"
     );
     assert!(out.contains("cleanup hooks configured in .env"), "{out}");
     // a removed instance (files kept) is a warning with the command that deletes it, not a failure
-    assert!(out.contains("[WARN   ] runner draft"), "{out}");
-    assert!(out.contains("runyard remove draft --purge"), "{out}");
+    assert!(out.contains("[WARN   ] runner example/draft #1"), "{out}");
+    assert!(
+        out.contains("runyard remove example.draft.1 --purge"),
+        "{out}"
+    );
     assert!(!out.contains("[FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
@@ -884,12 +893,15 @@ fn doctor_pretty_output_groups_and_folds() {
         );
     }
     // a healthy runner is folded into one line; the broken one shows its problems only
-    let paper: Vec<&str> = out.lines().filter(|l| l.contains(" paper ")).collect();
+    let paper: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains(" example/paper-2026 #1"))
+        .collect();
     assert_eq!(paper.len(), 1, "{out}");
     assert!(paper[0].contains("example/paper-2026"), "{out}");
     assert!(
         out.lines()
-            .any(|l| l.contains(" draft ") && l.contains("not registered")),
+            .any(|l| l.contains(" example/draft #1") && l.contains("not registered")),
         "{out}"
     );
     // guidance goes to an indented second line
@@ -902,7 +914,11 @@ fn doctor_pretty_output_groups_and_folds() {
     assert!(!out.contains('\x1b'), "{out}");
     let (_, verbose, _) = f.run(&["--root", &root_arg(&f), "doctor", "--offline", "--verbose"]);
     assert!(
-        verbose.lines().filter(|l| l.contains(" paper ")).count() >= 3,
+        verbose
+            .lines()
+            .filter(|l| l.contains(" example/paper-2026 #1"))
+            .count()
+            >= 3,
         "{verbose}"
     );
 }
@@ -928,7 +944,7 @@ esac"#,
     );
     f.write(
         "var/lib/runyard/maintenance/drained",
-        "actions.runner.example-paper-2026.host-a-paper.service\n",
+        &format!("{PAPER_UNIT}\n"),
     );
     let (_, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(
@@ -1036,10 +1052,7 @@ esac"#,
         );
         // the update process (pid 4321) no longer exists
         f.write(state_file, state);
-        f.write(
-            drained_file,
-            "actions.runner.example-paper-2026.host-a-paper.service\n",
-        );
+        f.write(drained_file, &format!("{PAPER_UNIT}\n"));
         let (code, out, err) = f.run(&["--root", &root_arg(&f), "status"]);
         assert_eq!(code, 1, "{out}{err}");
         assert!(out.contains("INTERRUPTED UPDATE"), "{out}");
@@ -1055,7 +1068,10 @@ esac"#,
             out.contains("ended without starting its runners again"),
             "{out}"
         );
-        assert!(out.contains("host-a-paper.service"), "{out}");
+        assert!(
+            out.contains("runyard-runner@example.paper-2026.1.service"),
+            "{out}"
+        );
         // This host has no active recover timer (it came from an older version): nothing may
         // promise that the timer brings the runners back.
         assert!(!out.contains("recover.timer starts them"), "{out}");
@@ -1081,7 +1097,7 @@ fn doctor_finds_damaged_sign_in_files() {
     f.host();
     // cut short by a power cut or a full disk
     f.write(
-        "srv/runyard/paper/actions-runner/.credentials",
+        "srv/runyard/example.paper-2026.1/actions-runner/.credentials",
         "{\"scheme\":\"OAu",
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1096,11 +1112,11 @@ fn doctor_finds_damaged_sign_in_files() {
     );
     fs::remove_file(
         f.root()
-            .join("srv/runyard/paper/actions-runner/.credentials_rsaparams"),
+            .join("srv/runyard/example.paper-2026.1/actions-runner/.credentials_rsaparams"),
     )
     .unwrap();
     f.write(
-        "srv/runyard/paper/actions-runner/.credentials",
+        "srv/runyard/example.paper-2026.1/actions-runner/.credentials",
         "{\"scheme\":\"OAuth\"}",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
@@ -1148,9 +1164,10 @@ esac"#,
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
     assert!(
-        out.lines().any(|l| l.starts_with("[FAIL   ] runner paper ")
-            && l.contains("is public")
-            && l.contains("runyard remove paper")),
+        out.lines()
+            .any(|l| l.starts_with("[FAIL   ] runner example/paper-2026 #1 ")
+                && l.contains("is public")
+                && l.contains("runyard remove example.paper-2026.1")),
         "{out}"
     );
     assert_ne!(code, 0);
@@ -1165,7 +1182,8 @@ esac"#,
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
     assert!(
         out.lines()
-            .any(|l| l.starts_with("[OK     ] runner paper ") && l.contains("is not public")),
+            .any(|l| l.starts_with("[OK     ] runner example/paper-2026 #1 ")
+                && l.contains("is not public")),
         "{out}"
     );
     // GitHub's limit without credentials used up: named as such, and api.github.com counts as
@@ -1179,9 +1197,10 @@ esac"#,
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
     assert!(
-        out.lines().any(|l| l.contains("runner paper ")
-            && l.contains("could not check whether")
-            && l.contains("60 an hour")),
+        out.lines()
+            .any(|l| l.contains("runner example/paper-2026 #1 ")
+                && l.contains("could not check whether")
+                && l.contains("60 an hour")),
         "{out}"
     );
     assert!(
@@ -1203,36 +1222,26 @@ case "$1" in
   is-active) echo active ;;
 esac"#,
     );
-    let rd = "srv/runyard/paper/actions-runner";
+    let rd = "srv/runyard/example.paper-2026.1/actions-runner";
     // A job rewrote .service: an absolute path to a unit file it controls (systemctl enable
     // would link it in and --now would start it as root).
     f.write(
         &format!("{rd}/.service"),
-        "/srv/runyard/paper/evil.service\n",
+        "/srv/runyard/example.paper-2026.1/evil.service\n",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(!out.contains("evil"), "{out}");
-    // A valid-looking name whose unit file does not run as this instance's user.
-    f.write(&format!("{rd}/.service"), "actions.runner.other.service\n");
+    // A valid name of another runner: only the root-owned record counts.
     f.write(
-        "etc/systemd/system/actions.runner.other.service",
-        "[Service]\nUser=root\n",
-    );
-    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
-    assert!(!out.contains("actions.runner.other"), "{out}");
-    // The root-owned record wins over whatever .service says.
-    f.write(
-        "etc/runyard/instances/paper.unit",
-        "actions.runner.lab-paper.service\n",
+        &format!("{rd}/.service"),
+        "runyard-runner@o.other.1.service\n",
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
-    assert!(
-        out.contains("actions.runner.lab-paper.service") || !out.contains("actions.runner.other"),
-        "{out}"
-    );
+    assert!(!out.contains("o.other"), "{out}");
+    assert!(out.contains(PAPER_UNIT), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap_or_default();
     assert!(!calls.contains("evil"), "{calls}");
-    assert!(!calls.contains("actions.runner.other"), "{calls}");
+    assert!(!calls.contains("o.other"), "{calls}");
 }
 
 #[test]
@@ -1247,7 +1256,7 @@ fn a_reused_pid_does_not_make_a_dead_update_look_alive() {
     );
     f.write(
         "var/lib/runyard/maintenance/drained",
-        "actions.runner.example-paper-2026.host-a-paper.service\n",
+        &format!("{PAPER_UNIT}\n"),
     );
     f.write("proc/4321/cmdline", "bash\0ci/bootstrap.sh\0");
     f.write(
@@ -1326,7 +1335,8 @@ fn config_set_changes_the_limit_atomically_and_status_shows_it() {
     );
     let (_, out, _) = f.run(&["--root", &r, "doctor", "--plain", "--offline"]);
     assert!(
-        out.contains("seats held             0 of 3 (max-concurrent-jobs)"),
+        out.lines()
+            .any(|l| l.contains("] seats held ") && l.contains(" 0 of 3 (max-concurrent-jobs)")),
         "{out}"
     );
     let (_, out, _) = f.run(&["--root", &r, "config", "list"]);
@@ -1390,7 +1400,7 @@ fn config_set_over_ssh_checks_first() {
 fn a_runner_waiting_for_a_seat_is_shown_and_not_a_failure() {
     let f = Fake::new("seat");
     f.host();
-    let unit = "actions.runner.example-paper-2026.host-a-paper.service";
+    let unit = PAPER_UNIT;
     f.write(&format!("run/runyard-seats/wait.{unit}"), "12.5\n");
     f.tool(
         "systemctl",
@@ -1407,8 +1417,9 @@ esac"#,
     assert!(out.contains("on standby"), "{out}");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(
-        out.lines().any(|l| l.starts_with("[OK     ] runner paper")
-            && l.contains("offline on purpose, waiting for one of this host's seats")),
+        out.lines()
+            .any(|l| l.starts_with("[OK     ] runner example/paper-2026 #1")
+                && l.contains("offline on purpose, waiting for one of this host's seats")),
         "{out}"
     );
     assert!(
@@ -1425,7 +1436,7 @@ esac"#,
     fs::write(
         &demand,
         format!(
-            r#"{{"at": {now}, "groups": {{"actions.runner.example-paper-2026": {{"queued": 2, "oldest": 40}}}}, "repos": {{"actions.runner.example-paper-2026": "example/paper-2026"}}}}"#
+            r#"{{"at": {now}, "groups": {{"runyard-runner@example.paper-2026": {{"queued": 2, "oldest": 40}}}}, "repos": {{"runyard-runner@example.paper-2026": "example/paper-2026"}}}}"#
         ),
     )
     .unwrap();
@@ -1476,18 +1487,6 @@ esac"#,
     assert!(
         out.lines()
             .any(|l| l.starts_with("[WARN   ] seats") && l.contains("do not take turns")),
-        "{out}"
-    );
-    // a runner unit whose drop-in predates seats is named
-    f.write(
-        &format!("etc/systemd/system/{unit}.d/runyard.conf"),
-        "[Service]\nNoNewPrivileges=yes\n",
-    );
-    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
-    assert!(
-        out.lines().any(|l| l.starts_with("[WARN   ] seats")
-            && l.contains(unit)
-            && l.contains("predates 0.8.0")),
         "{out}"
     );
 }

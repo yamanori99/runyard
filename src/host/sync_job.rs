@@ -117,9 +117,8 @@ impl JobStep {
                 ..
             } => {
                 let t = crate::target::Target::parse(repo, !repo.contains('/'))?;
-                // the base of the runner keys (0.10), or a base of before, which add ignores
-                if instance != &crate::target::key_base(&t) && !crate::target::valid_base(instance)
-                {
+                // the base of the runner keys
+                if instance != &crate::target::key_base(&t) {
                     return Err(format!("invalid runner name '{instance}'"));
                 }
                 if !(1..=16).contains(count) {
@@ -695,8 +694,8 @@ mod tests {
     #[test]
     fn job_round_trip_and_checks() {
         let j = r#"{"steps":[{"do":"config","key":"max-concurrent-jobs","value":"3"},
-            {"do":"add","repo":"o/r","instance":"r","count":2,"labels":null,"token":"/dev/shm/runyard-token.A","removal-token":"/dev/shm/runyard-token.B"},
-            {"do":"remove","instance":"old-1","token":null},{"do":"remove","instance":"old-2","token":null,"after-add":"o/r"},{"do":"forget","instance":"x-1"},{"do":"update"}],
+            {"do":"add","repo":"o/r","instance":"o.r","count":2,"labels":null,"token":"/dev/shm/runyard-token.A","removal-token":"/dev/shm/runyard-token.B"},
+            {"do":"remove","instance":"o.r.3","token":null},{"do":"remove","instance":"o.r.4","token":null,"after-add":"o/r"},{"do":"forget","instance":"o.x.1"},{"do":"update"}],
             "wait_timeout":3600}"#;
         let job: Job = serde_json::from_str(j).unwrap();
         assert_eq!(job.steps.len(), 6);

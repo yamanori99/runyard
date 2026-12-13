@@ -10,7 +10,7 @@ use std::time::Duration;
 use testkit::{Run, Sandbox};
 
 const BIN: &str = env!("CARGO_BIN_EXE_runyard");
-const BOTH: &str = "actions.runner.a\nactions.runner.b\n";
+const BOTH: &str = "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\n";
 
 fn host(name: &str) -> Sandbox {
     let mut s = Sandbox::new(
@@ -26,6 +26,7 @@ fn host(name: &str) -> Sandbox {
         ("RUNYARD_OS_DIR", "os"),
         ("RUNYARD_LOG_DIR", "logs"),
         ("RUNYARD_UPDATE_RESULT", "result"),
+        ("RUNYARD_RECORDS", "records"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
@@ -39,6 +40,13 @@ fn host(name: &str) -> Sandbox {
     }
     s.set("active", BOTH);
     s.set("enabled", BOTH);
+    // the root-owned records name the runner units (a template's instances are not unit files)
+    for u in BOTH.lines() {
+        let key = u
+            .trim_start_matches("runyard-runner@")
+            .trim_end_matches(".service");
+        s.set(&format!("records/{key}.unit"), &format!("{u}\n"));
+    }
     for f in ["busy", "log", "frozen-units"] {
         s.set(f, "");
     }
@@ -72,7 +80,10 @@ fn host_run(s: &Sandbox, args: &[&str]) -> Run {
 fn all_running(s: &Sandbox) -> bool {
     let mut a: Vec<String> = s.get("active").lines().map(String::from).collect();
     a.sort();
-    a == ["actions.runner.a", "actions.runner.b"]
+    a == [
+        "runyard-runner@o.r.1.service",
+        "runyard-runner@o.r.2.service",
+    ]
 }
 
 fn no_state(s: &Sandbox) -> bool {
@@ -80,7 +91,9 @@ fn no_state(s: &Sandbox) -> bool {
 }
 
 fn running_b(s: &Sandbox) -> bool {
-    s.get("active").lines().any(|l| l == "actions.runner.b")
+    s.get("active")
+        .lines()
+        .any(|l| l == "runyard-runner@o.r.2.service")
 }
 
 fn kill(pid: i32, sig: libc::c_int) {
@@ -112,7 +125,7 @@ fn bootstrap_left(s: &Sandbox) -> bool {
 
 fn interrupted_while_draining(sig: libc::c_int, name: &str) {
     let s = host(name);
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     let mut c = start(&s, "0");
     sleep(Duration::from_secs(1));
     kill(c.id() as i32, sig);
@@ -130,7 +143,7 @@ fn interrupted_while_draining(sig: libc::c_int, name: &str) {
     assert!(no_state(&s), "the state is left");
     assert!(
         out.contains(&format!("interrupted by SIG{name} during: drain"))
-            && out.contains("online: actions.runner.b"),
+            && out.contains("online: o/r #2"),
         "{out}"
     );
     assert!(!bootstrap_left(&s), "a drain process is left");
@@ -171,7 +184,7 @@ fn sigterm_during_a_later_step() {
 fn the_terminal_goes_away_while_the_drain_waits() {
     // the output pipe is closed after the first line (`| head -n 1`)
     let s = host("pipe");
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     let mut c = match bootstrap(&s, "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -204,7 +217,7 @@ fn the_terminal_goes_away_while_the_drain_waits() {
 #[test]
 fn after_kill_9_the_recover_check_brings_the_runners_back() {
     let s = host("kill9");
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     // idle runners are stopped at once, so b is stopped while a drains
     let mut c = match bootstrap(&s, "0")
         .process_group(0)
@@ -236,12 +249,12 @@ fn after_kill_9_the_recover_check_brings_the_runners_back() {
 fn a_leftover_of_an_older_version_is_taken_over() {
     // state in /run, no pid
     let s = host("legacy");
-    s.set("legacy/drained", "actions.runner.b\n");
+    s.set("legacy/drained", "runyard-runner@o.r.2.service\n");
     s.set(
         "legacy/maintenance",
         "updating since 2026-12-11 10:00:00Z\n",
     );
-    s.set("active", "actions.runner.a\n");
+    s.set("active", "runyard-runner@o.r.1.service\n");
     let out = bootstrap(&s, "0").output();
     let (rc, text) = match out {
         Ok(o) => (
@@ -293,7 +306,7 @@ fn runners_already_stopped_need_no_waiting() {
 #[test]
 fn a_running_update_is_not_a_leftover() {
     let s = host("running");
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     let mut c = start(&s, "0");
     sleep(Duration::from_secs(1));
     let r = host_run(&s, &["host", "wreck"]);
@@ -336,8 +349,8 @@ fn an_update_of_the_shell_version_still_drains() {
             o.id()
         ),
     );
-    s.set("state/drained", "actions.runner.b\n");
-    s.set("active", "actions.runner.a\n");
+    s.set("state/drained", "runyard-runner@o.r.2.service\n");
+    s.set("active", "runyard-runner@o.r.1.service\n");
     let r = host_run(&s, &["host", "wreck"]);
     let left_alone = r.out.is_empty() && !running_b(&s);
     let _ = o.kill();
@@ -399,9 +412,9 @@ fn rollback_to_the_shell_release_drains_first() {
     assert!(sw.ok(), "{}", sw.out);
     s.set(
         "active",
-        "actions.runner.a\nactions.runner.b\nrunyard-master.service\n",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\nrunyard-master.service\n",
     );
-    s.set("busy", "gha-a\n");
+    s.set("busy", "user-o.r.1\n");
     let fake = s.p("busy");
     let job = std::thread::spawn(move || {
         sleep(Duration::from_secs(1));
@@ -416,11 +429,7 @@ fn rollback_to_the_shell_release_drains_first() {
         .map(|l| format!("{l}\n"))
         .collect();
     s.set("active", &rest);
-    assert!(
-        r.ok() && r.out.contains("waiting for actions.runner.a"),
-        "{}",
-        r.out
-    );
+    assert!(r.ok() && r.out.contains("waiting for o/r #1"), "{}", r.out);
     let current = std::fs::read_link(s.p("opt/current")).unwrap_or_default();
     assert_eq!(current.to_string_lossy(), old);
     assert!(all_running(&s) && no_state(&s));

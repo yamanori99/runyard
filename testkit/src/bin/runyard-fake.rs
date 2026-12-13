@@ -7,7 +7,7 @@
 //!   the real one did), `freeze` of a unit that is not active fails. Every start, stop, freeze and
 //!   thaw is appended to $FAKE/log. $FAKE/announce-on-freeze and announce-on-stop name a unit for
 //!   which a job is logged in its journal at that moment, once (the race a drain must handle).
-//!   `show -p User|InvocationID|FreezerState --value UNIT` answer gha-<name>, inv-<name>, and
+//!   `show -p User|InvocationID|FreezerState --value UNIT` answer user-<key>, inv-<key>, and
 //!   frozen or running.
 //!   Every call is also appended to $FAKE/calls as `systemctl ARGS`. When $FAKE/states exists,
 //!   units are its "UNIT STATE" lines instead (systemctl_states).
@@ -170,9 +170,12 @@ fn systemctl(a: &[String]) -> bool {
         }
         ["show", "-p", prop, ..] => {
             let u = a.last().copied().unwrap_or("");
-            let name = u.strip_prefix("actions.runner.").unwrap_or(u);
+            let name = u
+                .strip_prefix("runyard-runner@")
+                .and_then(|r| r.strip_suffix(".service"))
+                .unwrap_or(u);
             match *prop {
-                "User" => println!("gha-{name}"),
+                "User" => println!("user-{name}"),
                 "InvocationID" => println!("inv-{name}"),
                 "FreezerState" => println!(
                     "{}",
@@ -233,7 +236,7 @@ fn systemctl(a: &[String]) -> bool {
                 false
             }
         }
-        ["is-enabled", u, ..] => has("enabled", u),
+        ["is-enabled", "-q", u, ..] | ["is-enabled", u, ..] => has("enabled", u),
         ["reboot", ..] => {
             append("log", "reboot");
             true
@@ -385,7 +388,8 @@ fn unit_alive() -> Option<i32> {
 
 /// systemctl for the unit systemd_run started ($FAKE/unit-mode exists): is-active, stop
 /// (SIGTERM, then wait until it is gone), list-units and list-unit-files ($FAKE/active and
-/// $FAKE/enabled), is-enabled (only if $FAKE/timer-installed exists); anything else succeeds.
+/// $FAKE/enabled), is-enabled (a runner unit if in $FAKE/enabled, a timer only if
+/// $FAKE/timer-installed exists); anything else succeeds.
 fn systemctl_unit(a: &[String]) -> bool {
     match a.first().map(String::as_str) {
         Some("is-active") => {
@@ -419,7 +423,18 @@ fn systemctl_unit(a: &[String]) -> bool {
             );
             true
         }
-        Some("is-enabled") => fake("timer-installed").exists(),
+        // a runner unit: enabled if listed in $FAKE/enabled; a timer: if it was installed
+        Some("is-enabled") => a
+            .iter()
+            .skip(1)
+            .find(|x| !x.starts_with('-'))
+            .is_some_and(|u| {
+                if u.starts_with("runyard-runner@") {
+                    has("enabled", u)
+                } else {
+                    fake("timer-installed").exists()
+                }
+            }),
         _ => true,
     }
 }
@@ -518,7 +533,7 @@ fn set_state(unit: &str, state: &str) {
 
 /// systemctl over unit states ($FAKE/states exists): units are "UNIT STATE" lines (active,
 /// activating, inactive); start makes a unit activating (its ExecCondition, `host seat-check`, then decides),
-/// stop inactive. Users are gha-<name> of actions.runner.lab-<name>.service.
+/// stop inactive. Users are user-<key> of runyard-runner@<key>.service.
 fn systemctl_states(a: &[&str]) -> bool {
     let all = fs::read_to_string(fake("states")).unwrap_or_default();
     let rows: Vec<(&str, &str)> = all.lines().filter_map(|l| l.split_once(' ')).collect();
@@ -547,10 +562,10 @@ fn systemctl_states(a: &[&str]) -> bool {
             match *prop {
                 "User" => {
                     let n = u
-                        .strip_prefix("actions.runner.lab-")
+                        .strip_prefix("runyard-runner@")
                         .unwrap_or(u)
                         .trim_end_matches(".service");
-                    println!("gha-{n}");
+                    println!("user-{n}");
                 }
                 "InvocationID" => println!("inv-{u}"),
                 // the unit's cgroup, relative to RUNYARD_CGROUP_ROOT: $FAKE/cgroup-UNIT

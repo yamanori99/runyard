@@ -7,8 +7,8 @@
 //! started directly only if it was registered with `--disableupdate`, which tells GitHub not to
 //! send it updates. Which runners were registered that way is in their root-owned record
 //! (/etc/runyard/instances/<key>.json: "start": "direct", "runner_version"), never read from the
-//! runner's directory (any job can change that). Runners registered before 0.18 keep runsvc.sh
-//! and update themselves until a sync registers them again (src/admin.rs).
+//! runner's directory (any job can change that). A record without it is of a runner registered
+//! before 0.18: a sync registers it again (src/cli/admin.rs).
 //!
 //! GitHub refuses runners that are too old: a new version must be installed within 30 days, and
 //! after a critical update at once (the listener then exits with 7). So `runyard-runner-update`
@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 /// How a runner's unit starts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
-    /// bin/runsvc.sh and node (runners registered before 0.18); they update themselves.
-    Service,
+    /// Registered before 0.18, without --disableupdate: a sync registers it again.
+    Old,
     /// bin/Runner.Listener under systemd; registered with --disableupdate, kept by runyard.
     Direct,
 }
@@ -94,7 +94,7 @@ pub fn parse_info(text: &str) -> Info {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
     let start = match v.get("start").and_then(|s| s.as_str()) {
         Some("direct") => Start::Direct,
-        _ => Start::Service,
+        _ => Start::Old,
     };
     let version = v
         .get("runner_version")
@@ -120,7 +120,7 @@ pub fn set_info(p: &Paths, inst: &str, start: Start, version: Version) -> Result
             "start".into(),
             match start {
                 Start::Direct => "direct",
-                Start::Service => "service",
+                Start::Old => "old",
             }
             .into(),
         );
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(
             parse_info(r#"{"instance": "a.b.1", "url": "https://github.com/a/b"}"#),
             Info {
-                start: Start::Service,
+                start: Start::Old,
                 version: None
             }
         );
@@ -728,7 +728,7 @@ mod tests {
                 version: Some(Version(2, 339, 0))
             }
         );
-        assert_eq!(parse_info("nope").start, Start::Service);
+        assert_eq!(parse_info("nope").start, Start::Old);
     }
 
     #[test]
@@ -760,7 +760,7 @@ mod tests {
                 "a.b.4".to_string(),
                 "u4".to_string(),
                 Info {
-                    start: Start::Service,
+                    start: Start::Old,
                     version: None,
                 },
                 true,

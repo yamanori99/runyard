@@ -1,4 +1,4 @@
-//! The job hooks, run by the runner as the instance user (gha-<instance>) before and after every
+//! The job hooks, run by the runner as the instance user (ry-...) before and after every
 //! job (ACTIONS_RUNNER_HOOK_JOB_STARTED / _COMPLETED in the runner's .env point at the one-line
 //! scripts of the release, which run `runyard hook job-started|job-completed`).
 //!
@@ -86,7 +86,7 @@ pub struct Me {
     pub home: PathBuf,
 }
 
-/// We run as the instance's user (ry-... for a runner key, gha-<instance> before 0.10) whose home
+/// We run as the instance's user (ry-..., from its runner key) whose home
 /// is RUNYARD_ROOT/<instance>. This guards against deleting the wrong tree; if it does not
 /// hold, stop without deleting anything.
 fn identity(conf: &Conf) -> Me {
@@ -96,9 +96,7 @@ fn identity(conf: &Conf) -> Me {
     } else {
         passwd_home(&user).unwrap_or_else(|| die(&format!("{user} has no passwd entry")))
     };
-    let inst = if let Some(i) = user.strip_prefix("gha-") {
-        crate::target::valid_legacy(i).then(|| i.to_string())
-    } else if user.starts_with(crate::runner_names::USER_PREFIX) {
+    let inst = if user.starts_with(crate::runner_names::USER_PREFIX) {
         home_raw
             .file_name()
             .and_then(|f| f.to_str())

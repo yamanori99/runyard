@@ -147,7 +147,7 @@ fn top_level_split(s: &str) -> Option<(&str, &str)> {
 /// private, and what its service is doing.
 fn runner_summary(label: &str, group: &[Check], st: crate::ui::Style) -> String {
     let mut parts = vec![];
-    // a runner named before 0.10 does not show its repository in its name
+    // the repository the runner is registered to
     if let Some(to) = group
         .iter()
         .find_map(|c| c.detail.strip_prefix("registered to "))
@@ -661,8 +661,8 @@ fn check_settings(conf: &sys::Conf) -> Check {
     }
 }
 
-/// Seats: runners beyond the job limit stay on standby (ExecCondition `host seat-check`; before
-/// 0.18 ExecStartPre `host seat-wait`), and runyard-master moves seats to where they are needed.
+/// Seats: runners beyond the job limit stay on standby (ExecCondition `host seat-check`), and
+/// runyard-master moves seats to where they are needed.
 fn check_master(host: &Host, conf: &sys::Conf) -> Check {
     let name = "seats";
     let Some(limit) = crate::host::master::enabled(conf) else {
@@ -672,30 +672,6 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             "off (no limit on concurrent jobs, max-concurrent-jobs 0): every runner stays online",
         );
     };
-    let old: Vec<String> = std::fs::read_dir(host.p("/etc/systemd/system"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let unit = n.strip_suffix(".d")?;
-            (unit.starts_with("actions.runner.") && unit.ends_with(".service")).then_some(())?;
-            // the runners of 0.10 on get the seat gate from their template
-            let d = std::fs::read_to_string(e.path().join("runyard.conf")).unwrap_or_default();
-            (!d.contains("host seat-wait") && !d.contains("host seat-check"))
-                .then(|| unit.to_string())
-        })
-        .collect();
-    if !old.is_empty() {
-        return c(
-            Level::Warn,
-            name,
-            format!(
-                "{} do not wait for a seat (their drop-in predates 0.8.0): more runners than the limit stay online and jobs may wait for a slot. Update the host: runyard sync",
-                old.join(", ")
-            ),
-        );
-    }
     let mut chk = check_unit_active("runyard-master.service", name);
     if chk.level == Level::Ok {
         let d = crate::host::master::demand::load(&host.p("/run/runyard-seats/demand.json"));
@@ -872,7 +848,7 @@ fn check_runner_versions(host: &Host) -> Check {
         );
         let shown = instance::display_of(n);
         match i.start {
-            Start::Service => own.push(shown),
+            Start::Old => own.push(shown),
             Start::Direct => {
                 if let Some(v) = i.version {
                     *versions.entry(v).or_default() += 1;
@@ -913,7 +889,7 @@ fn check_runner_versions(host: &Host) -> Check {
             Level::Warn,
             "runner version",
             format!(
-                "{} still update(s) themselves (registered before 0.18); the next sync registers them again so that runyard keeps their version (runyard sync --apply)",
+                "{} were registered before 0.18 and still update themselves; the next `runyard sync` registers them again so that runyard keeps their version",
                 own.join(", ")
             ),
         );

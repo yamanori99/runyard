@@ -4,8 +4,6 @@
 pub const PACKAGES: &str = include_str!("../../host/packages.txt");
 pub const RUNNER_LOCK: &str = include_str!("../../host/runner.lock");
 pub const DEFAULT_CONF: &str = include_str!("../../host/runyard.conf");
-pub const RUNNER_DROPIN: &str = include_str!("../../host/systemd/runner-hardening.conf");
-pub const RUNNER_UNIT_TEMPLATE: &str = include_str!("../../host/systemd/runner.service.in");
 /// The runner units of 0.10 on (runyard-runner@<key>.service), part of each release.
 pub const TEMPLATE_UNIT_NAME: &str = "runyard-runner@.service";
 pub const TEMPLATE_UNIT: &str = include_str!("../../host/systemd/runyard-runner@.service");
@@ -137,7 +135,6 @@ mod tests {
     fn data_is_valid() {
         assert!(super::packages().contains(&"git"));
         assert!(super::runner_lock().is_ok());
-        assert!(super::RUNNER_UNIT_TEMPLATE.contains("{{RunnerRoot}}"));
     }
 
     #[test]
