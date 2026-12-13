@@ -737,6 +737,17 @@ pub fn rollback(drain_timeout: u64) -> i32 {
             s.note(&format!("release {id} in use"));
             units_match_release(&p, s);
             let _ = sys::capture("systemctl", &["daemon-reload"]);
+            // the running runyard-master is the program of the release left: start the one of
+            // the release in use (a release before 0.19 has none; units_match_release put back
+            // what it has)
+            if p.opt
+                .join("maintenance")
+                .join("runyard-master.sh")
+                .is_file()
+                && !sys::capture("systemctl", &["restart", "runyard-master.service"]).ok
+            {
+                s.line("could not restart runyard-master.service");
+            }
             Ok(())
         })?;
         ui.step("start runners again", true, |s| {

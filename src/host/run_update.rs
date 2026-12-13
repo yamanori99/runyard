@@ -243,6 +243,9 @@ pub struct Opts {
     pub cancel: bool,
     /// Start it and return without showing its output.
     pub detach: bool,
+    /// (new program, its build): this program runs it and checks the host after the switch
+    /// (host/supervise.rs).
+    pub supervise: Option<(String, String)>,
     pub color: bool,
     pub utf8: bool,
     pub args: Vec<String>,
@@ -335,9 +338,19 @@ pub fn main(o: Opts) -> i32 {
         .map(|e| e.display().to_string())
         .unwrap_or_else(|_| "/usr/local/bin/runyard".into());
     // What the unit runs: this program's bootstrap (tests: a stand-in program).
-    let mut target: Vec<String> = match super::test_env("RUNYARD_UPDATE_BOOTSTRAP") {
-        Some(b) => vec![b],
-        None => vec![exe.clone(), "host".into(), "bootstrap".into()],
+    let mut target: Vec<String> = match (super::test_env("RUNYARD_UPDATE_BOOTSTRAP"), &o.supervise)
+    {
+        (Some(b), _) => vec![b],
+        (None, Some((new, token))) => vec![
+            exe.clone(),
+            "host".into(),
+            "supervise".into(),
+            "--new".into(),
+            new.clone(),
+            "--token".into(),
+            token.clone(),
+        ],
+        (None, None) => vec![exe.clone(), "host".into(), "bootstrap".into()],
     };
     target.extend(o.args.iter().cloned());
     let out = p.update_out.display().to_string();

@@ -938,7 +938,57 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     names(&mut c)?;
     direct(&mut c)?;
     organization(&mut c, mock)?;
+    supervised(&mut c)?;
     Ok(c)
+}
+
+/// runyard-update (`host supervise`): the version in use runs the new one's bootstrap and checks
+/// the host after the switch. The new program is a stand-in whose bootstrap stages this program
+/// as a release and switches to it: once saying the version it is (it works), once saying
+/// another (it does not, and the host goes back).
+fn supervised(c: &mut Check) -> R<()> {
+    let stand_in = |says: &str, master: &str| {
+        format!(
+            "mkdir -p /root/newprog && printf '%s\\n' '#!/bin/sh' 'case \"$1\" in' '--version) {says};;' 'host) id=$(/root/runyard host release stage 1111111 | tail -1 | awk \"{{print \\$NF}}\"); /root/runyard host release switch \"$id\" && systemctl daemon-reload && systemctl {master} runyard-master;;' 'esac' > /root/newprog/new && chmod +x /root/newprog/new"
+        )
+    };
+    must("rm -f /var/lib/runyard/follow/bad /var/lib/runyard/follow/last")?;
+    // works: the program in use after the switch says what the new one said
+    must(&stand_in("/root/runyard --version", "restart"))?;
+    let before = must("readlink /opt/runyard/current")?;
+    let (ok, out) = sh(
+        "/root/runyard host supervise --new /root/newprog/new --token v9.9.8 --drain-timeout 60 2>&1",
+    )?;
+    let now = must("readlink /opt/runyard/current")?;
+    let last = must("cat /var/lib/runyard/follow/last")?;
+    if !ok || now == before || !last.contains(" ok installed v9.9.8") {
+        return Err(format!(
+            "a new version that works was not kept:\n{out}\n{last}"
+        ));
+    }
+    c.ok("runyard-update keeps a new version that works: the program in use says what it should, runyard-master is up, doctor finds no new fault");
+    // does not work: runyard-master stays down after the switch, and the program says another version
+    must(&stand_in("echo runyard 9.9.9 \\(0000000\\)", "stop"))?;
+    let before = now;
+    let (ok, out) = sh(
+        "/root/runyard host supervise --new /root/newprog/new --token v9.9.9 --drain-timeout 60 2>&1",
+    )?;
+    let now = must("readlink /opt/runyard/current")?;
+    let last = must("cat /var/lib/runyard/follow/last")?;
+    let bad = must("cat /var/lib/runyard/follow/bad")?;
+    let (master, _) = sh("systemctl is-active -q runyard-master")?;
+    if ok
+        || now != before
+        || !last.contains(" rolled-back v9.9.9 was installed and taken back")
+        || !bad.starts_with("v9.9.9 ")
+        || !master
+    {
+        return Err(format!(
+            "a new version that does not work was not taken back:\n{out}\nlast: {last}\nbad: {bad}\nmaster active: {master}"
+        ));
+    }
+    c.ok("runyard-update takes back a new version that does not work (drained, runyard-master started again) and records it as bad, so that follow never installs it again");
+    Ok(())
 }
 
 /// A runner named the way of 0.10: user, unit of the template, slice and status from
