@@ -489,7 +489,7 @@ mod tests {
         for r in repos {
             v.push(Event::Note {
                 about: r.into(),
-                text: "no keep-private badge in the README (its jobs warn); paste this line into it"
+                text: "no keep-private badge in the README (its jobs warn until it has one); paste:"
                     .into(),
                 paste: Some("[![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat)](https://example.com/#keep)".into()),
             });

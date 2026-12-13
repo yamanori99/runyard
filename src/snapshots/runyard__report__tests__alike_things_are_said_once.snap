@@ -13,6 +13,6 @@ host-a · 0.22.0-DEV.7 (483e2cd)
 
 GitHub
   ✓ CI_RUNS_ON set in 3 repositories
-  note    acme/alpha, acme/beta, acme/gamma: no keep-private badge in the README (its jobs warn);
-    paste this line into it
+  note    acme/alpha, acme/beta, acme/gamma: no keep-private badge in the README (its jobs warn
+    until it has one); paste:
           [![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat)](https://example.com/#keep)

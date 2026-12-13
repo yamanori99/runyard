@@ -1507,7 +1507,7 @@ type Looked = (
     BTreeSet<String>,
 );
 
-fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
+fn look_owners(owners: &BTreeSet<String>, rp: &mut Report) -> Result<Looked, Vec<String>> {
     use crate::cli::discover::{self, OwnerKind};
     let mut found = BTreeMap::new();
     let mut orgs = BTreeSet::new();
@@ -1531,18 +1531,18 @@ fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
             Ok(kind @ (OwnerKind::Me | OwnerKind::Organization)) => {
                 match discover::look(&gh, o, kind, &have, &ours) {
                     Ok(l) => {
-                        println!(
-                            "looked through {} private repositories of {o}{}: {} want these runners",
-                            l.looked,
+                        rp.ok(&format!(
+                            "{o}{}: {} of {} want these runners",
                             if kind == OwnerKind::Organization {
                                 " (organization)"
                             } else {
                                 ""
                             },
-                            l.found.len()
-                        );
+                            count(l.found.len(), "repository", "repositories"),
+                            count(l.looked, "private repository", "private repositories"),
+                        ));
                         for f in &l.found {
-                            println!("  {} ({})", f.full, f.why);
+                            rp.detail(&format!("{} ({})", f.full, f.why));
                         }
                         found.insert(o.clone(), l.found);
                         if kind == OwnerKind::Organization {
@@ -1611,7 +1611,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
     // Owners served as a whole: look through their private repositories (gh, read only). If a
     // look fails, nothing changes: a missing answer must not remove a repository's runners.
-    let (found, orgs) = match look_owners(&fleet.owners()) {
+    let (found, orgs) = match look_owners(&fleet.owners(), &mut rp) {
         Ok(f) => f,
         Err(bad) => {
             for b in &bad {
