@@ -433,6 +433,7 @@ mod tests {
                 queued: 2,
                 oldest: 30,
                 other_labels: 0,
+                names: vec![],
             },
         );
         d.insert(

@@ -77,6 +77,7 @@ fn host() -> impl Strategy<Value = Host> {
                                     queued: q,
                                     oldest: o,
                                     other_labels: 0,
+                                    names: vec![],
                                 },
                             )
                         })
@@ -276,7 +277,7 @@ fn jobs_strategy() -> impl Strategy<Value = (Vec<Job>, u64, u64)> {
                     high: (h * MIB).max(share),
                     busy,
                     waiting,
-                    expected: if busy { e * MIB } else { 0 },
+                    expected: e * MIB,
                 })
                 .collect();
             (jobs, share, budget)
@@ -328,6 +329,12 @@ proptest! {
         let need: u64 = jobs.iter().map(|j| memory::committed(j, share)).sum();
         if memory::admit(avail * MIB, budget, &jobs, share).is_ok() {
             prop_assert!(need + share <= budget);
+        }
+        // method E: a runner counted as the queued job it stands for, a share at least
+        for next in [0, share / 2, share * 2, budget] {
+            if memory::admit_one(avail * MIB, budget, &jobs, share, next).is_ok() {
+                prop_assert!(need + next.max(share) <= budget);
+            }
         }
         if let Some(s) = memory::shed(budget, &jobs, share) {
             prop_assert!(!s.busy && need > budget);
@@ -403,6 +410,40 @@ mod inventory_properties {
             let p = Proc { pid: 500, ppid: 1, user, cgroup: format!("{slice}{svc}.service"), comm: "sh".into() };
             let declared: BTreeSet<String> = [svc.clone()].into();
             prop_assert_eq!(process(&p, &declared).class, Class::Unexpected);
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// CPU admission holds a seat back only while at least two jobs run, and only after the
+    /// runners have waited for CPU at least CLOSE_PCT for CLOSE_SECS without a break.
+    #[test]
+    fn cpu_admission_needs_two_jobs_and_two_minutes_of_waiting(
+        looks in proptest::collection::vec((1.0f64..90.0, proptest::option::of(0.0f64..100.0)), 1..60),
+        jobs in 0usize..6,
+    ) {
+        use runyard_sched::cpu;
+        let mut g = cpu::Gate::default();
+        let mut now = 0.0;
+        // the longest run of looks at or above CLOSE_PCT so far, in seconds
+        let (mut run_start, mut longest): (Option<f64>, f64) = (None, 0.0);
+        for (dt, p) in looks {
+            now += dt;
+            g.look(now, p);
+            match p {
+                Some(v) if v >= cpu::CLOSE_PCT => {
+                    let s = *run_start.get_or_insert(now);
+                    longest = longest.max(now - s);
+                }
+                _ => run_start = None,
+            }
+            if g.admit(now, jobs).is_err() {
+                prop_assert!(jobs >= cpu::MIN_JOBS);
+                prop_assert!(longest >= cpu::CLOSE_SECS);
+                prop_assert!(p.is_some());
+            }
         }
     }
 }

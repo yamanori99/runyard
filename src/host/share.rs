@@ -96,6 +96,14 @@ pub fn guard_host() -> Option<String> {
     })
 }
 
+/// How much the runners' tasks waited for CPU over the last minute, in percent (runyard.slice's
+/// cpu.pressure, "some avg60"; None where the kernel does not report it).
+pub fn cpu_pressure() -> Option<f64> {
+    fs::read_to_string(cgroup_root().join("runyard.slice").join("cpu.pressure"))
+        .ok()
+        .and_then(|t| runyard_sched::cpu::parse_pressure(&t))
+}
+
 /// MemAvailable of this host in bytes (None if it cannot be read).
 pub fn memory_available() -> Option<u64> {
     let f = super::test_env("RUNYARD_MEMINFO").unwrap_or_else(|| "/proc/meminfo".into());
@@ -167,7 +175,7 @@ pub fn observe(units: &[String]) -> Vec<Job> {
                 expected: if busy {
                     super::weights::read_expect(u)
                 } else {
-                    0
+                    super::weights::read_queue(u)
                 },
                 waiting: fs::read_to_string(d.join("memory.pressure"))
                     .ok()
@@ -203,6 +211,18 @@ pub fn stopped_file(unit: &str) -> std::path::PathBuf {
 /// divided or cannot be read. Also the disk: the free space a job needs to start
 /// (runyard_sched::disk).
 pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
+    admission_for(conf, others, &[], 0)
+}
+
+/// M1 with method E: may a runner whose next job is expected to need `next` go online, given
+/// the online runners `others` and the runners `starting` (given a seat, not online yet), each
+/// with what its next job is expected to need? A share at least is counted for each.
+pub fn admission_for(
+    conf: &Conf,
+    others: &[String],
+    starting: &[(String, u64)],
+    next: u64,
+) -> Result<(), String> {
     if let Some((free, _)) = crate::sys::disk_space(std::path::Path::new(&conf.runner_root())) {
         runyard_sched::disk::admit(free, conf.min_free_gib())?;
     }
@@ -210,7 +230,16 @@ pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
     let (Some(share), Some(budget), Some(avail)) = (s.memory, s.budget, memory_available()) else {
         return Ok(());
     };
-    rule::admit(avail, budget, &observe(others), share)
+    let mut jobs = observe(others);
+    jobs.extend(starting.iter().map(|(u, w)| Job {
+        unit: u.clone(),
+        current: 0,
+        high: budget,
+        busy: false,
+        waiting: false,
+        expected: *w,
+    }));
+    rule::admit_one(avail, budget, &jobs, share, next)
 }
 
 /// Give `unit` its share (as root, when it takes its seat), with the memory.high M2 allows next

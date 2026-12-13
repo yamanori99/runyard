@@ -465,6 +465,9 @@ pub fn need_of(api: &dyn Api, s: &Served, now: i64) -> Result<Need, ApiError> {
                 .unwrap_or_default();
             if takes(&s.labels, &labels) {
                 need.queued += 1;
+                if let Some(n) = j.get("name").and_then(|x| x.as_str()) {
+                    need.names.push(n.to_string());
+                }
                 if let Some(t) = j
                     .get("created_at")
                     .and_then(|x| x.as_str())
@@ -756,6 +759,7 @@ pub fn look(
                     total.queued += n.queued;
                     total.oldest = total.oldest.max(n.oldest);
                     total.other_labels += n.other_labels;
+                    total.names.extend(n.names);
                 }
                 Err(e) => {
                     fail(e, &mut failed);
@@ -1113,7 +1117,7 @@ mod tests {
         answers.insert(
             "/repos/acme/paper/actions/runs/7/jobs?filter=latest&per_page=100".to_string(),
             Ok(serde_json::json!({"jobs": [
-                {"status": "queued", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-12-11T10:00:00Z"},
+                {"status": "queued", "name": "build", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-12-11T10:00:00Z"},
                 {"status": "queued", "labels": ["self-hosted", "gpu"], "created_at": "2026-12-11T10:00:00Z"},
                 {"status": "queued", "labels": ["ubuntu-latest"], "created_at": "2026-12-11T10:00:00Z"}
             ]})),
@@ -1122,7 +1126,7 @@ mod tests {
             "/repos/acme/paper/actions/runs/5/jobs?filter=latest&per_page=100".to_string(),
             Ok(serde_json::json!({"jobs": [
                 {"status": "in_progress", "labels": ["self-hosted", "lab"]},
-                {"status": "queued", "labels": ["self-hosted", "lab"], "created_at": "2026-12-11T09:59:00Z"}
+                {"status": "queued", "name": "test (1)", "labels": ["self-hosted", "lab"], "created_at": "2026-12-11T09:59:00Z"}
             ]})),
         );
         let api = Fake {
@@ -1136,7 +1140,8 @@ mod tests {
             Ok(Need {
                 queued: 2,
                 oldest: 120,
-                other_labels: 1
+                other_labels: 1,
+                names: vec!["build".into(), "test (1)".into()],
             })
         );
     }

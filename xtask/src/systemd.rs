@@ -122,7 +122,7 @@ fn answer(m: &mut Mock, path: &str, auth: bool) -> (u16, String) {
             let repo = format!("{o}/{r}");
             let n = m.queued.get(&repo).copied().unwrap_or(0);
             let jobs: Vec<String> = (0..n)
-                .map(|i| format!(r#"{{"id": {i}, "status": "queued", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-01-01T00:00:00Z"}}"#))
+                .map(|i| format!(r#"{{"id": {i}, "status": "queued", "name": "job {i}", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-01-01T00:00:00Z"}}"#))
                 .collect();
             (200, format!(r#"{{"jobs": [{}]}}"#, jobs.join(",")))
         }

@@ -141,6 +141,8 @@ pub struct Turns {
     next_network: f64,
     /// The cgroup directories of the runner units seen running (jobcg.rs).
     cgroups: BTreeMap<String, PathBuf>,
+    /// CPU admission (runyard_sched::cpu).
+    cpu: runyard_sched::cpu::Gate,
     /// The jobs running now, to learn how heavy they are (weights.rs).
     running: BTreeMap<String, super::weights::Running>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
@@ -302,12 +304,52 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             .filter(|(u, _)| states.contains_key(u) || seats::exists(&d, u))
             .collect();
         let free = (limit as usize).saturating_sub(holders.len() + granted.len());
-        // M1: a slot is free only if memory for a job's share can be had; and none while what
-        // jobs may reach is not known to hold
         let online: Vec<String> = holders.iter().map(|x| x.0.clone()).collect();
+        // method E: each idle runner, and each runner given a seat, is counted as the queued
+        // job it may take next, the heaviest of its repository first (weights.rs)
+        let mut plan = QueuePlan::new(p, &conf, known.as_ref());
+        let mut jobs = 0;
+        for u in online.iter().chain(granted.iter().map(|g| &g.0)) {
+            let busy = super::share::unit_cgroup(u).is_some_and(|d| super::share::busy(&d));
+            jobs += usize::from(busy);
+            plan.idle(u, busy);
+        }
+        // CPU admission: how much the runners' tasks wait for CPU (runyard.slice)
+        let now = super::uptime();
+        t.cpu.look(now, super::share::cpu_pressure());
+        plan.forget_others(&online, &granted);
+        let mut starting: Vec<(String, u64)> = granted
+            .iter()
+            .map(|(u, _)| (u.clone(), super::weights::read_queue(u)))
+            .collect();
+        // M1: a seat is given only if memory for the job it is for can be had; and none while
+        // what jobs may reach is not known to hold
+        let mut order: Vec<String> = vec![];
         let memory = if free > 0 && !waiters.is_empty() {
             match super::network::state() {
-                super::network::State::Ok => super::share::admission(&conf, &online),
+                super::network::State::Ok => {
+                    let mut said = t.cpu.admit(now, jobs);
+                    let ranked = if said.is_ok() {
+                        seats::ranked(&waiters, &holders, known.as_ref())
+                    } else {
+                        vec![]
+                    };
+                    for u in ranked.into_iter().take(free) {
+                        let next = plan.next(&u);
+                        match super::share::admission_for(&conf, &online, &starting, next) {
+                            Ok(()) => {
+                                plan.take(&u);
+                                starting.push((u.clone(), next));
+                                order.push(u);
+                            }
+                            Err(e) => {
+                                said = Err(e);
+                                break;
+                            }
+                        }
+                    }
+                    if order.is_empty() { said } else { Ok(()) }
+                }
                 super::network::State::Fail(e) => Err(format!("network: {e}")),
                 super::network::State::Unknown => Err("network: not checked yet".into()),
             }
@@ -330,9 +372,8 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             t.held_back = None;
             seats::note_held_back(&d, None);
         }
-        if memory.is_ok() && free > 0 && !waiters.is_empty() {
-            let order = seats::ranked(&waiters, &holders, known.as_ref());
-            for u in order.iter().take(free) {
+        if !order.is_empty() {
+            for u in &order {
                 seats::grant(&d, u);
                 let _ = sys::capture("systemctl", &["--no-block", "start", u]);
                 out.line(&format!("{u} takes a free seat: going online"));
@@ -467,6 +508,67 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     super::share::tick(&conf, &online, &mut t.memory, out);
 }
 
+/// Method E for one look ([`super::weights::Queue`]), and what each runner stands for written
+/// where M1 and the seats given up read it ([`super::weights::queue_file`]).
+struct QueuePlan<'a> {
+    q: Option<super::weights::Queue<'a>>,
+}
+
+impl<'a> QueuePlan<'a> {
+    fn new(p: &Paths, conf: &sys::Conf, known: Option<&'a BTreeMap<String, demand::Need>>) -> Self {
+        let q = match (known, super::share::of_host(conf).budget) {
+            (Some(k), Some(budget)) if k.values().any(|n| !n.names.is_empty()) => Some(
+                super::weights::Queue::new(super::weights::load(&p.var_lib), budget, k),
+            ),
+            _ => None,
+        };
+        QueuePlan { q }
+    }
+
+    /// What the next runner of `unit`'s group is counted as (0: nothing known).
+    fn next(&mut self, unit: &str) -> u64 {
+        self.q.as_mut().map_or(0, |q| q.next(unit))
+    }
+
+    /// `unit` stands for the next queued job of its group.
+    fn take(&mut self, unit: &str) -> u64 {
+        let w = self.q.as_mut().map_or(0, |q| q.take(unit));
+        let f = super::weights::queue_file(unit);
+        if w > 0 {
+            let _ = fs::write(f, w.to_string());
+        } else {
+            let _ = fs::remove_file(f);
+        }
+        w
+    }
+
+    /// An online runner (or one given a seat): idle, it stands for the next queued job of its
+    /// group; with a job, for none.
+    fn idle(&mut self, unit: &str, busy: bool) {
+        if busy {
+            let _ = fs::remove_file(super::weights::queue_file(unit));
+        } else {
+            self.take(unit);
+        }
+    }
+
+    /// Runners neither online nor given a seat stand for nothing.
+    fn forget_others(&self, online: &[String], granted: &[(String, f64)]) {
+        let Ok(rd) = fs::read_dir(seats::dir()) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if let Some(u) = name.strip_prefix("queue.")
+                && !online.iter().any(|o| o == u)
+                && !granted.iter().any(|g| g.0 == u)
+            {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
 /// How heavy each job is (weights.rs): a job that starts gets what it is known to need written
 /// down for M1; while it runs its unit's most is kept; when it ends that is recorded.
 fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: &mut dyn Out) {
@@ -509,9 +611,19 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
                         from.map_or("its record".to_string(), |s| s.describe())
                     ));
                 }
-                weights::Running { key, peak: 0 }
+                weights::Running {
+                    key,
+                    peak: 0,
+                    series: super::series::Series::new(super::uptime()),
+                }
             });
             r.peak = r.peak.max(current);
+            let now = super::uptime();
+            if r.series.due(now)
+                && let Some(l) = super::series::look(&d)
+            {
+                r.series.add(now, l);
+            }
             identify(t, u, out);
         }
     }
@@ -533,6 +645,9 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
             && let Some(k) = r.key
             && r.peak > 0
         {
+            if let Err(e) = super::series::keep(&p.var_lib, &k, demand::now_epoch(), &r.series) {
+                out.line(&format!("{u}: its job's series could not be kept: {e}"));
+            }
             let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
             weights::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
             changed = true;

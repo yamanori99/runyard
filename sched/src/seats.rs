@@ -21,6 +21,10 @@ pub struct Need {
     /// Queued self-hosted jobs that ask for a label these runners lack (they are not counted).
     #[serde(default)]
     pub other_labels: u32,
+    /// The names of the queued jobs counted in `queued`, as GitHub shows them (what runyard-master
+    /// weighs them by, method E).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 /// A runner that holds a seat or waits for one.
@@ -431,6 +435,7 @@ mod tests {
                         queued: *q,
                         oldest: 5,
                         other_labels: 0,
+                        names: vec![],
                     },
                 )
             })

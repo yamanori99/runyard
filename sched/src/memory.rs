@@ -163,19 +163,18 @@ pub struct Job {
     pub busy: bool,
     /// Its own tasks wait for memory (its memory pressure is high).
     pub waiting: bool,
-    /// What the job running here used at most the last times it ran (0: not known, or idle).
+    /// A job: what it used at most the last times it ran. An idle runner: what the queued job
+    /// it may take next is expected to need (method E: the heaviest queued jobs of its
+    /// repository, one per idle runner). 0: not known.
     pub expected: u64,
 }
 
 /// What an online runner is counted to need when another runner may go online (M1) or must give
-/// its seat up: a job, what it uses or is known to grow to, its share at least; an idle runner,
-/// its share (a job may reach it at any moment).
+/// its seat up: what it uses or is expected to grow to (a job: its record; an idle runner: the
+/// queued job it may take next), its share at least (a job may reach an idle runner at any
+/// moment).
 pub fn committed(j: &Job, share: u64) -> u64 {
-    if j.busy {
-        j.current.max(j.expected).max(share)
-    } else {
-        j.current.max(share)
-    }
+    j.current.max(j.expected).max(share)
 }
 
 fn gib(b: u64) -> f64 {
@@ -200,12 +199,36 @@ fn held(j: &Job, share: u64) -> u64 {
 /// GitHub instead, where waiting costs no job time. And the memory that is free, plus what running
 /// jobs use beyond their shares, must cover one share. Err: the reason.
 pub fn admit(available: u64, budget: u64, jobs: &[Job], share: u64) -> Result<(), String> {
+    admit_one(available, budget, jobs, share, 0)
+}
+
+/// M1 for a runner whose next job is expected to need `next` (method E; 0: not known): it is
+/// counted as that, a share at least, as [`admit`] counts any new runner.
+pub fn admit_one(
+    available: u64,
+    budget: u64,
+    jobs: &[Job],
+    share: u64,
+    next: u64,
+) -> Result<(), String> {
     let need: u64 = jobs.iter().map(|j| committed(j, share)).sum();
-    if need.saturating_add(share) > budget {
+    let new = next.max(share);
+    if need.saturating_add(new) > budget {
         let heavy: Vec<String> = jobs
             .iter()
-            .filter(|j| j.busy && committed(j, share) > share)
-            .map(|j| format!("{} ({:.1} GiB)", j.unit, gib(committed(j, share))))
+            .filter(|j| committed(j, share) > share)
+            .map(|j| {
+                format!(
+                    "{} ({:.1} GiB{})",
+                    j.unit,
+                    gib(committed(j, share)),
+                    if j.busy {
+                        ""
+                    } else {
+                        ", idle: its next queued job"
+                    }
+                )
+            })
             .collect();
         return Err(format!(
             "memory: the online runners need {:.1} GiB{} and another job {:.1} GiB, more than the {:.1} GiB of the jobs' budget",
@@ -214,11 +237,11 @@ pub fn admit(available: u64, budget: u64, jobs: &[Job], share: u64) -> Result<()
                 String::new()
             } else {
                 format!(
-                    ", the jobs that grow beyond their shares counted at their size: {}",
+                    ", the runners counted beyond their shares, at the size of their jobs: {}",
                     heavy.join(", ")
                 )
             },
-            gib(share),
+            gib(new),
             gib(budget)
         ));
     }
@@ -466,6 +489,45 @@ mod tests {
         }
         assert_eq!(jobs[0].high, 10 * GIB);
         assert_eq!(jobs[1].high, 5 * GIB);
+    }
+
+    #[test]
+    fn a_runner_is_counted_as_the_queued_job_it_stands_for() {
+        // 4 seats of 4.1 GiB on 16.4 GiB; two JETLS jobs known at 6.1 and 8.3 GiB run
+        let share = 4_400_000_000;
+        let budget = 17_600_000_000;
+        let src = Job {
+            expected: 6_550_000_000,
+            ..job("src", 1_000_000_000, budget)
+        };
+        let test = Job {
+            expected: 8_900_000_000,
+            ..job("test", 1_000_000_000, budget)
+        };
+        let jobs = [src.clone(), test];
+        // a light job (or nothing known) is still counted as a share: as before, no seat
+        assert_eq!(
+            admit_one(14 * GIB, budget, &jobs, share, 0),
+            admit(14 * GIB, budget, &jobs, share)
+        );
+        assert!(admit_one(14 * GIB, budget, &jobs, share, GIB).is_err());
+        // beside src alone: a queued job of 4 GiB fits, one of 12 GiB does not, and says so
+        assert!(admit_one(14 * GIB, budget, std::slice::from_ref(&src), share, 4 * GIB).is_ok());
+        let e = admit_one(
+            14 * GIB,
+            budget,
+            std::slice::from_ref(&src),
+            share,
+            12 * GIB,
+        )
+        .err();
+        assert!(e.is_some_and(|e| e.contains("another job 12.0 GiB")));
+        // an idle runner standing for a queued 7 GiB job holds that room
+        let idle7 = Job {
+            expected: 7 * GIB,
+            ..idle("i", 1, budget)
+        };
+        assert!(admit_one(14 * GIB, budget, &[src, idle7], share, 0).is_err());
     }
 
     #[test]
