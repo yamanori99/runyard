@@ -1,11 +1,17 @@
-//! `cargo xtask release prepare [auto|patch|minor]` and `cargo xtask release next-dev`: the edits
-//! of a release (AGENTS.md, "Releases"), made by the workflow .github/workflows/release-pr.yml.
+//! `cargo xtask release prepare`, `release next-dev [minor|patch]` and `release backport SHA`:
+//! the edits of a release (AGENTS.md, "Releases"), made by .github/workflows/release-pr.yml and
+//! backport.yml.
 //!
-//! `prepare` sets the version in Cargo.toml and Cargo.lock, renames `[Unreleased]` in
+//! `prepare` releases what Cargo.toml's version leads to: from `X.Y.0-DEV` (main) the minor
+//! release X.Y.0, from `X.Y.Z-DEV` with Z above 0 (the branch release-X.Y) the patch X.Y.Z, which
+//! holds only fixes. It sets the version in Cargo.toml and Cargo.lock, renames `[Unreleased]` in
 //! CHANGELOG.md to the version and today's date, starts an empty `[Unreleased]`, and ends the
-//! section with a link to its commits since the last release. `auto` makes a patch when `[Unreleased]` holds only fixes, else the next minor.
-//! `next-dev` puts the version on the next minor's `-DEV` after a release. Each prints the version
-//! it set as the last line of its output.
+//! section with a link to its commits since the last release.
+//! `next-dev minor` puts main on the next minor's `-DEV` after a release; `next-dev patch` puts
+//! the branch release-X.Y on the next patch's (`0.22.1-DEV` after 0.22.0).
+//! `backport SHA` adds the CHANGELOG lines a commit of main added under Fixed to this checkout's
+//! `[Unreleased]` (a cherry-pick of the rest conflicts there).
+//! Each prints the version it set (or the lines it added) as the last line of its output.
 
 use std::fs;
 use std::path::Path;
@@ -13,30 +19,10 @@ use std::process::Command;
 
 use semver::{Prerelease, Version};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind {
-    Auto,
-    Patch,
-    Minor,
-}
-
-impl Kind {
-    pub fn parse(s: &str) -> Result<Kind, String> {
-        match s {
-            "auto" => Ok(Kind::Auto),
-            "patch" => Ok(Kind::Patch),
-            "minor" => Ok(Kind::Minor),
-            _ => Err(format!(
-                "release prepare: '{s}' is not auto, patch or minor"
-            )),
-        }
-    }
-}
-
 const UNRELEASED: &str = "## [Unreleased]";
 const REPO: &str = "yamanori99/runyard";
 
-pub fn prepare(root: &Path, kind: Kind) -> Result<i32, String> {
+pub fn prepare(root: &Path) -> Result<i32, String> {
     let toml_path = root.join("Cargo.toml");
     let lock_path = root.join("Cargo.lock");
     let log_path = root.join("CHANGELOG.md");
@@ -46,7 +32,7 @@ pub fn prepare(root: &Path, kind: Kind) -> Result<i32, String> {
     let current = package_version(&toml)?;
     let last = last_release(root)?;
     let (_, body, _) = unreleased(&log)?;
-    let version = release_version(&current, &last, body, kind)?;
+    let version = release_version(&current, &last, body)?;
     let date = today()?;
     write(&toml_path, &set_package_version(&toml, &version)?)?;
     write(&lock_path, &set_lock_version(&lock, &version)?)?;
@@ -56,7 +42,25 @@ pub fn prepare(root: &Path, kind: Kind) -> Result<i32, String> {
     Ok(0)
 }
 
-pub fn next_dev(root: &Path) -> Result<i32, String> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Next {
+    /// main, after a release: the next minor's -DEV
+    Minor,
+    /// release-X.Y, after X.Y.Z: X.Y.(Z+1)-DEV
+    Patch,
+}
+
+impl Next {
+    pub fn parse(s: &str) -> Result<Next, String> {
+        match s {
+            "minor" => Ok(Next::Minor),
+            "patch" => Ok(Next::Patch),
+            _ => Err(format!("release next-dev: '{s}' is not minor or patch")),
+        }
+    }
+}
+
+pub fn next_dev(root: &Path, which: Next) -> Result<i32, String> {
     let toml_path = root.join("Cargo.toml");
     let lock_path = root.join("Cargo.lock");
     let toml = read(&toml_path)?;
@@ -64,11 +68,86 @@ pub fn next_dev(root: &Path) -> Result<i32, String> {
     if !current.pre.is_empty() {
         return Err(format!("release next-dev: {current} is not a release"));
     }
-    let next = dev_after(&current)?;
+    let next = dev_after(&current, which)?;
     write(&toml_path, &set_package_version(&toml, &next)?)?;
     write(&lock_path, &set_lock_version(&read(&lock_path)?, &next)?)?;
     println!("{next}");
     Ok(0)
+}
+
+/// `dir`: the checkout of the release branch (the cherry-pick's), which may be another than this
+/// program's (the workflow builds xtask from main, which knows how).
+pub fn backport(root: &Path, sha: &str) -> Result<i32, String> {
+    let before = run(root, "git", &["show", &format!("{sha}^:CHANGELOG.md")])?;
+    let after = run(root, "git", &["show", &format!("{sha}:CHANGELOG.md")])?;
+    let lines = fixed_lines_added(&before, &after)?;
+    let log_path = root.join("CHANGELOG.md");
+    write(&log_path, &add_fixed(&read(&log_path)?, &lines)?)?;
+    println!("{}", lines.join(" | "));
+    Ok(0)
+}
+
+/// The lines a commit added to [Unreleased], which must all be under Fixed: a backport carries
+/// fixes only.
+fn fixed_lines_added(before: &str, after: &str) -> Result<Vec<String>, String> {
+    let (_, old, _) = unreleased(before)?;
+    let (_, new, _) = unreleased(after)?;
+    let mut head = "";
+    let mut out = vec![];
+    for l in new.lines() {
+        if let Some(h) = l.strip_prefix("### ") {
+            head = h.trim();
+        } else if l.starts_with("- ") && !old.lines().any(|o| o == l) {
+            if head != "Fixed" {
+                return Err(format!(
+                    "the commit adds a line under {head}, not Fixed; only fixes are backported: {l}"
+                ));
+            }
+            out.push(l.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("the commit adds no line under Fixed in [Unreleased] of CHANGELOG.md".into());
+    }
+    Ok(out)
+}
+
+/// CHANGELOG.md with `lines` at the end of [Unreleased]'s Fixed (which is made if missing).
+fn add_fixed(log: &str, lines: &[String]) -> Result<String, String> {
+    let (head, body, rest) = unreleased(log)?;
+    let mut body = body.trim_end().to_string();
+    if !body.lines().any(|l| l.trim() == "### Fixed") {
+        body.push_str("\n\n### Fixed\n");
+    }
+    // the Fixed section's end: the next ### heading after it, or the end of [Unreleased]
+    let at = body.find("### Fixed").unwrap_or(0);
+    let end = body
+        .get(at + 1..)
+        .and_then(|r| r.find("\n### "))
+        .map_or(body.len(), |i| at + 1 + i);
+    let (a, b) = body.split_at(end);
+    let mut fixed = a.trim_end().to_string();
+    if fixed.ends_with("### Fixed") {
+        fixed.push('\n');
+    }
+    for l in lines {
+        fixed.push('\n');
+        fixed.push_str(l);
+    }
+    let body = format!(
+        "{fixed}{}",
+        if b.is_empty() {
+            String::new()
+        } else {
+            format!("\n{b}")
+        }
+    );
+    let mut out = format!("{head}\n{}\n", body.trim());
+    if !rest.is_empty() {
+        out.push('\n');
+        out.push_str(rest);
+    }
+    Ok(out)
 }
 
 fn read(p: &Path) -> Result<String, String> {
@@ -199,50 +278,37 @@ fn headings(body: &str) -> Vec<String> {
     out
 }
 
-fn release_version(
-    current: &Version,
-    last: &Version,
-    body: &str,
-    kind: Kind,
-) -> Result<Version, String> {
+/// The release that Cargo.toml's `X.Y.Z-DEV` leads to: X.Y.0 (a minor, from main) or, with Z
+/// above 0, the patch X.Y.Z (from release-X.Y), which holds only fixes.
+fn release_version(current: &Version, last: &Version, body: &str) -> Result<Version, String> {
     let heads = headings(body);
     if heads.is_empty() {
         return Err("CHANGELOG.md: [Unreleased] lists no change; nothing to release".into());
     }
-    let fixes_only = heads.iter().all(|h| h == "Fixed");
-    let patch = match kind {
-        Kind::Auto => fixes_only,
-        Kind::Patch if fixes_only => true,
-        Kind::Patch => {
-            return Err(format!(
-                "a patch holds only fixes, and [Unreleased] also has {}",
-                heads
-                    .iter()
-                    .filter(|h| *h != "Fixed")
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        Kind::Minor => false,
-    };
-    if patch {
-        return Ok(Version::new(last.major, last.minor, last.patch + 1));
-    }
     if current.pre.as_str() != "DEV" {
         return Err(format!(
-            "Cargo.toml says {current}; a minor release is made from X.Y.0-DEV"
+            "Cargo.toml says {current}; a release is made from X.Y.Z-DEV"
         ));
     }
     let v = Version::new(current.major, current.minor, current.patch);
+    if v.patch > 0
+        && let Some(h) = heads.iter().find(|h| *h != "Fixed")
+    {
+        return Err(format!(
+            "{v} is a patch, which holds only fixes, and [Unreleased] also has {h}"
+        ));
+    }
     if v <= *last {
         return Err(format!("{v} is not after the last release {last}"));
     }
     Ok(v)
 }
 
-fn dev_after(v: &Version) -> Result<Version, String> {
-    let mut next = Version::new(v.major, v.minor + 1, 0);
+fn dev_after(v: &Version, which: Next) -> Result<Version, String> {
+    let mut next = match which {
+        Next::Minor => Version::new(v.major, v.minor + 1, 0),
+        Next::Patch => Version::new(v.major, v.minor, v.patch + 1),
+    };
     next.pre = Prerelease::new("DEV").map_err(|e| e.to_string())?;
     Ok(next)
 }
@@ -280,49 +346,61 @@ mod tests {
     const MIXED: &str = "\n### Added\n\n- a thing\n\n### Fixed\n\n- a fix\n\n";
 
     #[test]
-    fn only_fixes_make_a_patch_of_the_last_release() {
+    fn main_makes_the_minor_and_a_release_branch_the_patch() {
         assert_eq!(
-            release_version(&v("0.22.0-DEV"), &v("0.21.0"), FIXES, Kind::Auto),
-            Ok(v("0.21.1"))
-        );
-        assert_eq!(
-            release_version(&v("0.22.0-DEV"), &v("0.21.3"), FIXES, Kind::Patch),
-            Ok(v("0.21.4"))
-        );
-    }
-
-    #[test]
-    fn anything_else_makes_the_next_minor() {
-        assert_eq!(
-            release_version(&v("0.22.0-DEV"), &v("0.21.1"), MIXED, Kind::Auto),
+            release_version(&v("0.22.0-DEV"), &v("0.21.1"), MIXED),
             Ok(v("0.22.0"))
         );
         assert_eq!(
-            release_version(&v("0.22.0-DEV"), &v("0.21.1"), FIXES, Kind::Minor),
+            release_version(&v("0.22.0-DEV"), &v("0.21.1"), FIXES),
             Ok(v("0.22.0"))
+        );
+        assert_eq!(
+            release_version(&v("0.21.2-DEV"), &v("0.21.1"), FIXES),
+            Ok(v("0.21.2"))
         );
     }
 
     #[test]
     fn a_patch_with_features_or_an_empty_section_is_refused() {
-        assert!(release_version(&v("0.22.0-DEV"), &v("0.21.0"), MIXED, Kind::Patch).is_err());
-        assert!(
-            release_version(
-                &v("0.22.0-DEV"),
-                &v("0.21.0"),
-                "\n### Fixed\n\n",
-                Kind::Auto
-            )
-            .is_err()
-        );
-        assert!(release_version(&v("0.22.0"), &v("0.21.0"), MIXED, Kind::Auto).is_err());
-        assert!(release_version(&v("0.21.0-DEV"), &v("0.21.0"), MIXED, Kind::Auto).is_err());
+        assert!(release_version(&v("0.21.2-DEV"), &v("0.21.1"), MIXED).is_err());
+        assert!(release_version(&v("0.22.0-DEV"), &v("0.21.0"), "\n### Fixed\n\n").is_err());
+        assert!(release_version(&v("0.22.0"), &v("0.21.0"), MIXED).is_err());
+        assert!(release_version(&v("0.21.0-DEV"), &v("0.21.0"), MIXED).is_err());
     }
 
     #[test]
-    fn the_next_dev_follows_a_minor_and_a_patch_alike() {
-        assert_eq!(dev_after(&v("0.22.0")), Ok(v("0.23.0-DEV")));
-        assert_eq!(dev_after(&v("0.21.1")), Ok(v("0.22.0-DEV")));
+    fn after_a_release_main_goes_to_the_next_minor_and_the_branch_to_the_next_patch() {
+        assert_eq!(dev_after(&v("0.22.0"), Next::Minor), Ok(v("0.23.0-DEV")));
+        assert_eq!(dev_after(&v("0.22.0"), Next::Patch), Ok(v("0.22.1-DEV")));
+        assert_eq!(dev_after(&v("0.21.1"), Next::Patch), Ok(v("0.21.2-DEV")));
+    }
+
+    #[test]
+    fn a_backport_carries_the_fixed_lines_of_its_commit() {
+        let before = "# C\n\n## [Unreleased]\n\n### Added\n\n- a feature\n\n### Fixed\n\n- old fix\n\n## [0.22.0] - 2026-12-20\n";
+        let after = before.replace("- old fix\n", "- old fix\n- new fix\n");
+        assert_eq!(
+            fixed_lines_added(before, &after),
+            Ok(vec!["- new fix".to_string()])
+        );
+        let feature = before.replace("- a feature\n", "- a feature\n- another\n");
+        assert!(fixed_lines_added(before, &feature).is_err());
+        assert!(fixed_lines_added(before, before).is_err());
+        // into the branch's [Unreleased], with or without a Fixed section there
+        let branch = "# C\n\n## [Unreleased]\n\n## [0.22.0] - 2026-12-20\n\n- x\n";
+        assert_eq!(
+            add_fixed(branch, &["- new fix".to_string()]),
+            Ok("# C\n\n## [Unreleased]\n\n### Fixed\n\n- new fix\n\n## [0.22.0] - 2026-12-20\n\n- x\n".to_string())
+        );
+        let has = "# C\n\n## [Unreleased]\n\n### Fixed\n\n- one\n\n## [0.22.0] - 2026-12-20\n";
+        assert_eq!(
+            add_fixed(has, &["- two".to_string()]),
+            Ok(
+                "# C\n\n## [Unreleased]\n\n### Fixed\n\n- one\n- two\n\n## [0.22.0] - 2026-12-20\n"
+                    .to_string()
+            )
+        );
     }
 
     #[test]
