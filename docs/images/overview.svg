@@ -96,11 +96,11 @@
   <circle class="dot-you" cx="342" cy="276" r="12"/><text class="num" x="342" y="281" text-anchor="middle">4</text><text class="s" x="342" y="258" text-anchor="middle">register</text>
 
   <!-- 5: runners take jobs from GitHub (they connect out) -->
-  <path class="flow f-host" d="M776,268 L666,268" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="730" cy="268" r="12"/><text class="num" x="730" y="273" text-anchor="middle">5</text><text class="s" x="730" y="250" text-anchor="middle">jobs</text>
+  <path class="flow f-host" d="M776,286 L666,286" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="730" cy="286" r="12"/><text class="num" x="730" y="291" text-anchor="middle">5</text><text class="s" x="730" y="268" text-anchor="middle">jobs</text>
 
   <!-- 5: runyard-master asks which jobs wait (read-only token) -->
-  <path class="flow f-host" d="M776,156 L690,156 L690,292 L666,292" marker-end="url(#a-host)"/>
+  <path class="flow f-host" d="M776,156 L690,156 L690,256 L666,256" marker-end="url(#a-host)"/>
   <circle class="dot-host" cx="690" cy="206" r="12"/><text class="num" x="690" y="211" text-anchor="middle">5</text><text class="s" x="708" y="211">queue</text>
 
   <!-- 5: the host installs new builds from the releases (setting follow) -->
