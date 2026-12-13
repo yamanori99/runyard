@@ -30,15 +30,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Make the hosts match your declaration file (~/.config/runyard/fleet.toml, kept in a private
-    /// repository of its own): shows the plan; --apply makes the changes, as a job on each host
-    /// that goes on to its end when you close the terminal. With --host: that host only.
+    /// repository of its own): shows the plan, asks once (y/N), then makes the changes as a job on
+    /// each host that goes on to its end when you close the terminal. With --host: that host only.
     Sync(SyncArgs),
     /// Prepare a freshly installed Ubuntu host from your machine (--host): SSH key, runyard's
     /// source, the host bootstrap, doctor.
     Init(InitArgs),
-    /// Bring things up to date. Without --host: your runyard checkout and this command. With
-    /// --host: that host (its runners are drained first, so no job is cut). With --all: this
-    /// machine, then every host of your declaration file, then sync.
+    /// Bring things up to date. Without --host: install the latest release (or --dev build) over
+    /// this command, after checking it. With --host: that host (its runners are drained first, so
+    /// no job is cut). With --all: this machine, then every host of your declaration file, then
+    /// sync.
     Update(UpdateArgs),
     /// Register runners for a repository on the host and start them (run again to scale).
     Add(AddArgs),
@@ -170,6 +171,7 @@ enum HookCmd {
 
 #[derive(Subcommand)]
 enum HostCmd {
+    /// Install or upgrade this host: packages, the release, units, then start the runners.
     Bootstrap {
         #[arg(long, short)]
         verbose: bool,
@@ -178,6 +180,7 @@ enum HostCmd {
         #[arg(long, default_value_t = 3600)]
         drain_timeout: u64,
     },
+    /// Run the bootstrap as the unit runyard-update and show its output.
     Update {
         #[arg(long)]
         follow: bool,
@@ -201,17 +204,20 @@ enum HostCmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run a command with its output appended to a file.
     RunLogged {
         out: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         cmd: Vec<String>,
     },
+    /// Stop the runners, each once its job has ended.
     Drain {
         #[arg(long, default_value_t = 3600)]
         timeout: u64,
         #[arg(long)]
         force: bool,
     },
+    /// Start the runners a drain stopped.
     Restore,
     /// runyard-wreck.timer: start runners an interrupted update or a dead runyard-master left
     /// stopped. Also run as runyard-wreck.
@@ -229,18 +235,23 @@ enum HostCmd {
         #[arg(long)]
         once: bool,
     },
+    /// Set the clock from GitHub when it is wrong (runyard-clock.timer).
     Clock,
+    /// Remove what jobs left behind (runyard-cleanup.timer).
     Cleanup,
+    /// OS maintenance in the window (runyard-os-update.timer).
     OsUpdate {
         #[arg(long)]
         scheduled: bool,
         #[arg(long = "job-wait", alias = "drain-timeout", value_parser = duration)]
         drain_timeout: Option<u64>,
     },
+    /// The installed releases of runyard: stage, switch, roll back, prune.
     Release {
         #[command(subcommand)]
         what: ReleaseCmd,
     },
+    /// A runner's systemd unit.
     Unit {
         /// of, install or uninstall
         action: String,
@@ -260,25 +271,19 @@ enum HostCmd {
         #[arg(long)]
         org: bool,
     },
-    /// A runner unit's ExecCondition: take a seat (a free job slot) if one is for the unit, else
+    /// A runner unit's ExecCondition: take a seat if one is free for the unit, else
     /// leave it on standby (exit 1: systemd skips the start). `seat-wait` is the name before 0.18.
     #[command(alias = "seat-wait")]
-    SeatCheck {
-        unit: String,
-    },
+    SeatCheck { unit: String },
     /// The unit of sync-start.
-    SyncRun {
-        file: PathBuf,
-    },
+    SyncRun { file: PathBuf },
     /// Show the running sync, or how the last one ended.
     SyncFollow,
     /// `sync --now`: look for a new build of runyard now (setting follow) and install it.
     FollowNow,
-    /// What an update from the release in use (or --from VERSION) to this program changes by
-    /// itself, and what a person has to change first. Exit 0: it may go on; 3: change first.
     /// runyard-update.service when the host updates itself (follow): run as a copy of the
     /// version in use, it runs the new program's bootstrap, checks the host after the switch, and
-    /// goes back to the previous release if it does not work (host/supervise.rs).
+    /// goes back to the previous release if it does not work.
     Supervise {
         #[arg(long)]
         new: String,
@@ -289,6 +294,8 @@ enum HostCmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// What an update from the release in use (or --from VERSION) to this program changes by
+    /// itself, and what a person has to change first. Exit 0: it may go on; 3: change first.
     CheckUpgrade {
         #[arg(long)]
         from: Option<String>,
@@ -301,6 +308,7 @@ enum HostCmd {
     PrepareRunner,
     /// As the runner user: delete the .service marker svc.sh left (after the unit is gone).
     ForgetService,
+    /// As the runner user: download actions/runner and register it.
     InstallRunner {
         #[arg(long)]
         url: String,
@@ -329,9 +337,7 @@ enum HostCmd {
     NetworkCheck,
     /// End the job a runner runs now, all of its processes, and keep the runner online (a
     /// runner unit of 0.18; the job is reported as failed on GitHub).
-    StopJob {
-        unit: String,
-    },
+    StopJob { unit: String },
     /// In a unit with the access lists: A must be refused, B reachable.
     NetProbe {
         #[arg(long)]
@@ -346,6 +352,7 @@ enum HostCmd {
         #[arg(long)]
         release: Option<PathBuf>,
     },
+    /// Check free disk space and the network before an update changes anything.
     Preflight {
         #[arg(long)]
         disk: Vec<String>,
