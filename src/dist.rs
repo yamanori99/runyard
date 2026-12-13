@@ -532,6 +532,8 @@ mod tests {
     fn a_development_build_is_told_by_its_commit() {
         let c = "0123456789abcdef0123456789abcdef01234567";
         assert!(is_dev_of("runyard 0.21.0-DEV (0123456, dev build)", c));
+        // numbered as Julia's development builds are (build.rs)
+        assert!(is_dev_of("runyard 0.21.0-DEV.42 (0123456, dev build)", c));
         assert!(!is_dev_of("runyard 0.21.0-DEV (0123457, dev build)", c));
         assert!(
             !is_dev_of("runyard 0.21.0 (0123456, dev build)", c),

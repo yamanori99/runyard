@@ -3,6 +3,29 @@
 
 use std::process::Command;
 
+/// Commits since the last release tag (v<x.y.z>), from `git describe`; None without one.
+fn dev_number(dir: &str) -> Option<u64> {
+    let o = Command::new("git")
+        .args([
+            "-c",
+            "safe.directory=*",
+            "describe",
+            "--tags",
+            "--long",
+            "--match",
+            "v[0-9]*.[0-9]*.[0-9]*",
+        ])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    // v0.20.0-42-g2c36742
+    let d = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    let mut parts = d.rsplitn(3, '-');
+    let _hash = parts.next()?;
+    parts.next()?.parse().ok()
+}
+
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
     let commit = Command::new("git")
@@ -43,7 +66,14 @@ fn main() {
     if release {
         println!("cargo:rustc-env=RUNYARD_VERSION_LONG={version} ({short})");
     } else {
-        println!("cargo:rustc-env=RUNYARD_VERSION_LONG={version} ({short}, dev build)");
+        // A development build of a -DEV version is numbered as Julia's are: 0.21.0-DEV.42 is the
+        // 42nd commit after the last release tag. The commit stays what identifies a build; the
+        // number only tells builds apart at a glance. Without the history (a shallow clone), none.
+        let shown = match dev_number(&dir) {
+            Some(n) if version.ends_with("-DEV") => format!("{version}.{n}"),
+            _ => version.clone(),
+        };
+        println!("cargo:rustc-env=RUNYARD_VERSION_LONG={shown} ({short}, dev build)");
     }
     // Rebuild when the commit changes (the checkout's .git, wherever the manifest is in it).
     let git_dir = Command::new("git")
