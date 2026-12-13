@@ -7,10 +7,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The badge's image, without its style: "runyard" in white on black with a white padlock, "keep
-/// private" in dark text on yellow, the colors of a caution sign (the text has a contrast of
+/// The badge's image, without its style: "runyard" in white on black with a white padlock, "Do
+/// not publish" in dark text on yellow, the colors of a caution sign (the text has a contrast of
 /// 8.9:1 on the yellow, 18.9:1 on the black). Simple Icons has no padlock, so it is drawn here.
-const IMAGE: &str = "https://img.shields.io/badge/runyard-keep%20private-FFD500";
+/// It is an imperative to the reader: "keep private" read as if runyard kept the repository so.
+const IMAGE: &str = "https://img.shields.io/badge/runyard-Do%20not%20publish-FFD500";
 /// What follows the style in the image's query: the black label and the padlock (a white SVG).
 const LOOK: &str = "labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D";
 /// The same for the style social, which draws on light gray in its own colors: a black padlock.
@@ -19,9 +20,13 @@ const LOOK_SOCIAL: &str = "logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxu
 fn look(style: &str) -> &'static str {
     if style == "social" { LOOK_SOCIAL } else { LOOK }
 }
-/// The badge of 0.22.0-DEV (red, a padlock emoji): still counted as the badge.
+/// The badges of 0.22.0-DEV ("keep private", red with a padlock emoji, then black and yellow):
+/// still counted as the badge.
 #[cfg(test)]
-const OLD_IMAGE: &str = "https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red";
+const OLD_IMAGES: [&str; 2] = [
+    "https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red",
+    "https://img.shields.io/badge/runyard-keep%20private-FFD500",
+];
 
 /// The styles of shields.io.
 pub const STYLES: [&str; 5] = ["flat", "flat-square", "plastic", "for-the-badge", "social"];
@@ -37,7 +42,7 @@ pub fn link() -> String {
 /// The badge in Markdown, in a style of [`STYLES`].
 pub fn markdown(style: &str) -> String {
     format!(
-        "[![runyard: keep private]({IMAGE}?style={style}&{})]({})",
+        "[![runyard: Do not publish]({IMAGE}?style={style}&{})]({})",
         look(style),
         link()
     )
@@ -53,7 +58,8 @@ pub fn has(readme: &str) -> bool {
                 .find(|c: char| c.is_whitespace() || "\"')<>".contains(c))
                 .unwrap_or(rest.len());
             let url = rest[..end].to_ascii_lowercase();
-            url.contains("keep") && url.contains("private")
+            (url.contains("keep") && url.contains("private"))
+                || (url.contains("not") && url.contains("publish"))
         })
 }
 
@@ -150,10 +156,12 @@ mod tests {
             link()
         );
         assert!(has(&html));
-        // the badge before the black and yellow one counts as well
-        assert!(has(&format!(
-            "[![runyard: keep private]({OLD_IMAGE}?style=flat)](x)"
-        )));
+        // the badges before it count as well
+        for old in OLD_IMAGES {
+            assert!(has(&format!(
+                "[![runyard: keep private]({old}?style=flat)](x)"
+            )));
+        }
         assert!(!has(
             "[![CI](https://img.shields.io/badge/runyard-ok-blue)](x)"
         ));
