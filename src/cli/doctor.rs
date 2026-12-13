@@ -761,6 +761,13 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             chk.level = Level::Fail;
             chk.detail = format!("{}; {o}", chk.detail);
         }
+        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-seats/stuck"));
+        if let Some(s) = crate::host::master::stuck::summary(&stuck) {
+            if chk.level == Level::Ok {
+                chk.level = Level::Warn;
+            }
+            chk.detail = format!("{}; {s}", chk.detail);
+        }
     } else if chk.level == Level::Warn {
         chk.detail = format!(
             "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-wreck.timer starts it within 2 minutes; or update the host (runyard sync)",

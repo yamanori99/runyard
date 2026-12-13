@@ -134,15 +134,21 @@ impl Look<'_> {
 /// A runner that just came online needs a moment to be handed the job it came for.
 pub const MIN_HOLD: f64 = 10.0;
 
-/// A runner that came online, or ended a job, this few seconds ago while jobs of its repository
-/// are queued may be the one GitHub is handing a job to. Stopped now, it leaves that job assigned
-/// to a runner that is gone: the job waits for it, and GitHub cancels it after about 25 minutes
-/// ("not acquired by Runner ... even after multiple attempts"). It keeps its seat this long.
+/// While jobs of its repository are queued, an idle runner that came online or ended a job this
+/// few seconds ago, or any idle runner of it when a job was queued this few seconds ago, may be
+/// the one GitHub is handing a job to. Stopped now, it may leave that job assigned to a runner
+/// that is gone: the job waits for it, and GitHub cancels it ("not acquired by Runner ... even
+/// after multiple attempts"). It keeps its seat this long.
 pub const HANDOFF: f64 = 120.0;
 
-/// May GitHub be handing a job to this idle runner (idle since `since`)? See [`HANDOFF`].
-pub fn handing(now: f64, since: f64, queued: u32) -> bool {
-    queued > 0 && now - since < HANDOFF
+/// May GitHub be handing a job to this idle runner (idle since `since`), given what is queued for
+/// its repository? See [`HANDOFF`].
+pub fn handing(now: f64, since: f64, need: Option<&Need>) -> bool {
+    let Some(n) = need.filter(|n| n.queued > 0) else {
+        return false;
+    };
+    let newest = n.jobs.iter().map(|j| j.waited).min();
+    now - since < HANDOFF || newest.is_some_and(|w| (w as f64) < HANDOFF)
 }
 
 /// GitHub removes a self-hosted runner that has not connected for 14 days. A runner on standby
@@ -243,9 +249,9 @@ pub fn decide(
     dwell: f64,
 ) -> Option<Decision> {
     if look.holders.len() > limit {
-        let queued = |g: &str| demand.and_then(|d| d.get(g)).map_or(0, |n| n.queued);
+        let need = |g: &str| demand.and_then(|d| d.get(g));
         let mut idle = look.idle();
-        idle.retain(|(since, s)| !handing(look.now, *since, queued(&s.group)));
+        idle.retain(|(since, s)| !handing(look.now, *since, need(&s.group)));
         idle.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (_, s) = idle.first()?;
         return Some(Decision::Shed {
@@ -291,7 +297,7 @@ pub fn keepalive(
         .into_iter()
         .filter(|(since, _)| look.now - since >= if demand.is_some() { MIN_HOLD } else { dwell })
         .filter(|(_, s)| demand.is_none() || look.idle_of(&s.group) > queued(&s.group) as usize)
-        .filter(|(since, s)| !handing(look.now, *since, queued(&s.group)))
+        .filter(|(since, s)| !handing(look.now, *since, demand.and_then(|d| d.get(&s.group))))
         .collect();
     idle.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.unit.cmp(&b.1.unit)));
     let (_, s) = idle.first()?;
@@ -383,7 +389,7 @@ pub fn by_demand(look: &Look, need: &Fresh<BTreeMap<String, Need>>) -> Option<De
         .filter(|(_, s)| s.group != tg)
         .filter(|(since, _)| look.now - since >= MIN_HOLD)
         .filter(|(_, s)| look.idle_of(&s.group) > queued(&s.group) as usize)
-        .filter(|(since, s)| !handing(look.now, *since, queued(&s.group)))
+        .filter(|(since, s)| !handing(look.now, *since, need.get(&s.group)))
         .map(|(since, s)| (queued(&s.group) > 0, since, s))
         .collect();
     idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -524,6 +530,31 @@ mod tests {
         let n = need(&[("a", 2)]);
         assert_eq!(pick(&c, Some(&n), 100.0), None);
         assert!(pick(&c, Some(&n), 106.0).is_some());
+    }
+
+    #[test]
+    fn a_job_queued_just_now_may_go_to_any_idle_runner_of_its_repository() {
+        // a-1 has been idle since 0; a job of a was queued 10 s ago: GitHub may be handing it to
+        // a-1, which keeps its seat although it came online long ago
+        let mut c = case();
+        c.holders = vec![seat("a-1", 0.0), seat("b-1", 0.0)];
+        let mut n = need(&[("a", 1)]);
+        if let Some(x) = n.values_mut().next() {
+            x.jobs = vec![Queued {
+                url: s("https://github.com/o/a/actions/runs/1/job/2"),
+                waited: 10,
+            }];
+        }
+        let d = decide(&c.look(1000.0), 1, Some(&f(&n)), 30.0);
+        assert_eq!(d.as_ref().map(|d| d.unit().to_string()), Some(s("b-1")));
+        assert!(handing(1000.0, 0.0, n.values().next()));
+        // once the job has waited HANDOFF, a-1 is no longer kept for it
+        if let Some(x) = n.values_mut().next() {
+            x.jobs[0].waited = HANDOFF as u64;
+        }
+        assert!(!handing(1000.0, 0.0, n.values().next()));
+        // nothing queued: nothing is being handed
+        assert!(!handing(1000.0, 999.0, None));
     }
 
     #[test]

@@ -442,6 +442,10 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         if let Some(o) = crate::host::master::demand::public_summary(d.as_ref()) {
             println!("{}", st.red(&o));
         }
+        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-seats/stuck"));
+        if let Some(s) = crate::host::master::stuck::summary(&stuck) {
+            println!("{}", st.yellow(&s));
+        }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
             &host.p("/var/lib/runyard/token-expiry"),
             crate::host::master::demand::now_epoch(),

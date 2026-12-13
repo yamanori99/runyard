@@ -19,11 +19,17 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
+- When a queued job keeps waiting while a runner of its repository is idle here, `status` and `doctor` name it and ask for a re-run, and the repository's next job says so in its log.
 - Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard | keep private` badge for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
 
 ### Fixed
 
+- An idle runner is not taken offline for 2 minutes after a job of its repository is queued, as GitHub may be handing the job to it; before, only a runner that had come online or finished a job in the last 2 minutes was kept.
 - `sync` no longer says twice where a host's update runs, and names the build it installs as a person reads it (`dev build 5426755 over runyard 0.22.0-DEV.1 (dad2e1a, dev build)`).
+
+### Known issues
+
+- GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". The cause is not known; it has been seen when many jobs of one repository are queued at once. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes.
 
 ## [0.21.1] - 2026-12-13
 
