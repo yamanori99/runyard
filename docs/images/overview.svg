@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 464" width="1040" height="464" role="img" aria-labelledby="t d">
   <title id="t">runyard: your workstation, GitHub and your runner hosts</title>
-  <desc id="d">1: you install runyard on your workstation from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: the runners connect out to GitHub and take those repositories' jobs. Each arrow starts where the connection starts.</desc>
+  <desc id="d">1: you install runyard on your workstation from its GitHub releases. 2: runyard init prepares each host over SSH. 3: you push your declaration (fleet.toml) to a private configuration repository, which is optional. 4: runyard sync, over SSH and through gh, makes the hosts match it, registers their runners with your private repositories and sets CI_RUNS_ON. 5: each host works on its own, connecting out to GitHub: runyard-master asks which jobs wait (with a read-only token), the runners take those repositories' jobs and send back their logs and results over the same connection, and the host installs new builds of runyard from the releases in its maintenance window. Each arrow starts where the connection starts; nothing connects in to a host but your SSH.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -96,8 +96,16 @@
   <circle class="dot-you" cx="342" cy="276" r="12"/><text class="num" x="342" y="281" text-anchor="middle">4</text><text class="s" x="342" y="258" text-anchor="middle">register</text>
 
   <!-- 5: runners take jobs from GitHub (they connect out) -->
-  <path class="flow f-host" d="M776,276 L666,276" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="718" cy="276" r="12"/><text class="num" x="718" y="281" text-anchor="middle">5</text><text class="s" x="718" y="258" text-anchor="middle">jobs</text>
+  <path class="flow f-host" d="M776,268 L666,268" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="730" cy="268" r="12"/><text class="num" x="730" y="273" text-anchor="middle">5</text><text class="s" x="730" y="250" text-anchor="middle">jobs</text>
 
-  <text class="s" x="24" y="450" style="fill:var(--muted)">Each arrow starts where the connection starts: a runner host only connects out, to GitHub; you reach it over SSH.</text>
+  <!-- 5: runyard-master asks which jobs wait (read-only token) -->
+  <path class="flow f-host" d="M776,156 L690,156 L690,292 L666,292" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="690" cy="206" r="12"/><text class="num" x="690" y="211" text-anchor="middle">5</text><text class="s" x="708" y="211">queue</text>
+
+  <!-- 5: the host installs new builds from the releases (setting follow) -->
+  <path class="flow f-host" d="M756,128 L666,128" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="711" cy="128" r="12"/><text class="num" x="711" y="133" text-anchor="middle">5</text><text class="s" x="711" y="108" text-anchor="middle">new builds</text>
+
+  <text class="s" x="24" y="450" style="fill:var(--muted)">Each arrow starts where the connection starts; answers come back over it. A runner host only connects out, to GitHub; you reach it over SSH.</text>
 </svg>

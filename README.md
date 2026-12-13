@@ -11,13 +11,13 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 > [!CAUTION]
 > Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/failure-modes.md](docs/failure-modes.md)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python, R and Lean: problems seen only with other toolchains may take longer to fix.
 
-<p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the five steps listed below"></a></p>
+<p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the five steps listed below; each arrow starts where the connection starts"></a></p>
 
 1. **Install** runyard on your workstation (the machine you work at) from its GitHub releases (checked before it is installed).
 2. **`runyard init`** prepares each host over SSH.
 3. **Declare** hosts and repositories in `fleet.toml`, ideally in a private repository of your own.
 4. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
-5. **The runners take the jobs.** They connect out to GitHub; a host needs no open port.
+5. **Each host works on its own.** `runyard-master` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
 
 ## Background
 
