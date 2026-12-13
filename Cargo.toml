@@ -24,7 +24,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 libc = "0.2"
 rpassword = "7"
-runyard-sched = { path = "sched" }
+runyard-scheduler = { path = "runyard-scheduler" }
 sd-notify = "0.5.0"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -45,4 +45,4 @@ lto = true
 codegen-units = 1
 
 [workspace]
-members = ["sched", "xtask", "testkit"]
+members = ["runyard-scheduler", "xtask", "testkit"]

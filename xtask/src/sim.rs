@@ -1,8 +1,8 @@
 //! `cargo xtask sim [RUNS]`: the scheduler's policies on the same simulated workloads
-//! (runyard_sched::sim::lab_like, seeds 1..=RUNS, 20 by default), side by side. Fails if any run
+//! (runyard_scheduler::sim::lab_like, seeds 1..=RUNS, 20 by default), side by side. Fails if any run
 //! breaks an invariant.
 
-use runyard_sched::sim::{self, Report};
+use runyard_scheduler::sim::{self, Report};
 
 pub fn run(runs: u64) -> Result<i32, String> {
     let policies: [(&str, Option<u64>); 3] = [
@@ -11,7 +11,7 @@ pub fn run(runs: u64) -> Result<i32, String> {
         ("demand, poll 60 s", Some(60)),
     ];
     println!(
-        "{runs} runs of 8 h each: 3 repositories x 3 runners, 3 seats (sched/src/sim.rs, lab_like)\n"
+        "{runs} runs of 8 h each: 3 repositories x 3 runners, 3 seats (runyard-scheduler/src/sim.rs, lab_like)\n"
     );
     println!(
         "{:<20} {:>6} {:>10} {:>9} {:>9} {:>8} {:>14}",
