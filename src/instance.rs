@@ -379,12 +379,15 @@ pub fn record_path(host: &Host, name: &str) -> PathBuf {
     host.p(sys::RECORDS).join(format!("{name}.json"))
 }
 
+/// The record of a runner: `labels` are its own (besides the host's); `host_labels` the host's
+/// labels it was registered with (the setting labels then).
 pub fn write_record(
     host: &Host,
     inst: &str,
     url: &str,
     runner_name: &str,
     labels: &str,
+    host_labels: &str,
 ) -> Result<(), String> {
     let dir = host.p(sys::RECORDS);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -394,7 +397,7 @@ pub fn write_record(
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(serde_json::Value::Null);
-    let mut v = serde_json::json!({ "instance": inst, "url": url, "runner_name": runner_name, "labels": labels });
+    let mut v = serde_json::json!({ "instance": inst, "url": url, "runner_name": runner_name, "labels": labels, "host_labels": host_labels });
     for k in ["start", "runner_version"] {
         if let (Some(x), Some(o)) = (old.get(k), v.as_object_mut()) {
             o.insert(k.into(), x.clone());
@@ -404,9 +407,70 @@ pub fn write_record(
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// The host's labels a runner was registered with (its record's host_labels); None for a record
+/// from before 0.21, which does not say.
+pub fn host_labels_of(host: &Host, inst: &str) -> Option<String> {
+    let t = fs::read_to_string(record_path(host, inst)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+    v.get("host_labels")?.as_str().map(String::from)
+}
+
+/// Before the host's labels change: each record that does not say which labels its runner was
+/// registered with gets `old`, the labels until now, so that `add` can tell it from the new ones.
+pub fn note_host_labels(host: &Host, old: &str) {
+    let Ok(rd) = fs::read_dir(host.p(sys::RECORDS)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(mut v) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        if let Some(o) = v.as_object_mut()
+            && !o.contains_key("host_labels")
+        {
+            o.insert("host_labels".into(), old.into());
+            let _ = fs::write(&path, format!("{v:#}\n"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_says_which_labels_of_the_host_its_runner_has() {
+        let root = std::env::temp_dir().join(format!("runyard-labels-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let host = Host::new(Some(root.clone()));
+        let dir = host.p(sys::RECORDS);
+        fs::create_dir_all(&dir).unwrap_or_default();
+        // a record of before 0.21 says nothing; before the labels change it gets the old ones
+        let old = dir.join("acme.x.1.json");
+        fs::write(&old, "{\"instance\": \"acme.x.1\", \"labels\": \"\"}\n").unwrap_or_default();
+        write_record(
+            &host,
+            "acme.x.2",
+            "https://github.com/acme/x",
+            "h-2",
+            "",
+            "gpu",
+        )
+        .unwrap_or_default();
+        assert_eq!(host_labels_of(&host, "acme.x.1"), None);
+        note_host_labels(&host, "lab");
+        assert_eq!(host_labels_of(&host, "acme.x.1").as_deref(), Some("lab"));
+        // one that says already keeps what it says
+        assert_eq!(host_labels_of(&host, "acme.x.2").as_deref(), Some("gpu"));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn unit_names() {

@@ -751,13 +751,15 @@ pub enum Step {
         count: u32,
         have: Vec<u32>,
     },
-    /// Runners registered before 0.18 (they update themselves): register them again for
-    /// runyard to keep their version. Done by `add` with the same count, each one when idle.
+    /// Runners to register again, each when idle, by `add` with the same count: registered
+    /// before 0.18 (they update themselves; runyard is to keep their version), or with other
+    /// labels than the host is to carry (`labels`: the new ones).
     Switch {
         repo: String,
         base: String,
         count: u32,
         members: Vec<u32>,
+        labels: Option<String>,
     },
     /// The host runs another build of runyard than declared: install that one (last, after the
     /// other steps; done first, before the job).
@@ -940,6 +942,12 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
             }),
         }
     }
+    // The host's labels change: its runners are registered again with the new ones (`add` does
+    // so for each runner registered with other labels, when idle), so that CI_RUNS_ON finds them.
+    let relabel: Option<String> = steps.iter().find_map(|s| match s {
+        Step::Config { key, from, to } if *key == "labels" && from != to => Some(to.clone()),
+        _ => None,
+    });
     let mut in_sync = vec![];
     for r in &mine {
         let count = default_count(&desired);
@@ -955,7 +963,16 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
                 .filter_map(|x| target::member_number(&r.base, &x.name))
                 .collect();
             old.sort_unstable();
-            if old.is_empty() || st.version_triple().is_none_or(|v| v < DIRECT_HOST_VERSION) {
+            if let Some(l) = &relabel {
+                steps.push(Step::Switch {
+                    repo: r.full.clone(),
+                    base: r.base.clone(),
+                    count,
+                    members: nums,
+                    labels: Some(l.clone()),
+                });
+            } else if old.is_empty() || st.version_triple().is_none_or(|v| v < DIRECT_HOST_VERSION)
+            {
                 in_sync.push((r.full.clone(), count, r.base.clone()));
             } else {
                 steps.push(Step::Switch {
@@ -963,6 +980,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
                     base: r.base.clone(),
                     count,
                     members: old,
+                    labels: None,
                 });
             }
         } else {
@@ -1091,13 +1109,22 @@ pub fn describe(s: &Step) -> String {
                 ""
             }
         ),
-        Step::Switch { repo, members, .. } => format!(
-            "switch  {repo}: {} registered again so that runyard keeps the actions/runner version (each when idle)",
+        Step::Switch {
+            repo,
+            members,
+            labels,
+            ..
+        } => format!(
+            "switch  {repo}: {} registered again {} (each when idle)",
             members
                 .iter()
                 .map(|n| format!("#{n}"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            match labels {
+                Some(l) => format!("with the labels {l}"),
+                None => "so that runyard keeps the actions/runner version".into(),
+            }
         ),
         Step::Add {
             repo, count, have, ..
@@ -1154,6 +1181,47 @@ fn gh_out(args: &[&str]) -> Result<String, String> {
             .trim()
             .to_string())
     }
+}
+
+/// The labels the hosts carry by the declaration (the setting labels, or its default).
+fn host_labels(h: &HostSpec) -> String {
+    h.config
+        .iter()
+        .find(|(k, _)| k.kind == config::Kind::Labels)
+        .map(|(_, v)| v.clone())
+        .or_else(|| config::key("labels").ok().map(|k| k.default.to_string()))
+        .unwrap_or_default()
+}
+
+/// The value of CI_RUNS_ON for a repository: GitHub's labels of every self-hosted Linux x64
+/// runner and the labels its hosts carry. Hosts of one repository that carry different labels
+/// are an error: a job would only ever go to some of them.
+pub fn runs_on_of(fleet: &Fleet, r: &RepoSpec) -> Result<String, String> {
+    let mut labels: Option<String> = None;
+    for h in fleet.hosts.iter().filter(|h| r.hosts.contains(&h.name)) {
+        let l = host_labels(h);
+        match &labels {
+            Some(x) if *x != l => {
+                return Err(format!(
+                    "{}: its hosts carry different labels ({x} and {l} on {})",
+                    r.full, h.name
+                ));
+            }
+            _ => labels = Some(l),
+        }
+    }
+    let mut all: Vec<String> = ["self-hosted", "Linux", "X64"]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    all.extend(
+        labels
+            .unwrap_or_else(|| "runyard".into())
+            .split(',')
+            .filter(|l| !l.is_empty())
+            .map(String::from),
+    );
+    serde_json::to_string(&all).map_err(|e| e.to_string())
 }
 
 /// CI_RUNS_ON of a repository: Ok(None) when it is not set.
@@ -1530,6 +1598,18 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         if o.only_host.as_ref().is_some_and(|h| !r.hosts.contains(h)) {
             continue;
         }
+        let want = match runs_on_of(&fleet, r) {
+            Ok(w) => w,
+            Err(e) => {
+                st.fail(&e);
+                return Ok(verdict(
+                    st,
+                    false,
+                    "nothing was changed: the hosts of a repository carry different labels",
+                    Some("give those hosts the same labels in the declaration, then runyard sync"),
+                ));
+            }
+        };
         // an organization's variable goes to each repository its group selects
         let targets: Vec<String> = if r.full.contains('/') {
             vec![r.full.clone()]
@@ -1538,19 +1618,17 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         };
         for full in targets {
             match runs_on_value(&full) {
-                Ok(Some(v)) if same_json(&v, RUNS_ON) => {
-                    st.ok(&format!("{full}: CI_RUNS_ON is set"))
-                }
+                Ok(Some(v)) if same_json(&v, &want) => st.ok(&format!("{full}: CI_RUNS_ON is set")),
                 Ok(cur) => {
                     println!(
-                        "  set     {full}: CI_RUNS_ON={RUNS_ON} (now {})",
+                        "  set     {full}: CI_RUNS_ON={want} (now {})",
                         cur.as_deref().unwrap_or("unset")
                     );
-                    vars.push(full);
+                    vars.push((full, want.clone()));
                 }
                 Err(e) => {
-                    println!("  set     {full}: CI_RUNS_ON={RUNS_ON} (could not read it: {e})");
-                    vars.push(full);
+                    println!("  set     {full}: CI_RUNS_ON={want} (could not read it: {e})");
+                    vars.push((full, want.clone()));
                 }
             }
         }
@@ -1693,7 +1771,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             }
         }
     }
-    for full in &vars {
+    for (full, want) in &vars {
         match gh_out(&[
             "variable",
             "set",
@@ -1701,9 +1779,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             "--repo",
             full,
             "--body",
-            RUNS_ON,
+            want,
         ]) {
-            Ok(_) => st.ok(&format!("{full}: set CI_RUNS_ON={RUNS_ON}")),
+            Ok(_) => st.ok(&format!("{full}: set CI_RUNS_ON={want}")),
             Err(e) => {
                 st.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
                 code = 1;
@@ -2476,7 +2554,8 @@ name = "other/old"
                 repo: "acme/paper-2026".into(),
                 base: "acme.paper-2026".into(),
                 count: 1,
-                members: vec![1]
+                members: vec![1],
+                labels: None,
             }]
         );
         assert!(describe(&p.steps[0]).contains("keeps the actions/runner version"));
@@ -2498,6 +2577,30 @@ name = "other/old"
     }
 
     #[test]
+    fn ci_runs_on_names_the_labels_of_the_hosts() {
+        let f = parse("[hosts.a]\n\n[[repo]]\nname = \"acme/x\"\n").unwrap();
+        assert_eq!(
+            runs_on_of(&f, &f.repos[0]),
+            Ok(r#"["self-hosted","Linux","X64","runyard"]"#.to_string())
+        );
+        let f = parse(
+            "[defaults]\nconfig = { labels = \"lab\" }\n\n[hosts.a]\n\n[hosts.b]\n\n[[repo]]\nname = \"acme/x\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            runs_on_of(&f, &f.repos[0]),
+            Ok(r#"["self-hosted","Linux","X64","lab"]"#.to_string())
+        );
+        // hosts of one repository with different labels: some would never get its jobs
+        let f = parse(
+            "[defaults]\nconfig = { labels = \"lab\" }\n\n[hosts.a]\n\n[hosts.b]\nconfig = { labels = \"gpu\" }\n\n[[repo]]\nname = \"acme/x\"\n",
+        )
+        .unwrap();
+        let e = runs_on_of(&f, &f.repos[0]).unwrap_err();
+        assert!(e.contains("different labels"), "{e}");
+    }
+
+    #[test]
     fn a_setting_changed_on_the_host_and_not_declared_goes_back_to_the_default() {
         let f = parse(FILE).unwrap();
         let s = state(
@@ -2505,18 +2608,29 @@ name = "other/old"
             "RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_LABELS=gpu\nRUNYARD_OS_UPDATE=on\n",
         );
         let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 10, 0))));
+        // the runners registered with gpu are registered again with the default
         assert_eq!(
             p.steps,
-            vec![Step::Config {
-                key: "labels",
-                from: "gpu".into(),
-                to: "lab".into()
-            }],
+            vec![
+                Step::Config {
+                    key: "labels",
+                    from: "gpu".into(),
+                    to: "runyard".into()
+                },
+                Step::Switch {
+                    repo: "acme/paper-2026".into(),
+                    base: "acme.paper-2026".into(),
+                    count: 1,
+                    members: vec![1],
+                    labels: Some("runyard".into()),
+                }
+            ],
             "the default written out (os-update on) is no change"
         );
+        assert!(describe(&p.steps[1]).contains("#1 registered again with the labels runyard"));
         assert!(
             p.notes.iter().any(|n| n
-                == "labels: the host has gpu, set there and not in the file; back to the default lab (declare it to keep it)"),
+                == "labels: the host has gpu, set there and not in the file; back to the default runyard (declare it to keep it)"),
             "{:?}",
             p.notes
         );

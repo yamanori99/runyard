@@ -52,9 +52,9 @@ serve = ["example", "example/shared-tool"]   # an owner, or <owner>/<repo>
 `serve` names what a host serves: `<owner>/<repo>` is that repository, and an owner alone is every private, unarchived repository of the owner that wants these runners. At each `sync`, runyard looks through those repositories with `gh` on your machine and takes the ones whose workflows on the default branch send a job here, or whose variable `CI_RUNS_ON` is set:
 
 - a job's `runs-on` uses the variable `CI_RUNS_ON`, or
-- a job's `runs-on` asks for `self-hosted`, for one of this site's own labels (`lab` by default), and for nothing these runners lack (`[self-hosted, lab]`, `[self-hosted, Linux, X64, lab]`).
+- a job's `runs-on` asks for `self-hosted`, for one of this site's own labels (`runyard` by default), and for nothing these runners lack (`[self-hosted, runyard]`, `[self-hosted, Linux, X64, runyard]`).
 
-The plan lists what was found and why (`ci.yml: runs-on: [self-hosted, lab]`), and `--apply` asks before it adds a runner. Public repositories are never looked at. If a look fails (no network, gh signed out), nothing is changed: a missing answer must not remove a repository's runners. A repository that no longer wants these runners loses them at the next sync, while they are idle, like any repository the file stops declaring.
+The plan lists what was found and why (`ci.yml: runs-on: [self-hosted, runyard]`), and `--apply` asks before it adds a runner. Public repositories are never looked at. If a look fails (no network, gh signed out), nothing is changed: a missing answer must not remove a repository's runners. A repository that no longer wants these runners loses them at the next sync, while they are idle, like any repository the file stops declaring.
 
 Only the account `gh` is signed in as can be served as a whole among people: GitHub does not list another person's private repositories.
 
@@ -101,7 +101,7 @@ For each host the file names, in one SSH session (sudo asks for the password onc
 
 The work runs on the host as the transient unit `runyard-sync`, so closing your terminal or losing the connection does not stop it; `--follow` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your machine and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).
 
-On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
+On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`) to GitHub's labels and the labels of their hosts (the setting `labels`; hosts of one repository must agree), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
 
 Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run runyard 0.8.0 or later; `sync` says so and stops for an older host (`runyard init --host <host>` first).
 

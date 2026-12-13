@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const RUNS_ON: &str = r#"["self-hosted","Linux","X64","lab"]"#;
+pub const RUNS_ON: &str = r#"["self-hosted","Linux","X64","runyard"]"#;
 const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 pub struct AddOpts {
@@ -134,6 +134,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     );
     let mut token: Option<String> = None;
     let mut failed = 0;
+    let host_labels = crate::host::runner::instances::base_labels(&conf);
     for n in 1..=count {
         let inst = format!("{base}.{n}");
         println!();
@@ -176,6 +177,29 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
                 );
             }
         }
+        // Registered with other labels of the host than it has now (the setting labels changed):
+        // registered again with the new ones, only while it is idle (a busy one at the next sync).
+        let mut labels_kept: Option<String> = None;
+        if existing.registration.is_ok()
+            && let Some(was) = crate::instance::host_labels_of(host, &inst)
+            && was != host_labels
+        {
+            let idle = existing.unit.as_deref().is_none_or(|u| {
+                crate::host::master::drain::stop_for_removal(&p, u, &mut crate::host::Stdout)
+            });
+            if idle {
+                println!(
+                    "runyard: {inst}: registering again with the host's labels {host_labels} (it has {was})"
+                );
+                forget_local_registration(&existing)?;
+                existing = instance::load(host, &inst, home.clone());
+            } else {
+                println!(
+                    "runyard: {inst} is running a job; it is registered again with the labels {host_labels} at the next sync"
+                );
+                labels_kept = Some(was);
+            }
+        }
         let r = if existing.registration.is_ok() {
             println!("runyard: {inst} is already registered to {url}");
             ensure_service(&p, &inst)
@@ -211,12 +235,15 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             .as_ref()
             .map(|r| r.runner_name.clone())
             .unwrap_or_else(|_| "?".into());
+        // a runner still registered with the old labels keeps them in its record
+        let now = labels_kept.unwrap_or_else(|| host_labels.clone());
         instance::write_record(
             host,
             &inst,
             &url,
             &runner_name,
             o.labels.as_deref().unwrap_or(""),
+            &now,
         )?;
     }
     drop(token);
