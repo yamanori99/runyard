@@ -6,19 +6,50 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-13
+
+### Upgrade
+
+- Hosts on 0.20.0 or later are taken over by `runyard sync`; an older host must be installed again (`sync` stops before it changes anything there and says so).
+- The default runner label is now `runyard` (was `lab`). To keep `lab`, declare `labels = "lab"` under `[defaults.config]` before you sync; otherwise `sync` registers the runners again with `runyard` once they are idle, and `CI_RUNS_ON` follows. Workflows that use `runs-on: ${{ vars.CI_RUNS_ON }}` need no change.
+- Hosts are updated with `runyard sync` only. Set `channel` (`release` or `dev`) or `version` per host in your declaration; `runyard update --host`, `update --all` and `sync --now` are gone. `runyard update` updates your workstation only.
+- The setting `follow` is now `channel`, and `runyard-runner-follow.timer` is `runyard-runner-update.timer`; an update renames both on the host. `add --allow-public` is gone: public repositories are always refused.
+- Removed settings (`count`, `instance`, `slot-wait-seconds`, `pause-when-full`) stop `sync`, named by their line: delete them from your declaration.
+- Building from source takes Rust 1.100 (`rust-toolchain.toml`). The prebuilt releases are not affected.
+
 ### Changed
 
-- Building runyard takes Rust 1.100 (was declared 1.88, never checked). The version is pinned in `rust-toolchain.toml` and follows the newest stable.
-- The host commands `runyard host balance` and `runyard host recover`, old names of `host master` and `host wreck`, are removed.
-- Breaking: an update takes over hosts of 0.20.0 and later. A host on an older version must be installed again (its runners removed, the old installation deleted); `runyard sync` stops before it changes anything there and says so. Support for releases before 0.19 (`runyard-balance`, `runyard-recover`) and for an installation under the old name lab-runner is gone. So is support for runners of older layouts: names before 0.10 (`gha-` users, `actions.runner.*` units), runners that run `runsvc.sh` (registered before 0.18; a sync registers such a runner again), and the paused-runner list of 0.7; `host prepare-runner` and `host forget-service` are removed.
+- Breaking: hosts on releases before 0.20.0 are no longer taken over, and support for older layouts is gone: releases before 0.19 (`runyard-balance`, `runyard-recover`), the old name lab-runner, runners named before 0.10 (`gha-` users, `actions.runner.*` units), runners that run `runsvc.sh` (registered before 0.18; a sync registers such a runner again), the paused-runner list of 0.7, and `host prepare-runner`, `host forget-service`, `host balance` and `host recover`.
+- Breaking: one way to change a host. `runyard sync` shows its plan, asks, and brings each host to the declaration, runyard's own version included; its last line says per host what runs now and what to do next. A host with a `channel` also updates itself in its maintenance window: it checks the build (SHA-256, provenance), waits for running jobs until the window ends, checks itself after the switch, goes back if the new version does not work, and never installs that version again.
+- Breaking: the default runner label is `runyard`, and `CI_RUNS_ON` is made from the hosts' labels (hosts with different labels stop `sync`).
+- Breaking: every repository gets as many runners as the host has seats (`max-concurrent-jobs`); the per-repository `count` is retired.
+- Each runner start runs one job (`run --once`): a drain no longer lets a runner take a new job, and a runner comes back for its next job only if there is memory for it.
+- Every setting that differs from the defaults is shown, with where it comes from, in `sync`, `status` and `doctor`; a setting set by hand and not declared goes back to its default.
+- An update first asks the new version whether it can take the host over; if a setting must be changed by you, it stops before changing anything and says which line and why.
+- Development builds: `runyard update --dev` installs the newest build of `main`, checked like a release, numbered as `0.21.0-DEV.54`.
+- Building runyard takes Rust 1.100, pinned in `rust-toolchain.toml` and following the newest stable.
+
+### Added
+
+- Seats go first to the repositories whose queued jobs fit: an idle runner counts as the heaviest queued job it may take, and a job without a record counts as the nearest one with a record.
+- No new seat while two or more jobs keep waiting for CPU; `status` and `doctor` say why free seats are held back (memory, disk, CPU, network).
+- runyard.slice is limited so that the host keeps memory for itself whatever the jobs do.
+- A 10-second record of each job's memory, swap, pressure and CPU (the newest 10 runs per job) under `/var/lib/runyard/series/`.
+- The job's log starts with where it runs: host, OS, runyard's version.
+- A job that waits 10 minutes is named with its URL in runyard-master's journal.
+- A repository made public after its runners were registered gets no seat (checked every 5 minutes); `status` and `doctor` say so until `runyard sync` removes its runners.
+- Workflow templates for Julia, Python, Rust and Lean.
 
 ### Fixed
 
-- When systemd re-executed itself in the middle of an update (a package upgrade or needrestart does that during apt), the view of the update ended and `sync` reported that the update had stopped without a result, while it went on. The view now waits for systemd to answer, and takes a unit as ended only once it has read so for 10 s (systemd can call a running unit inactive while it re-executes).
-- A runner started again after its job kept its seat without the memory check, so a runner that ran a light job could come back for a heavy one: four heavy jobs ran on a budget for two. It now keeps its seat only if there is room for the job it may take next; if not, it waits and goes online first when room is made.
-- `status` without sudo says it cannot read the read tokens instead of saying there are none.
-- A job whose event did not say whether its repository is public ran, relying on the check at registration; it is now refused.
-- A repository made public after its runners were registered kept them online until its next job was refused. runyard-master now asks GitHub every 5 minutes whether each served repository is public; the runners of one that is get no seat (an idle one goes on standby), and `status` and `doctor` say so in red until `runyard sync` removes them.
+- A job no longer waits for a runner that runyard stopped the moment GitHub handed the job to it.
+- A runner started again after its job kept its seat without the memory check, so four heavy jobs could run on a budget for two.
+- An update view that ended when systemd re-executed itself during apt (the update went on; `sync` said it had stopped).
+- A job whose event does not say whether its repository is public is refused.
+- `sync` installed a build on a host by running a DNS tool named `host`; an update to a newer development build was reported as going back; `status` without sudo said there were no read tokens.
+- `runyard sync` asks for the sudo password once per host, also when it moves a host to 0.21.
+
+Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#106](https://github.com/yamanori99/runyard/pull/106).
 
 ## [0.20.0] - 2026-12-13
 
