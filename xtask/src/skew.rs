@@ -96,10 +96,14 @@ fn scenario(
     let (_, out) = cli(work, &old.program, &["init", "--host", HOST], false)?;
     print!("{out}");
     let old_version = version_of(&old.program)?;
-    let on_host = must("runyard --version")?;
+    let (_, on_host) = sh("runyard --version")?;
     if on_host.trim() != old_version {
+        // what the host's own records say about the failed setup
+        let (_, log) = sh(
+            "tail -n 60 /var/log/runyard/update.out; ls -t /var/log/runyard/bootstrap-*.log | head -1 | xargs -r tail -n 60; journalctl -n 60 --no-pager",
+        )?;
         return Err(format!(
-            "{} did not install itself: the host runs '{}'",
+            "{} did not install itself: the host runs '{}'\n{log}",
             old.what,
             on_host.trim()
         ));
