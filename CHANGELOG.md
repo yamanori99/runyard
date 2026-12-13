@@ -20,7 +20,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Added
 
 - When a queued job keeps waiting while a runner of its repository is idle here, `status` and `doctor` name it and ask for a re-run, and the repository's next job says so in its log.
-- Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard | Do not publish` badge (black and yellow, with a padlock) for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
+- Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard CI | Do not publish` badge (black and yellow, with a padlock) for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
 
 ### Fixed
 

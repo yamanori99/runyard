@@ -7,11 +7,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The badge's image, without its style: "runyard" in white on black with a white padlock, "Do
+/// The badge's image, without its style: "runyard CI" in white on black with a white padlock, "Do
 /// not publish" in dark text on yellow, the colors of a caution sign (the text has a contrast of
 /// 8.9:1 on the yellow, 18.9:1 on the black). Simple Icons has no padlock, so it is drawn here.
-/// It is an imperative to the reader: "keep private" read as if runyard kept the repository so.
-const IMAGE: &str = "https://img.shields.io/badge/runyard-Do%20not%20publish-FFD500";
+/// The label is a noun phrase, the CI that runyard runs, and the message an order to the reader:
+/// "runyard | keep private" read as if runyard kept the repository so, and for-the-badge writes
+/// all in capitals, so the case of a word cannot tell them apart.
+const IMAGE: &str = "https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500";
 /// What follows the style in the image's query: the black label and the padlock (a white SVG).
 const LOOK: &str = "labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D";
 /// The same for the style social, which draws on light gray in its own colors: a black padlock.
@@ -42,7 +44,7 @@ pub fn link() -> String {
 /// The badge in Markdown, in a style of [`STYLES`].
 pub fn markdown(style: &str) -> String {
     format!(
-        "[![runyard: Do not publish]({IMAGE}?style={style}&{})]({})",
+        "[![runyard CI: Do not publish]({IMAGE}?style={style}&{})]({})",
         look(style),
         link()
     )
@@ -51,7 +53,7 @@ pub fn markdown(style: &str) -> String {
 /// Does the README carry the badge, in any style (or color)?
 pub fn has(readme: &str) -> bool {
     readme
-        .match_indices("img.shields.io/badge/runyard-")
+        .match_indices("img.shields.io/badge/runyard")
         .any(|(i, _)| {
             let rest = &readme[i..];
             let end = rest
