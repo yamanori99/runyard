@@ -420,7 +420,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         let (line, problem) = crate::host::master::demand::summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
-            crate::host::master::demand::load_started(&host.p("/run/runyard-seats/master.started")),
+            crate::host::master::demand::load_started(&host.p("/run/runyard-seats/scout.started")),
         );
         let line = format!("seats: {line}");
         println!("{}", if problem { st.yellow(&line) } else { line });

@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- A new resident process, runyard-scout, asks GitHub and checks the network; runyard-master no longer reads a token and uses scout's answers only while they are fresh (demand 90 s, network 15 minutes), else seats by turns and runners offline.
 - Release notes end with a link to the commits since the previous release.
 
 ## [0.21.0] - 2026-12-13

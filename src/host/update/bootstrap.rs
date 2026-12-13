@@ -336,6 +336,15 @@ fn enable_timers(s: &mut dyn Out) -> Result<(), String> {
     // The clock timer: enable, and start (its first run is at boot, OnBootSec=0).
     run_ok(&mut cmd("systemctl", &["enable", "runyard-clock.timer"]), s)?;
     run_ok(&mut cmd("systemctl", &["start", "runyard-clock.timer"]), s)?;
+    // runyard-scout: what runyard-master knows of GitHub and the network, from the new release
+    run_ok(
+        &mut cmd("systemctl", &["enable", "runyard-scout.service"]),
+        s,
+    )?;
+    run_ok(
+        &mut cmd("systemctl", &["restart", "runyard-scout.service"]),
+        s,
+    )?;
     // runyard-master: restarted so that it runs the program of the new release. It changes nothing
     // while this update runs (it sees the drain state), and the restore starts paused runners.
     run_ok(
@@ -765,6 +774,11 @@ pub fn rollback(drain_timeout: u64) -> i32 {
                 && !sys::capture("systemctl", &["restart", "runyard-master.service"]).ok
             {
                 s.line("could not restart runyard-master.service");
+            }
+            if p.opt.join("maintenance").join("runyard-scout.sh").is_file()
+                && !sys::capture("systemctl", &["restart", "runyard-scout.service"]).ok
+            {
+                s.line("could not restart runyard-scout.service");
             }
             Ok(())
         })?;

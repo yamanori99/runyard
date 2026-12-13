@@ -11,6 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::fresh::Fresh;
+
 /// Jobs waiting for a repository's runners.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Need {
@@ -54,7 +56,7 @@ pub struct Seat {
 pub fn ranked(
     waiters: &[Seat],
     holders: &[Seat],
-    demand: Option<&BTreeMap<String, Need>>,
+    demand: Option<&Fresh<BTreeMap<String, Need>>>,
 ) -> Vec<String> {
     let online = |g: &str| holders.iter().filter(|h| h.group == g).count();
     let mut w: Vec<(bool, u64, usize, f64, &str)> = waiters
@@ -237,7 +239,7 @@ impl fmt::Display for Decision {
 pub fn decide(
     look: &Look,
     limit: usize,
-    demand: Option<&BTreeMap<String, Need>>,
+    demand: Option<&Fresh<BTreeMap<String, Need>>>,
     dwell: f64,
 ) -> Option<Decision> {
     if look.holders.len() > limit {
@@ -270,7 +272,7 @@ pub fn decide(
 /// is never chosen; with no idle runner the keepalive waits (it has 7 days of margin).
 pub fn keepalive(
     look: &Look,
-    demand: Option<&BTreeMap<String, Need>>,
+    demand: Option<&Fresh<BTreeMap<String, Need>>>,
     dwell: f64,
 ) -> Option<Decision> {
     let mut stale: Vec<(u64, &Seat)> = look
@@ -362,7 +364,7 @@ pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
 /// With the demand: a seat moves only to a repository with more jobs queued than idle runners
 /// online, from an idle runner whose repository does not need it (nothing queued, or more idle
 /// runners than queued jobs). With nothing queued anywhere, seats stay where they are.
-pub fn by_demand(look: &Look, need: &BTreeMap<String, Need>) -> Option<Decision> {
+pub fn by_demand(look: &Look, need: &Fresh<BTreeMap<String, Need>>) -> Option<Decision> {
     let queued = |g: &str| need.get(g).map_or(0, |n| n.queued);
     let order = ranked(look.waiters, look.holders, Some(need));
     let group_of = |u: &str| {
@@ -468,8 +470,15 @@ mod tests {
             .collect()
     }
 
+    /// The demand as fresh as scout's newest answer.
+    fn f(n: &BTreeMap<String, Need>) -> Fresh<BTreeMap<String, Need>> {
+        crate::fresh::classify(Some((n.clone(), 0)), 0)
+            .fresh()
+            .unwrap_or_else(|| unreachable!())
+    }
+
     fn pick(c: &Case, n: Option<&BTreeMap<String, Need>>, now: f64) -> Option<String> {
-        decide(&c.look(now), 3, n, 30.0).map(|d| d.unit().to_string())
+        decide(&c.look(now), 3, n.map(f).as_ref(), 30.0).map(|d| d.unit().to_string())
     }
 
     #[test]
@@ -524,22 +533,22 @@ mod tests {
         let mut c = case();
         c.holders = vec![seat("a-1", 0.0), seat("b-1", 50.0)];
         let n = need(&[("b", 1)]);
-        let d = decide(&c.look(100.0), 1, Some(&n), 30.0);
+        let d = decide(&c.look(100.0), 1, Some(&f(&n)), 30.0);
         assert_eq!(d.as_ref().map(|d| d.unit().to_string()), Some(s("a-1")));
         // both may be handed a job: neither gives its seat up until HANDOFF has passed
         let n = need(&[("a", 1), ("b", 1)]);
         c.holders = vec![seat("a-1", 40.0), seat("b-1", 50.0)];
-        assert_eq!(decide(&c.look(100.0), 1, Some(&n), 30.0), None);
+        assert_eq!(decide(&c.look(100.0), 1, Some(&f(&n)), 30.0), None);
         let later = 40.0 + HANDOFF;
         assert_eq!(
-            decide(&c.look(later), 1, Some(&n), 30.0).map(|d| d.unit().to_string()),
+            decide(&c.look(later), 1, Some(&f(&n)), 30.0).map(|d| d.unit().to_string()),
             Some(s("a-1"))
         );
         // a runner that just ended a job counts from then
         c.holders = vec![seat("a-1", 0.0), seat("b-1", 0.0)];
         c.last_busy.insert(s("a-1"), 290.0);
         c.last_busy.insert(s("b-1"), 295.0);
-        assert_eq!(decide(&c.look(300.0), 1, Some(&n), 30.0), None);
+        assert_eq!(decide(&c.look(300.0), 1, Some(&f(&n)), 30.0), None);
     }
 
     #[test]
@@ -636,7 +645,10 @@ mod tests {
         if let Some(n) = d.get_mut("actions.runner.lab-a") {
             n.oldest = 30;
         }
-        assert_eq!(ranked(&w, &h, Some(&d)), vec![s("a-3"), s("c-1"), s("b-1")]);
+        assert_eq!(
+            ranked(&w, &h, Some(&f(&d))),
+            vec![s("a-3"), s("c-1"), s("b-1")]
+        );
     }
 
     #[test]
@@ -676,7 +688,7 @@ mod tests {
         // with nothing queued anywhere: the keepalive still moves a seat
         let quiet = need(&[("a", 0), ("b", 0), ("c", 0)]);
         assert!(matches!(
-            decide(&c.look(100.0), 3, Some(&quiet), 30.0),
+            decide(&c.look(100.0), 3, Some(&f(&quiet)), 30.0),
             Some(Decision::Keepalive { .. })
         ));
         // never from a busy runner, and not from a repository whose jobs need its runner
@@ -684,7 +696,7 @@ mod tests {
         assert_eq!(decide(&c.look(100.0), 3, None, 30.0), None);
         c.busy.clear();
         let wanted = need(&[("a", 1), ("b", 1), ("c", 1)]);
-        assert_eq!(keepalive(&c.look(100.0), Some(&wanted), 30.0), None);
+        assert_eq!(keepalive(&c.look(100.0), Some(&f(&wanted)), 30.0), None);
         // under a week: nothing
         c.offline.clear();
         c.offline.insert(s("b-2"), KEEPALIVE - 1);

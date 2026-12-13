@@ -153,7 +153,7 @@ pub fn as_seats(v: &[(String, f64)]) -> Vec<runyard_scheduler::seats::Seat> {
 pub fn ranked(
     waiters: &[(String, f64)],
     holders: &[(String, f64)],
-    demand: Option<&BTreeMap<String, super::demand::Need>>,
+    demand: Option<&runyard_scheduler::fresh::Fresh<BTreeMap<String, super::demand::Need>>>,
 ) -> Vec<String> {
     runyard_scheduler::seats::ranked(&as_seats(waiters), &as_seats(holders), demand)
 }
@@ -525,7 +525,13 @@ mod tests {
             super::super::demand::Need::default(),
         );
         assert_eq!(
-            ranked(&w, &h, Some(&d)),
+            ranked(
+                &w,
+                &h,
+                runyard_scheduler::fresh::classify(Some((d, 0)), 0)
+                    .fresh()
+                    .as_ref()
+            ),
             vec![
                 "runyard-runner@o.a.3.service",
                 "runyard-runner@o.c.1.service",

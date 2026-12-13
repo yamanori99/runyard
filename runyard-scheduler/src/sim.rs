@@ -157,7 +157,7 @@ pub fn run(sc: &Scenario) -> Report {
     let mut jobs: Vec<Job> = vec![];
     let mut next_arrival = 0;
     let mut last_busy: BTreeMap<String, f64> = BTreeMap::new();
-    let mut demand: Option<BTreeMap<String, Need>> = None;
+    let mut demand: Option<crate::fresh::Fresh<BTreeMap<String, Need>>> = None;
     let mut rep = Report::default();
     let stop = sc.horizon * 4 + 86_400;
     let mut t: u64 = 0;
@@ -235,7 +235,7 @@ pub fn run(sc: &Scenario) -> Report {
                     n.oldest = n.oldest.max(t - job.queued_at);
                 }
             }
-            demand = Some(d);
+            demand = crate::fresh::classify(Some((d, 0)), 0).fresh();
         }
         // the seat queue: waiters claim free seats in ranked order
         let holders = seats_of(&runners, true);

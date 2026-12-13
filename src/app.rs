@@ -230,6 +230,13 @@ enum HostCmd {
         #[arg(long)]
         once: bool,
     },
+    /// runyard-scout.service: ask GitHub for queued jobs and try what jobs may reach, for
+    /// runyard-master. The only host process that reads the read tokens. Also run as
+    /// runyard-scout.
+    Scout {
+        #[arg(long)]
+        once: bool,
+    },
     /// Set the clock from GitHub when it is wrong (runyard-clock.timer).
     Clock,
     /// Remove what jobs left behind (runyard-cleanup.timer).
@@ -608,6 +615,7 @@ pub fn main() -> ! {
 /// ps, top and the journal tell its roles apart. Each name stands for the arguments it puts first.
 pub const ROLES: &[(&str, &[&str])] = &[
     ("runyard-master", &["host", "master"]),
+    ("runyard-scout", &["host", "scout"]),
     ("runyard-wreck", &["host", "wreck"]),
     ("runyard-clerk", &["hook"]),
 ];
@@ -834,6 +842,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         },
         HostCmd::Wreck => host::update::timers::wreck(),
         HostCmd::Master { once } => host::master::main(once),
+        HostCmd::Scout { once } => host::scout::main(once),
         HostCmd::Rollback { drain_timeout } => host::update::bootstrap::rollback(drain_timeout),
         HostCmd::Clock => host::update::timers::clock(),
         HostCmd::Cleanup => host::update::timers::cleanup(),

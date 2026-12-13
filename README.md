@@ -17,14 +17,14 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 1. **`runyard init`** prepares each host over SSH.
 2. **Declare** hosts and repositories in `fleet.toml`, ideally in a private repository of your own.
 3. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
-4. **Each host works on its own.** `runyard-master` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
+4. **Each host works on its own.** `runyard-scout` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
 
 Once that is done, this is what happens each time you push:
 
 <p align="center"><a href="docs/images/job-flow.svg"><img src="docs/images/job-flow.svg" width="100%" alt="How a job reaches a host, in the five steps listed below"></a></p>
 
 1. You push (a pull request from a fork always runs on GitHub-hosted runners).
-2. GitHub queues the job for the labels in `CI_RUNS_ON`. `runyard-master` gets the queue with a read-only token; without one, the runners take turns.
+2. GitHub queues the job for the labels in `CI_RUNS_ON`. `runyard-scout` gets the queue with a read-only token and `runyard-master` gives the seats by it; without one, the runners take turns.
 3. It gives a free seat to a runner of that repository, which comes online.
 4. The runner gets the job from GitHub and runs it; `runyard-clerk` checks it first and cleans up after.
 5. The log and the result appear on GitHub, as for a GitHub-hosted runner.
@@ -109,9 +109,11 @@ On a host with two seats and n runners of one repository, two of them online (on
 ```
 systemd
 ├─ runyard-master                      resident (runyard-master.service): gives the seats,
-│  │                                   checks that jobs cannot reach the LAN, shares memory
+│  │                                   shares memory; holds no token
 │  ┊ standby: owner.repo.3 … .n        not processes: runners offline on GitHub, waiting for
 │  ┊                                   a seat; runyard-master starts one when a seat frees
+├─ runyard-scout                       resident (runyard-scout.service): asks GitHub which jobs
+│                                      wait, checks that jobs cannot reach the LAN
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
 ├─ Runner.Listener                     one per runner holding a seat, resident while it holds it
@@ -124,7 +126,7 @@ systemd
                                        (runyard-runner@owner.repo.2.service)
 ```
 
-`runyard-master`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
+`runyard-master`, `runyard-scout`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
 
 ### Resources per job
 

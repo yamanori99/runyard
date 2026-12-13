@@ -7,7 +7,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 - **Workflows are free; the host refuses.** A workflow written for GitHub-hosted runners runs unchanged; only `runs-on` comes from the variable `CI_RUNS_ON`. What the host does not allow, it refuses itself, at the point where the rule applies, and says why.
 - **Users stay free; safety is runyard's.** Nobody is asked to make a decision or a routine step for safety's sake. Limits are enforced by the host, not requested of a workflow.
 - **The host does not go down.** A host runs every job of its repositories, so protecting the host comes before using it fully. Jobs never wait in a hook: a job that reaches a runner runs or is refused at once.
-- **Private repositories only.** A public repository lets anyone run code through a pull request. Fork pull requests never reach these runners: the repository setting, the `runs-on` expression and the job-started hook each refuse them. A repository made public later loses its seats (runyard-master asks GitHub), and the job-started hook refuses its jobs, and any job whose event does not say.
+- **Private repositories only.** A public repository lets anyone run code through a pull request. Fork pull requests never reach these runners: the repository setting, the `runs-on` expression and the job-started hook each refuse them. A repository made public later loses its seats (runyard-scout asks GitHub), and the job-started hook refuses its jobs, and any job whose event does not say.
 - **No site in the package.** Host names, addresses, repositories, labels and limits live in the operator's private configuration repository (`fleet.toml`, [sync.md](sync.md)). `cargo xtask check-public` (Gitleaks, a denylist kept outside the package, clippy) enforces it.
 - **Rust, strictly.** No panics outside tests (`#![deny]` in `src/lib.rs`), unknown settings refused, values parsed once into types. Shell only where Rust cannot run yet.
 
@@ -17,7 +17,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 
 **Persistent runners, clean jobs.** Ephemeral runners would need a credential that can register runners on every host. Instead the job hooks empty the home directory, the tool cache, the work area and the runner user's temporary files at the start and the end of every job. Caches come from the workflow (`actions/cache`). The hooks run as the job's user, so they are not a trust boundary: they keep well-meaning jobs from leaving state behind. There is no sudo.
 
-**Seats.** A host takes at most `max-concurrent-jobs` jobs at once. GitHub gives a job to any idle runner, so only that many runners are online; the others are on standby with their units stopped. runyard-master moves seats to the repositories whose jobs are queued (with a read token per owner) or, without one, by turns. A runner on standby for 7 days gets a seat for a while, since GitHub removes a runner after 14 days offline.
+**Seats.** A host takes at most `max-concurrent-jobs` jobs at once. GitHub gives a job to any idle runner, so only that many runners are online; the others are on standby with their units stopped. runyard-master moves seats to the repositories whose jobs are queued or, without that, by turns. runyard-scout asks GitHub (with a read token per owner) and checks the network; runyard-master holds no token and acts on scout's answers only while they are fresh (a type that only a fresh answer can make), so a scout that stops leaves the seats by turns and the runners offline, never more seats. A runner on standby for 7 days gets a seat for a while, since GitHub removes a runner after 14 days offline.
 
 **What a job gets.** Each job keeps a share of the memory budget and may use more while others do not need it; runyard-master slows and, as a last step, stops the job furthest over its share. CPU and disk I/O are shared by weight, and new seats wait while CPU pressure stays high. The host keeps memory for itself outside the jobs' budget. Thread defaults follow the share. Jobs reach the internet but not the LAN (systemd IP lists, checked by a test unit before any runner goes online; fail closed). The job runs in its own cgroup apart from the runner's listener.
 
@@ -35,6 +35,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 
 - `src/cli/`: the commands run on the workstation (`sync`, `status`, `doctor`, `update`, ...).
 - `src/host/master/`: runyard-master and the seats.
+- `src/host/scout.rs`: runyard-scout (GitHub and the network check).
 - `src/host/update/`: follow, check-upgrade, runyard-update, bootstrap, OS maintenance.
 - `src/host/clerk/`: the job hooks.
 - `src/host/runner/`: runner instances, units and slices.

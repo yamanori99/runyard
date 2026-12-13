@@ -1,0 +1,21 @@
+[Unit]
+Description=runyard-scout: ask GitHub for queued jobs and try what jobs may reach, for runyard-master
+After=network-online.target runyard-clock.service
+ConditionPathExists=/opt/runyard/maintenance/runyard-scout.sh
+
+[Service]
+Slice=runyard-system.slice
+OOMScoreAdjust=-900
+# It says when it is ready and pings the watchdog after every stage; each stage is bounded (GitHub
+# 50 s, the network check 1 min). Stuck, systemd stops it and Restart= starts it again; meanwhile
+# runyard-master takes what it wrote last as too old: seats by turns, runners offline once the
+# network check is stale.
+Type=notify
+NotifyAccess=main
+WatchdogSec=3min
+ExecStart=/opt/runyard/maintenance/runyard-scout.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

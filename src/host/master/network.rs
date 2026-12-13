@@ -238,10 +238,26 @@ fn state_file() -> PathBuf {
     super::seats::dir().join("network")
 }
 
+/// A check older than this counts as none (runyard-scout checks every 10 minutes, and at once
+/// after one that failed).
+pub const STALE_SECS: u64 = 900;
+
+/// What the last check found, if it is recent: an older one (runyard-scout not running) is
+/// Unknown, and runners stay offline (fail-closed).
 pub fn state() -> State {
-    fs::read_to_string(state_file())
-        .map(|t| parse_state(&t))
-        .unwrap_or(State::Unknown)
+    let f = state_file();
+    let age = fs::metadata(&f)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| d.as_secs());
+    match runyard_scheduler::fresh::classify(
+        fs::read_to_string(&f).ok().zip(age),
+        crate::host::secs_or("RUNYARD_NETWORK_STALE", STALE_SECS as f64) as u64,
+    ) {
+        runyard_scheduler::fresh::Input::Fresh(t) => parse_state(&t),
+        _ => State::Unknown,
+    }
 }
 
 /// Where the lists go: the drop-in directory of the template.
