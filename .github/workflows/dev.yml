@@ -1,7 +1,9 @@
 # Development build: after each successful CI (Lint) of a push to main, build runyard as release.yml
 # does (Linux x86-64 musl, macOS aarch64) from that commit, and publish it as the pre-release
-# dev-<commit, 12 digits>: runyard-dev-<commit>-<target>.tar.gz, SHA256SUMS and a signed build
-# provenance (artifact attestation). `runyard update --dev` installs the newest after the same
+# dev-<commit, 12 digits>, titled with its version (0.21.0-DEV.42, numbered by its commits since
+# the last release, as build.rs does; the README's dev badge shows it):
+# runyard-dev-<commit>-<target>.tar.gz, SHA256SUMS and a signed build provenance (artifact
+# attestation). `runyard update --dev` installs the newest after the same
 # checks as a release (src/dist.rs); `runyard update --host` gives a host the build the machine
 # runs. One release per build: a published release is immutable on GitHub (its assets and tag
 # cannot change; a deleted release's tag name cannot be used again), so the release is made as a
@@ -46,6 +48,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # the history and the tags, to number the build (below)
+          fetch-depth: 0
+          fetch-tags: true
 
       - id: what
         env:
@@ -64,6 +69,14 @@ jobs:
           if [[ "${version}" != *-* ]]; then
             echo "::notice::Cargo.toml says ${version}, a release (release.yml publishes it); no development build"
             go=false
+          else
+            # numbered by its commits since the last release, as build.rs does: 0.21.0-DEV.42
+            since="$(git describe --tags --long --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed -E 's/^.*-([0-9]+)-g[0-9a-f]+$/\1/' || true)"
+            if [[ ! "${since}" =~ ^[0-9]+$ ]]; then
+              echo "::error::cannot number the build: no release tag before ${commit:0:7}"
+              exit 1
+            fi
+            version="${version}.${since}"
           fi
           echo "development build of ${commit:0:7}: runyard ${version} (go: ${go})"
           { echo "go=${go}"; echo "commit=${commit}"; echo "version=${version}"; } >> "${GITHUB_OUTPUT}"
@@ -108,6 +121,7 @@ jobs:
           set -euo pipefail
           bin="target/${TARGET}/release/runyard"
           got="$("${bin}" --version)"
+          # VERSION carries the build's number (0.21.0-DEV.42)
           want="runyard ${VERSION} (${COMMIT:0:7}, dev build)"
           if [[ "${got}" != "${want}" ]]; then
             echo "::error::${bin} --version says '${got}', expected '${want}'"
@@ -167,6 +181,7 @@ jobs:
             echo "::notice::main moved on to ${main:0:7}; its own run publishes it"
             exit 0
           fi
+          # the title is the version alone: the README's dev badge shows it
           if gh release view "${tag}" --repo "${repo}" >/dev/null 2>&1; then
             echo "::notice::${tag} is published already"
           else
@@ -174,7 +189,7 @@ jobs:
             # a draft with every asset, then published: a published release is immutable
             gh release create "${tag}" dist/*.tar.gz dist/SHA256SUMS --repo "${repo}" \
               --draft --prerelease --latest=false --target "${COMMIT}" \
-              --title "Development build ${COMMIT:0:7} (main)" --notes "${notes}"
+              --title "${VERSION}" --notes "${notes}"
             gh release edit "${tag}" --repo "${repo}" --draft=false --prerelease --latest=false
           fi
           # the older development builds go, with their tags
