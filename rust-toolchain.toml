@@ -1,0 +1,7 @@
+# The one Rust that builds and checks runyard, here and in CI. runyard follows the newest
+# stable: Dependabot proposes each new one; its pull request also sets rust-version in Cargo.toml
+# to the same version (CI checks that they agree). See AGENTS.md.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

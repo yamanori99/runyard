@@ -37,9 +37,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0   # with the tags: build.rs tells a release build by the tag of its commit
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Rust of rust-toolchain.toml, for the target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
 
       - name: The tag is the version of Cargo.toml and has release notes
         env:
