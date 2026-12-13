@@ -4,7 +4,7 @@
 [![Development build](https://img.shields.io/github/v/release/yamanori99/runyard?include_prereleases&sort=date&filter=*-DEV.*&display_name=release&style=flat-square&color=blue&label=dev&logo=github&logoColor=white)](https://github.com/yamanori99/runyard/releases?q=prerelease%3Atrue&expanded=true)
 [![CI](https://img.shields.io/github/actions/workflow/status/yamanori99/runyard/lint.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/yamanori99/runyard/actions/workflows/lint.yml)
 [![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
-[![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-blue?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![Rust v1.100+](https://img.shields.io/badge/rust-v1.100%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
 runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of **your private repositories** can run there with the workflows you already have for GitHub-hosted runners.
 
