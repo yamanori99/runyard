@@ -17,7 +17,7 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 1. **`runyard init`** prepares each host over SSH.
 2. **Declare** hosts and repositories in `fleet.toml`, ideally in a private repository of your own.
 3. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
-4. **Each host works on its own.** `runyard-master` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
+4. **You push your code; each host works on its own.** `runyard-master` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
 
 ## Background
 
