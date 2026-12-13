@@ -395,6 +395,10 @@ pub fn job_started() -> i32 {
         q("GITHUB_JOB"),
         q("GITHUB_RUN_ID")
     ));
+    // a repository with lab runners stays private: say so where its README does not
+    if crate::keep_private::read(&p.conf).contains(&env("GITHUB_REPOSITORY").to_ascii_lowercase()) {
+        println!("{}", crate::keep_private::warning());
+    }
     // which run this is, for runyard-master to find the job on GitHub (job_link.rs)
     let hint = me.home.join("actions-runner").join(super::job_link::HINT);
     let _ = fs::remove_file(&hint);

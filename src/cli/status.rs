@@ -496,7 +496,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     println!();
     if rows.is_empty() {
         println!(
-            "no runners under {} (add some with: sudo runyard add <owner>/<repo>)",
+            "no runners under {} (declare repositories in runyard.toml, then runyard sync)",
             conf.runner_root()
         );
         return Ok(0);

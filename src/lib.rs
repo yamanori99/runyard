@@ -25,6 +25,7 @@ mod clock;
 mod config;
 mod host;
 mod instance;
+mod keep_private;
 mod orggroup;
 mod read_token;
 mod run;
