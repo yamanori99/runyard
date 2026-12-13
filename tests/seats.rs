@@ -566,7 +566,7 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
     let _ = worker.kill();
     let _ = worker.wait();
     assert!(
-        r.out.contains("is known to use up to 9.0 GiB")
+        r.out.contains("heavy - 1.13 is counted as 10.3 GiB (its last 1 run(s))")
             && r.out
                 .contains(&format!("{} gave its seat up while idle", u("d-1"))),
         "{}",
@@ -581,7 +581,8 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
     assert_eq!(s.seated(), "a-1 b-1 c-1");
     assert_eq!(
         s.s.get(&format!("seats/expect.{}", u("a-1"))).trim(),
-        (9 * gib).to_string()
+        // one run so far: its most and 15 % (weights.rs, estimate)
+        (9 * gib + 9 * gib * 15 / 100).to_string()
     );
 }
 
@@ -641,7 +642,7 @@ fn memory_is_still_shared_while_an_update_drains_the_runners() {
     let _ = worker.kill();
     let _ = worker.wait();
     assert!(
-        r.out.contains("is known to use up to 15.0 GiB"),
+        r.out.contains("heavy - 1.13 is counted as 17.2 GiB (its last 1 run(s))"),
         "the running job is still watched: {}",
         r.out
     );

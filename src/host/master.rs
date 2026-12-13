@@ -457,7 +457,7 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .into_iter()
         .map(|x| x.0)
         .collect();
-    learn(p, t, &online, out);
+    learn(p, t, &online, super::share::of_host(&conf).budget, out);
     sweep(t, &online, out);
     if !maintenance(p) {
         shed(p, &conf, &online, out);
@@ -467,7 +467,7 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
 
 /// How heavy each job is (weights.rs): a job that starts gets what it is known to need written
 /// down for M1; while it runs its unit's most is kept; when it ends that is recorded.
-fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
+fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: &mut dyn Out) {
     use super::weights;
     let mut book: Option<weights::Book> = None;
     let mut changed = false;
@@ -481,15 +481,30 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], out: &mut dyn Out) {
             let r = t.running.entry(u.clone()).or_insert_with(|| {
                 let key = weights::running_job(u).map(|j| weights::key(u, &j));
                 let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
-                let need = key.as_deref().map_or(0, |k| weights::expected(b, k));
+                // what it is counted to need until it shows its size: its record, the same job
+                // under another name, its repository's most, or half the budget (weights.rs)
+                let (need, from) = match (key.as_deref(), budget) {
+                    (Some(k), Some(bu)) => {
+                        let (n, s) = weights::estimate(b, k, bu);
+                        (n, Some(s))
+                    }
+                    (Some(k), None) => (weights::expected(b, k), None),
+                    // the job's name could not be read: its repository's most, or half
+                    (None, Some(bu)) => {
+                        let (n, s) = weights::estimate(b, &weights::key(u, ""), bu);
+                        (n, Some(s))
+                    }
+                    (None, None) => (0, None),
+                };
                 if need > 0 {
                     let _ = fs::write(weights::expect_file(u), need.to_string());
                     out.line(&format!(
-                        "{u}: {} is known to use up to {:.1} GiB; that room is kept for it",
+                        "{u}: {} is counted as {:.1} GiB ({}); that room is kept for it",
                         key.as_deref()
                             .and_then(|k| k.split_once('\t'))
                             .map_or("its job", |x| x.1),
-                        need as f64 / super::share::GIB as f64
+                        need as f64 / super::share::GIB as f64,
+                        from.map_or("its record".to_string(), |s| s.describe())
                     ));
                 }
                 weights::Running { key, peak: 0 }
