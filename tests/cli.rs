@@ -69,6 +69,8 @@ impl Fake {
             .env("FAKE_DIR", &self.dir)
             .env("HOME", self.dir.join("home"))
             .env("RUNYARD_TESTING", "1")
+            // the output's marks follow the locale: the same on every machine
+            .env("LC_ALL", "C")
             .env(
                 "RUNYARD_DOWNLOAD_BASE",
                 format!("file://{}", self.dir.join("rel").display()),
