@@ -7,10 +7,10 @@
 //! a patch also the first release of its line (X.Y.0), and the newest development build unless it
 //! is newer (on a release branch, main's builds are): a fresh container (the image of
 //! systemd-test, systemd as PID 1) is set up as a host by that build's own `runyard init --host`,
-//! which downloads it from GitHub and verifies it as on a real host. Then this checkout's runyard runs `sync --yes` with a declaration that pins
-//! the development build of this commit, laid out on disk as GitHub publishes one
-//! (RUNYARD_DOWNLOAD_BASE). The host must end on this commit's build with runyard-master
-//! running, and a second sync must find everything as declared.
+//! which downloads it from GitHub and verifies it as on a real host. Then this checkout's runyard
+//! runs `sync --yes` with a declaration that pins the development build of this commit, laid out
+//! on disk as GitHub publishes one (RUNYARD_DOWNLOAD_BASE). The host must end on this commit's
+//! build with runyard-master running, and a second sync must find everything as declared.
 //!
 //! ssh is a stand-in that runs the command in the container as the operator `ops`, whose sudo
 //! asks no password there (never on a real host). The host fetches its source from GitHub, so the
