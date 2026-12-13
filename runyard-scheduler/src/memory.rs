@@ -1,7 +1,7 @@
 //! What a job may use of the host's memory: shared, with a share each job keeps (0.18).
 //!
 //! The host keeps a reserve for the OS, the runners' listeners and runyard; the rest is the jobs'
-//! budget. Each job slot has a share of it, budget / job slots. Memory is shared like CPU, but
+//! budget. Each seat has a share of it, budget / seats. Memory is shared like CPU, but
 //! with the share as a promise: a job within its share is never slowed or stopped for another.
 //!
 //! - **M1, admission** ([`admit`]): a runner goes online only if the memory that is free, plus
@@ -19,13 +19,13 @@
 
 pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const MIB: u64 = 1024 * 1024;
-/// Below this a job slot is of little use (the runner itself and a toolchain need about 1 GiB).
+/// Below this a seat is of little use (the runner itself and a toolchain need about 1 GiB).
 pub const MIN_USEFUL: u64 = 2 * GIB;
 
 /// The setting `memory-per-job`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Memory {
-    /// (host memory - reserve) / job slots.
+    /// (host memory - reserve) / seats.
     Auto,
     /// No division: the unit's own limit (85 % of the host) only.
     Off,
@@ -90,21 +90,21 @@ pub fn slice_properties(total: u64) -> Vec<String> {
 /// What a runner unit is given when it takes a seat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Share {
-    /// The share of one job slot in bytes (MemoryLow); None: memory is not divided.
+    /// The share of one seat in bytes (MemoryLow); None: memory is not divided.
     pub memory: Option<u64>,
     /// The jobs' budget, host memory - reserve: what one job may grow to (MemoryMax).
     pub budget: Option<u64>,
 }
 
-/// The share of one job slot. `slots` is None when the host does not limit its jobs (then there
+/// The share of one seat. `seats` is None when the host does not limit its jobs (then there
 /// is nothing to divide by, and `auto` gives no limit).
-pub fn compute(mem: Memory, total: u64, slots: Option<u32>) -> Share {
-    let slots = slots.filter(|n| *n > 0);
+pub fn compute(mem: Memory, total: u64, seats: Option<u32>) -> Share {
+    let seats = seats.filter(|n| *n > 0);
     let budget = (total > 0).then(|| total - reserve(total).min(total));
     let memory = match mem {
         Memory::Off => None,
         Memory::Fixed(b) => Some(b),
-        Memory::Auto => slots.zip(budget).map(|(n, b)| b / u64::from(n)),
+        Memory::Auto => seats.zip(budget).map(|(n, b)| b / u64::from(n)),
     };
     Share {
         budget: memory.and(budget).map(|b| b.max(memory.unwrap_or(0))),
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn memory_is_divided_by_the_job_slots_after_the_reserve() {
-        // 20 GiB, 3 slots: reserve 2.5 GiB, 17.5 / 3
+        // 20 GiB, 3 seats: reserve 2.5 GiB, 17.5 / 3
         let s = compute(Memory::Auto, 20 * GIB, Some(3));
         assert_eq!(s.memory, Some((20 * GIB - 20 * GIB / 8) / 3));
         // the reserve is at least 1 GiB and at most 4 GiB

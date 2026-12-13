@@ -218,7 +218,6 @@ enum HostCmd {
     Restore,
     /// runyard-wreck.timer: start runners an interrupted update or a dead runyard-master left
     /// stopped. Also run as runyard-wreck.
-    #[command(alias = "recover")]
     Wreck,
     /// Back to the previous release with the runners drained.
     Rollback {
@@ -227,7 +226,6 @@ enum HostCmd {
     },
     /// runyard-master.service: give the seats to the runners, check the job network, share
     /// memory. Also run as runyard-master.
-    #[command(alias = "balance")]
     Master {
         #[arg(long)]
         once: bool,
@@ -911,7 +909,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             allow_older,
             job_wait,
             detach,
-        } => host::update::follow::install_main(host::update::follow::InstallOpts {
+        } => host::update::channel::install_main(host::update::channel::InstallOpts {
             build,
             from,
             allow_older,

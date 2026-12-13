@@ -327,13 +327,13 @@ pub fn main(o: Opts) -> i32 {
         let Some((id, _mine, end)) = window_at(&pl, t) else {
             return 0;
         };
-        // First runyard itself (setting follow, host/follow.rs), then the OS: a new build of
+        // First runyard itself (setting channel, host/update/channel.rs), then the OS: a new build of
         // runyard is installed by an update of its own, and the OS updates wait for the next
         // check (they do not run while it does).
         if !busy(&p)
             && matches!(
-                super::follow::run(&p, &conf, &id, Some(end), &mut |l| say(l)),
-                super::follow::Outcome::Started
+                super::channel::run(&p, &conf, &id, Some(end), &mut |l| say(l)),
+                super::channel::Outcome::Started
             )
         {
             return 0;

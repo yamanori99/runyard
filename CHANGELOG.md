@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- The host commands `runyard host balance` and `runyard host recover`, old names of `host master` and `host wreck`, are removed.
 - Breaking: an update takes over hosts of 0.20.0 and later. A host on an older version must be installed again (its runners removed, the old installation deleted); `runyard sync` stops before it changes anything there and says so. Support for releases before 0.19 (`runyard-balance`, `runyard-recover`) and for an installation under the old name lab-runner is gone. So is support for runners of older layouts: names before 0.10 (`gha-` users, `actions.runner.*` units), runners that run `runsvc.sh` (registered before 0.18; a sync registers such a runner again), and the paused-runner list of 0.7; `host prepare-runner` and `host forget-service` are removed.
 
 ### Fixed

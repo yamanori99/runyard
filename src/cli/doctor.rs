@@ -385,8 +385,8 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.push(check_runner_versions(host));
     out.push(check_last_online(host));
     out.push(check_job_network(&conf));
-    let slots = crate::seat_limit::doctor(host, &conf);
-    out.push(c(slots.level, "seats held", slots.detail));
+    let held = crate::seat_limit::doctor(host, &conf);
+    out.push(c(held.level, "seats held", held.detail));
     let (warn, share) = crate::host::master::share::report(&conf);
     out.push(c(
         if warn { Level::Warn } else { Level::Ok },
@@ -750,7 +750,7 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
     }
     if !host.is_fake() {
         let (line, problem) =
-            crate::host::update::follow::summary(&crate::host::Paths::get(), conf);
+            crate::host::update::channel::summary(&crate::host::Paths::get(), conf);
         out.push(c(
             if problem { Level::Warn } else { Level::Ok },
             "channel",

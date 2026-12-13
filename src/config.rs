@@ -36,7 +36,7 @@ pub enum Kind {
     Services,
     /// none, or CIDR:reason,... (host/network.rs).
     Networks,
-    /// release, dev or off (host/update/follow.rs).
+    /// release, dev or off (host/update/channel.rs).
     Channel,
 }
 

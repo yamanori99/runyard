@@ -61,7 +61,7 @@ pub struct Repo {
 /// The scheduler's settings for a run.
 #[derive(Debug, Clone)]
 pub struct Policy {
-    /// Job slots of the host.
+    /// Seats of the host.
     pub limit: usize,
     /// Seconds an idle runner keeps its seat before giving it up by turns.
     pub dwell: f64,
@@ -121,7 +121,7 @@ pub struct Report {
     pub makespan: u64,
     /// Seats given up by a decision.
     pub moves: usize,
-    /// Seat-seconds spent offline or idle while some job was queued (a slot that could have
+    /// Seat-seconds spent offline or idle while some job was queued (a seat that could have
     /// worked).
     pub wasted_slot_seconds: u64,
     /// Broken invariants (empty when the run was sound).
@@ -367,7 +367,7 @@ fn seats_of(runners: &[Runner], holding: bool) -> Vec<Seat> {
 }
 
 /// The workload of the measurements: three private repositories with three runners each on a
-/// host of three job slots (about 60 % busy); one busy (a push every 20 minutes, 3 jobs of 3–15 minutes), two
+/// host of three seats (about 60 % busy); one busy (a push every 20 minutes, 3 jobs of 3–15 minutes), two
 /// quieter.
 pub fn lab_like(seed: u64, poll: Option<u64>) -> Scenario {
     let repo = |name: &str, gap: f64, jobs: usize, d: (u64, u64)| Repo {

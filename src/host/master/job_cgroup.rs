@@ -128,7 +128,7 @@ pub fn worker_of(unit: &str) -> Option<i32> {
 
 /// Processes of a job that ending its steps keeps: Runner.Worker, which then reports the failure
 /// to GitHub, runs the steps that run always and the job-completed hook; and runyard's own helper
-/// of the job (the job slot's holder).
+/// of the job (the seat's holder).
 fn kept(comm: &str) -> bool {
     comm == "Runner.Worker" || comm == "runyard"
 }

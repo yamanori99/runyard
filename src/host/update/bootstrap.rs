@@ -455,14 +455,6 @@ fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
     ] {
         crate::host::mkdir_mode(d, 0o755).map_err(|e| e.to_string())?;
     }
-    // The job slots of before 0.19 (lock files, and a directory every runner user could write):
-    // seats keep the limit now (seats.rs). remove_dir_all does not follow links.
-    for d in ["slots", "jobs"] {
-        let d = p.var_lib.join(d);
-        if d.is_dir() && !d.is_symlink() {
-            let _ = std::fs::remove_dir_all(&d);
-        }
-    }
     if !p.conf.exists() {
         crate::host::write_atomic(&p.conf, embedded::DEFAULT_CONF.as_bytes(), 0o644)
             .map_err(|e| e.to_string())?;

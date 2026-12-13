@@ -1,4 +1,4 @@
-//! runyard-master: it gives this host's seats (job slots) to its runners. It is the only process
+//! runyard-master: it gives this host's seats to its runners. It is the only process
 //! that waits for seats; a runner without one is on standby, its unit stopped (seats.rs).
 //!
 //! Every POLL seconds:
@@ -42,9 +42,9 @@ pub fn lock_file(p: &Paths) -> PathBuf {
 }
 
 /// Held for each pause or resume, and briefly by a drain before it looks at the runners.
-pub struct BalanceLock(#[allow(dead_code)] fs::File);
+pub struct MasterLock(#[allow(dead_code)] fs::File);
 
-pub fn lock(p: &Paths, wait: bool) -> Option<BalanceLock> {
+pub fn lock(p: &Paths, wait: bool) -> Option<MasterLock> {
     let path = lock_file(p);
     if let Some(d) = path.parent() {
         let _ = fs::create_dir_all(d);
@@ -61,7 +61,7 @@ pub fn lock(p: &Paths, wait: bool) -> Option<BalanceLock> {
         libc::LOCK_EX | libc::LOCK_NB
     };
     // SAFETY: flock on a descriptor we own; released when the file is dropped.
-    (unsafe { libc::flock(f.as_raw_fd(), mode) } == 0).then_some(BalanceLock(f))
+    (unsafe { libc::flock(f.as_raw_fd(), mode) } == 0).then_some(MasterLock(f))
 }
 
 /// An update, OS maintenance or a drain is in progress (or left its state): hands off.
@@ -72,8 +72,7 @@ pub fn maintenance(p: &Paths) -> bool {
         || crate::host::update::osupdate::rebooting(p)
 }
 
-/// Seats apply (a limit on concurrent jobs): the limit. Seats are the only way the limit is kept
-/// (0.19); before, job slots (flock, hooks) kept it too, and pause-when-full off left them alone.
+/// Seats apply (a limit on concurrent jobs): the limit. Seats are the only way the limit is kept.
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
     let max = crate::seat_limit::limit(conf).unwrap_or(2);
     (max > 0).then_some(max)

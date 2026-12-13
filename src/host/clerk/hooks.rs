@@ -4,8 +4,8 @@
 //!
 //! GitHub-hosted runners start every job on a fresh machine. To match that, everything that could
 //! carry over between jobs is deleted, for all languages; the job-started hook also refuses code
-//! from forks and too little free disk space, and waits for a job slot (at most
-//! max-concurrent-jobs jobs at a time on this host).
+//! from forks and public repositories, too little free disk space, and a runner without a seat.
+//! It never waits.
 //!
 //! A job can set environment variables for these hooks (GITHUB_ENV, its own environment), so the
 //! installed program takes its settings only from the root-owned config file and its user and home
@@ -312,7 +312,7 @@ pub fn public_check(payload: Option<&str>) -> Result<(), String> {
 // ---- seats -------------------------------------------------------------------------------
 // The limit on concurrent jobs is kept by seats (seats.rs): a runner is online only while it holds
 // one. A job that reaches a runner without a seat is refused, as a last line in case the seats are
-// ever wrong. Before 0.19 the hooks also held a job slot (flock, a holder process per job).
+// ever wrong.
 
 /// The runner unit this hook runs in (its subgroups are `listener` and `job`).
 fn own_unit() -> Option<String> {

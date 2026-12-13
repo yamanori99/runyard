@@ -1,4 +1,4 @@
-//! Seats: a runner is online on GitHub only while it holds one of the host's job slots.
+//! Seats: a runner is online on GitHub only while it holds one of the host's seats.
 //!
 //! GitHub hands a job to any idle online runner whose labels match; it does not know a host's
 //! limit on concurrent jobs. So the number of runners online never exceeds the limit, and these
