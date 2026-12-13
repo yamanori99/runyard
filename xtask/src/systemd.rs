@@ -429,6 +429,30 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         ));
     }
     c.ok("the release installs the seat drop-in on every runner unit");
+    // before an update changes anything, the new version says whether it can take the host
+    // over: a setting it would not take stops it, with the line, and changes nothing
+    let (ok, out) = sh("/root/runyard host check-upgrade")?;
+    if !ok || !out.contains("the update may go on") {
+        return Err(format!(
+            "check-upgrade refused a host it can take over:\n{out}"
+        ));
+    }
+    must(
+        "cp /etc/runyard/runyard.conf /root/conf.before && echo RUNYARD_FOLLOW=nightly >> /etc/runyard/runyard.conf",
+    )?;
+    let (ok, out) = sh("/root/runyard host check-upgrade --from 0.20.0; echo rc=$?")?;
+    let after = must("cat /etc/runyard/runyard.conf")?;
+    if !ok
+        || !out.contains("rc=3")
+        || !out.contains("line 4: follow = nightly")
+        || !after.contains("RUNYARD_FOLLOW=nightly")
+    {
+        return Err(format!(
+            "check-upgrade did not stop at a setting the new version does not take:\n{out}"
+        ));
+    }
+    must("mv /root/conf.before /etc/runyard/runyard.conf")?;
+    c.ok("an update is checked against the host before it changes anything: a setting the new version does not take stops it, named by its line (host check-upgrade)");
     // an address of the LAN to keep jobs from (192.168.77.1) and one that stands for the internet
     // (198.51.100.1), both on lo (this kernel may lack dummy interfaces); the container's own
     // subnet on eth0 is the directly connected one

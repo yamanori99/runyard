@@ -59,6 +59,28 @@ fn step_preflight(s: &mut Step) -> Result<(), String> {
     Ok(())
 }
 
+/// Before anything changes: what this version changes on the host by itself, and whether a
+/// person has to change something first (host/upgrade.rs). If so, nothing is changed.
+fn step_upgrade(s: &mut Step) -> Result<(), String> {
+    let r = super::upgrade::check_host(&Paths::get(), None);
+    for i in &r.auto {
+        s.note(&format!("{}: {}", i.what, i.change));
+    }
+    if r.clear() {
+        return Ok(());
+    }
+    Err(format!(
+        "runyard {} cannot take this host over from {} without a change first: {}; nothing was changed",
+        r.to,
+        if r.from.is_empty() {
+            "what is installed"
+        } else {
+            r.from.as_str()
+        },
+        r.blockers()
+    ))
+}
+
 fn step_packages(s: &mut Step) -> Result<(), String> {
     let pkgs = embedded::packages();
     retry(3, 10.0, s, || apt(&["update"]))?;
@@ -616,8 +638,9 @@ fn run_steps(p: &Paths, ui: &mut Ui, o: &Opts) -> Result<(), i32> {
     };
     // These steps add packages and downloads but replace nothing a running job uses, so the
     // runners keep working meanwhile.
-    let early: [(&str, &str, StepFn); 8] = [
+    let early: [(&str, &str, StepFn); 9] = [
         ("preflight", "pre-flight checks", step_preflight),
+        ("upgrade", "what this version changes", step_upgrade),
         ("packages", "apt packages", step_packages),
         ("gh", "GitHub CLI", step_gh),
         ("clock", "clock", step_clock),
