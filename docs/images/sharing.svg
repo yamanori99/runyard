@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 360" width="1040" height="360" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 380" width="1040" height="380" role="img" aria-labelledby="t d">
   <title id="t">runyard: what a job gets on a host</title>
-  <desc id="d">A host with four seats. Runner a#1 and b#1 run jobs; a#2 and c#1 are online without a job; the other runners are on standby, offline. Memory: after a reserve, each seat has an equal share. a#1 uses part of its share; b#1 uses its share and borrows from the share of the idle runner c#1. CPU and disk I/O are shared by equal weight without a cap, and each job gets a default thread count. Below min-free-gib of free disk space no runner goes online. A drawing, not to scale, of no particular host.</desc>
+  <desc id="d">A host with four seats. Runners a#1 and b#1 run jobs; a#2 and c#1 are online, waiting for a job; the other runners are on standby, offline. Memory: after a reserve, each seat has an equal share. a#1 uses part of its share; b#1 uses its share and borrows from the share of c#1, which has no job. CPU and disk I/O are shared by equal weight without a cap, and each job gets a default thread count. Below min-free-gib of free disk space no runner goes online. A drawing, not to scale, of no particular host.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --gh-bg:#f6f8fa; --gh:#59636e; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -31,13 +31,13 @@
       <rect width="7" height="7" style="fill:var(--card)"/><rect width="3.5" height="7" style="fill:var(--host)"/>
     </pattern>
   </defs>
-  <rect class="bg" x="0" y="0" width="1040" height="360" rx="12"/>
-  <rect class="host" x="24" y="24" width="992" height="312" rx="12"/>
+  <rect class="bg" x="0" y="0" width="1040" height="380" rx="12"/>
+  <rect class="host" x="24" y="24" width="992" height="332" rx="12"/>
   <text class="h" x="44" y="58">Runner host</text>
   <text class="s" x="190" y="58">what a job gets, set by the host: the workflow asks for nothing</text>
 
   <!-- seats: a#1 and b#1 have jobs, a#2 and c#1 are online and idle -->
-  <rect class="card" x="44" y="76" width="300" height="240" rx="8"/>
+  <rect class="card" x="44" y="76" width="300" height="260" rx="8"/>
   <text class="b" x="60" y="102">Seats</text>
   <text class="s" x="60" y="124">jobs at once: <tspan class="m" style="fill:var(--fg)">max-concurrent-jobs</tspan></text>
   <rect class="busy" x="60"  y="138" width="60" height="30" rx="6"/><text class="m on" x="90"  y="158" text-anchor="middle">a#1</text>
@@ -50,12 +50,12 @@
   <circle class="busy" cx="140" cy="225" r="8"/><circle class="off" cx="164" cy="225" r="8"/><circle class="off" cx="188" cy="225" r="8"/><circle class="off" cx="212" cy="225" r="8"/>
   <text class="m" x="60" y="256">repo-c</text>
   <circle class="idle" cx="140" cy="251" r="8"/><circle class="off" cx="164" cy="251" r="8"/><circle class="off" cx="188" cy="251" r="8"/><circle class="off" cx="212" cy="251" r="8"/>
-  <circle class="busy" cx="68" cy="292" r="6"/><text class="s" x="80" y="297">job</text>
-  <circle class="idle" cx="126" cy="292" r="6"/><text class="s" x="138" y="297">online, idle</text>
-  <circle class="off" cx="234" cy="292" r="6"/><text class="s" x="246" y="297">standby</text>
+  <circle class="busy" cx="68" cy="276" r="6"/><text class="s" x="80" y="281">running a job</text>
+  <circle class="idle" cx="68" cy="300" r="6"/><text class="s" x="80" y="305">online, waiting for a job</text>
+  <circle class="off" cx="68" cy="324" r="6"/><text class="s" x="80" y="329">standby: offline, no process</text>
 
   <!-- memory: reserve, then one share per seat; b#1 borrows from c#1's share -->
-  <rect class="card" x="360" y="76" width="400" height="240" rx="8"/>
+  <rect class="card" x="360" y="76" width="400" height="260" rx="8"/>
   <text class="b" x="376" y="102">Memory</text>
   <text class="s" x="376" y="124">one share per seat, after a reserve</text>
   <rect class="reserve" x="376" y="138" width="40" height="30" rx="3"/>
@@ -70,13 +70,13 @@
   <text class="m" x="539" y="190" text-anchor="middle">a#2</text>
   <text class="m" x="621" y="190" text-anchor="middle">b#1</text>
   <text class="m" x="703" y="190" text-anchor="middle">c#1</text>
-  <rect class="use" x="376" y="210" width="22" height="12" rx="2"/><text class="s" x="406" y="221">a job's use of its share</text>
-  <rect class="lent" x="376" y="234" width="22" height="12"/><text class="s" x="406" y="245">borrowed from an idle runner's share</text>
+  <rect class="use" x="376" y="210" width="22" height="12" rx="2"/><text class="s" x="406" y="221">memory a running job uses</text>
+  <rect class="lent" x="376" y="234" width="22" height="12"/><text class="s" x="406" y="245">borrowed: a share whose runner has no job</text>
   <rect class="reserve" x="376" y="258" width="22" height="12"/><text class="s" x="406" y="269">reserve: the OS, the listeners, runyard</text>
-  <text class="s" x="376" y="300">a drawing, not to scale, of no particular host</text>
+  <text class="s" x="376" y="320">a drawing, not to scale, of no particular host</text>
 
   <!-- shared by weight; disk space -->
-  <rect class="card" x="776" y="76" width="224" height="240" rx="8"/>
+  <rect class="card" x="776" y="76" width="224" height="260" rx="8"/>
   <text class="b" x="792" y="102">CPU and disk I/O</text>
   <text class="s" x="792" y="126">equal weights, no cap</text>
   <text class="s" x="792" y="147">threads: the job's part</text>
