@@ -853,8 +853,15 @@ pub fn look(
     }
     let mut failed: Vec<String> = vec![];
     for (g, e) in unknown {
+        // only a passing failure (GitHub not reached, or its own error) keeps the last answer: a
+        // token GitHub rejects, or none, means seats by turns at once, as before
+        let passing = match &e {
+            ApiError::Unreachable(_) => true,
+            ApiError::Http { status, .. } => *status >= 500,
+            _ => false,
+        };
         let e = e.to_string();
-        let kept = prev.and_then(|p| {
+        let kept = prev.filter(|_| passing).and_then(|p| {
             let at = p.group_at.get(&g).copied().unwrap_or(p.at);
             (p.fallback.is_none() && now >= at && now - at <= FRESH_SECS)
                 .then(|| p.groups.get(&g).cloned().map(|n| (n, at)))
@@ -1802,5 +1809,20 @@ mod tests {
         // without an earlier answer, as before: unknown
         let alone = look(&one_down, &m, &mut GroupCache::default(), 150, None);
         assert!(alone.fresh(150).is_none());
+        // a token GitHub rejects is no passing failure: seats by turns at once
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "/repos/acme/r1/actions/runs?status=queued&per_page=10".to_string(),
+            Err(ApiError::Rejected {
+                owner: "acme".into(),
+            }),
+        );
+        let rejected = Fake {
+            answers,
+            asked: Asked::new(vec![]),
+        };
+        let fourth = look(&rejected, &m, &mut GroupCache::default(), 150, Some(&first));
+        assert!(fourth.fresh(150).is_none());
+        assert!(fourth.fallback.as_deref().is_some_and(|f| f.contains("rejected")));
     }
 }
