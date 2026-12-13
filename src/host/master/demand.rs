@@ -528,6 +528,13 @@ pub struct State {
     /// Unix time of the last look at the repositories' visibility (PUBLIC_SECS).
     #[serde(default)]
     pub public_at: i64,
+    /// When each group's answer was had (Unix time), where it is older than `at`: GitHub did not
+    /// answer for it in this look, and its last answer is kept while it is fresh.
+    #[serde(default)]
+    pub group_at: BTreeMap<String, i64>,
+    /// Why a group's answer is an older one (group -> error).
+    #[serde(default)]
+    pub late: BTreeMap<String, String>,
 }
 
 /// A look older than this is not used: seats go by turns again.
@@ -540,7 +547,15 @@ impl State {
         if self.fallback.is_some() || now < self.at - 5 {
             return None;
         }
-        let age = u64::try_from(now - self.at).unwrap_or(0);
+        // as old as its oldest answer: one late repository makes the whole demand stale only
+        // once its own last answer is
+        let oldest = self
+            .groups
+            .keys()
+            .map(|g| self.group_at.get(g).copied().unwrap_or(self.at))
+            .min()
+            .unwrap_or(self.at);
+        let age = u64::try_from(now - oldest).unwrap_or(0);
         runyard_scheduler::fresh::classify(Some((self.groups.clone(), age)), FRESH_SECS as u64)
             .fresh()
     }
@@ -706,12 +721,55 @@ pub fn group_repos(api: &dyn Api, org: &str) -> Result<(Vec<String>, Option<Stri
     Ok((repos, problem))
 }
 
-/// One look: the need of every served repository, or the reason it is unknown.
+/// How many repositories are asked about at once. Each request takes at most 10 s; asked one by
+/// one, a slow repository held up every other one. The number of requests does not change
+/// (interval keeps a token within its rate limit).
+pub const ASK_AT_ONCE: usize = 4;
+
+/// What waits for each of `tasks`, asked [`ASK_AT_ONCE`] at a time; the answers in their order.
+fn ask_all(api: &(dyn Api + Sync), tasks: &[Served], now: i64) -> Vec<Result<Need, ApiError>> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let answers: Vec<Mutex<Option<Result<Need, ApiError>>>> =
+        tasks.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..ASK_AT_ONCE.min(tasks.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(s) = tasks.get(i) else { break };
+                    let got = need_of(api, s, now);
+                    if let Some(slot) = answers.get(i)
+                        && let Ok(mut a) = slot.lock()
+                    {
+                        *a = Some(got);
+                    }
+                }
+            });
+        }
+    });
+    answers
+        .into_iter()
+        .map(|m| {
+            m.into_inner().ok().flatten().unwrap_or_else(|| {
+                Err(ApiError::Unreachable(
+                    "the request was not made (its thread ended)".into(),
+                ))
+            })
+        })
+        .collect()
+}
+
+/// One look: the need of every served repository, or the reason it is unknown. A group GitHub
+/// does not answer for this time keeps its answer of `prev` while that is fresh (State::group_at),
+/// so that one slow or failing repository does not take the demand of all the others away.
 pub fn look(
-    api: &dyn Api,
+    api: &(dyn Api + Sync),
     served: &BTreeMap<String, Served>,
     cache: &mut GroupCache,
     now: i64,
+    prev: Option<&State>,
 ) -> State {
     let mut st = State {
         at: now,
@@ -728,22 +786,12 @@ pub fn look(
             .collect(),
         ..State::default()
     };
-    let mut failed: Vec<String> = vec![];
-    let mut seen_errors: BTreeSet<String> = BTreeSet::new();
-    let mut fail = |e: ApiError, failed: &mut Vec<String>| {
-        let e = e.to_string();
-        if seen_errors.insert(e.clone()) {
-            failed.push(e);
-        }
-    };
+    // what each group is: its repositories to ask about, or why they are not known
+    let mut asks: Vec<(String, Served)> = vec![];
+    let mut unknown: BTreeMap<String, ApiError> = BTreeMap::new();
     for (g, s) in served {
         if !s.repo.is_empty() {
-            match need_of(api, s, now) {
-                Ok(n) => {
-                    st.groups.insert(g.clone(), n);
-                }
-                Err(e) => fail(e, &mut failed),
-            }
+            asks.push((g.clone(), s.clone()));
             continue;
         }
         // an organization: the sum over the repositories of its runner group
@@ -760,7 +808,7 @@ pub fn look(
                     (r, p)
                 }
                 Err(e) => {
-                    fail(e, &mut failed);
+                    unknown.insert(g.clone(), e);
                     continue;
                 }
             },
@@ -768,30 +816,65 @@ pub fn look(
         if let Some(p) = problem {
             st.org_problems.insert(s.owner.clone(), p);
         }
-        let mut total = Need::default();
-        let mut ok = true;
+        if repos.is_empty() {
+            st.groups.insert(g.clone(), Need::default());
+        }
         for repo in repos {
-            let one = Served {
-                owner: s.owner.clone(),
-                repo,
-                labels: s.labels.clone(),
-            };
-            match need_of(api, &one, now) {
-                Ok(n) => {
-                    total.queued += n.queued;
-                    total.oldest = total.oldest.max(n.oldest);
-                    total.other_labels += n.other_labels;
-                    total.names.extend(n.names);
-                }
-                Err(e) => {
-                    fail(e, &mut failed);
-                    ok = false;
-                    break;
-                }
+            asks.push((
+                g.clone(),
+                Served {
+                    owner: s.owner.clone(),
+                    repo,
+                    labels: s.labels.clone(),
+                },
+            ));
+        }
+    }
+    let tasks: Vec<Served> = asks.iter().map(|x| x.1.clone()).collect();
+    for ((g, _), got) in asks.iter().zip(ask_all(api, &tasks, now)) {
+        if unknown.contains_key(g) {
+            continue;
+        }
+        match got {
+            Ok(n) => {
+                let total = st.groups.entry(g.clone()).or_default();
+                total.queued += n.queued;
+                total.oldest = total.oldest.max(n.oldest);
+                total.other_labels += n.other_labels;
+                total.names.extend(n.names);
+                total.jobs.extend(n.jobs);
+            }
+            Err(e) => {
+                // an organization is known only with every repository of its group
+                st.groups.remove(g);
+                unknown.insert(g.clone(), e);
             }
         }
-        if ok {
-            st.groups.insert(g.clone(), total);
+    }
+    let mut failed: Vec<String> = vec![];
+    for (g, e) in unknown {
+        // only a passing failure (GitHub not reached, or its own error) keeps the last answer: a
+        // token GitHub rejects, or none, means seats by turns at once, as before
+        let passing = match &e {
+            ApiError::Unreachable(_) => true,
+            ApiError::Http { status, .. } => *status >= 500,
+            _ => false,
+        };
+        let e = e.to_string();
+        let kept = prev.filter(|_| passing).and_then(|p| {
+            let at = p.group_at.get(&g).copied().unwrap_or(p.at);
+            (p.fallback.is_none() && now >= at && now - at <= FRESH_SECS)
+                .then(|| p.groups.get(&g).cloned().map(|n| (n, at)))
+                .flatten()
+        });
+        match kept {
+            Some((n, at)) => {
+                st.groups.insert(g.clone(), n);
+                st.group_at.insert(g.clone(), at);
+                st.late.insert(g, e);
+            }
+            None if !failed.contains(&e) => failed.push(e),
+            None => {}
         }
     }
     if !failed.is_empty() {
@@ -913,9 +996,27 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
     if waiting.is_empty() {
         waiting.push("no job queued".into());
     }
+    // the repositories GitHub did not answer for this time: their last answer stands in
+    let late: Vec<String> = st
+        .late
+        .iter()
+        .map(|(g, e)| {
+            let repo = st.repos.get(g).cloned().unwrap_or_else(|| g.clone());
+            let at = st.group_at.get(g).copied().unwrap_or(st.at);
+            format!("{repo} as of {} s ago ({e})", now - at)
+        })
+        .collect();
+    let late = if late.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; not answered this time, so the last answer is used: {}",
+            late.join("; ")
+        )
+    };
     (
         format!(
-            "to the repositories whose jobs are queued (GitHub asked {age} s ago): {}",
+            "to the repositories whose jobs are queued (GitHub asked {age} s ago): {}{late}",
             waiting.join("; ")
         ),
         false,
@@ -1130,11 +1231,25 @@ pub fn unserved_summary(st: Option<&State>, now: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// The paths asked, from any thread (look asks several at once).
+    struct Asked(Mutex<Vec<String>>);
+    impl Asked {
+        fn new(v: Vec<String>) -> Self {
+            Asked(Mutex::new(v))
+        }
+        fn borrow(&self) -> MutexGuard<'_, Vec<String>> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+        fn borrow_mut(&self) -> MutexGuard<'_, Vec<String>> {
+            self.borrow()
+        }
+    }
 
     struct Fake {
         answers: BTreeMap<String, Result<serde_json::Value, ApiError>>,
-        asked: RefCell<Vec<String>>,
+        asked: Asked,
     }
     impl Api for Fake {
         fn get(&self, _owner: &str, path: &str) -> Result<serde_json::Value, ApiError> {
@@ -1206,7 +1321,7 @@ mod tests {
         );
         let api = Fake {
             answers,
-            asked: RefCell::new(vec![]),
+            asked: Asked::new(vec![]),
         };
         let now = epoch_of("2026-12-11T10:01:00Z").unwrap_or(0);
         let n = need_of(&api, &served(), now);
@@ -1236,11 +1351,11 @@ mod tests {
         );
         let api = Fake {
             answers,
-            asked: RefCell::new(vec![]),
+            asked: Asked::new(vec![]),
         };
         let mut m = BTreeMap::new();
         m.insert("runyard-runner@acme.paper".to_string(), served());
-        let st = look(&api, &m, &mut GroupCache::default(), 100);
+        let st = look(&api, &m, &mut GroupCache::default(), 100, None);
         assert!(
             st.fallback
                 .as_deref()
@@ -1250,11 +1365,12 @@ mod tests {
         let ok = look(
             &Fake {
                 answers: BTreeMap::new(),
-                asked: RefCell::new(vec![]),
+                asked: Asked::new(vec![]),
             },
             &m,
             &mut GroupCache::default(),
             100,
+            None,
         );
         assert!(ok.fresh(150).is_some());
         assert!(ok.fresh(100 + FRESH_SECS + 1).is_none());
@@ -1346,7 +1462,7 @@ mod tests {
         );
         let api = Fake {
             answers,
-            asked: RefCell::new(vec![]),
+            asked: Asked::new(vec![]),
         };
         let mut served_map = BTreeMap::new();
         served_map.insert("acme.paper".to_string(), served());
@@ -1434,7 +1550,7 @@ mod tests {
         }
         let api = Fake {
             answers,
-            asked: RefCell::new(vec![]),
+            asked: Asked::new(vec![]),
         };
         let mut m = BTreeMap::new();
         m.insert(
@@ -1446,7 +1562,7 @@ mod tests {
             },
         );
         let mut cache = GroupCache::default();
-        let st = look(&api, &m, &mut cache, 100);
+        let st = look(&api, &m, &mut cache, 100, None);
         assert_eq!(st.fallback, None);
         assert_eq!(st.groups["runyard-runner@lab"].queued, 2);
         assert_eq!(st.repos["runyard-runner@lab"], "lab (organization)");
@@ -1456,7 +1572,7 @@ mod tests {
         assert_eq!(repos_asked(&m, &cache), 2);
         // the group is asked again only after GROUP_SECS
         let before = api.asked.borrow().len();
-        let _ = look(&api, &m, &mut cache, 110);
+        let _ = look(&api, &m, &mut cache, 110, None);
         let groups_asked = api.asked.borrow()[before..]
             .iter()
             .filter(|p| p.contains("runner-groups"))
@@ -1485,7 +1601,7 @@ mod tests {
         answers.insert("/repos/acme/gone".to_string(), Err(ApiError::RateLimited));
         let api = Fake {
             answers,
-            asked: RefCell::new(vec![]),
+            asked: Asked::new(vec![]),
         };
         let one = |repo: &str| Served {
             owner: "acme".into(),
@@ -1542,7 +1658,7 @@ mod tests {
         );
         let api = Fake {
             answers,
-            asked: RefCell::new(vec![]),
+            asked: Asked::new(vec![]),
         };
         let (repos, problem) = group_repos(&api, "lab").unwrap_or_default();
         assert!(repos.is_empty());
@@ -1559,7 +1675,7 @@ mod tests {
         let none = group_repos(
             &Fake {
                 answers: BTreeMap::new(),
-                asked: RefCell::new(vec![]),
+                asked: Asked::new(vec![]),
             },
             "lab",
         );
@@ -1597,5 +1713,121 @@ mod tests {
         note_expiry(&dir, "acme", "");
         assert_eq!(expiries(&dir), vec![]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in GitHub that takes a while to answer and counts the requests in flight.
+    struct Slow {
+        now: std::sync::atomic::AtomicUsize,
+        most: std::sync::atomic::AtomicUsize,
+        failing: &'static str,
+    }
+    impl Api for Slow {
+        fn get(&self, _owner: &str, path: &str) -> Result<serde_json::Value, ApiError> {
+            use std::sync::atomic::Ordering;
+            let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(n, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            if !self.failing.is_empty() && path.contains(self.failing) {
+                return Err(ApiError::Unreachable("timed out".into()));
+            }
+            Ok(serde_json::json!({"workflow_runs": [], "jobs": []}))
+        }
+    }
+
+    fn many(n: usize) -> BTreeMap<String, Served> {
+        (0..n)
+            .map(|i| {
+                (
+                    format!("runyard-runner@acme.r{i}"),
+                    Served {
+                        repo: format!("r{i}"),
+                        ..served()
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repositories_are_asked_about_a_few_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let api = Slow {
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            failing: "",
+        };
+        let st = look(&api, &many(12), &mut GroupCache::default(), 100, None);
+        assert_eq!(st.fallback, None);
+        assert_eq!(st.groups.len(), 12);
+        let most = api.most.load(Ordering::SeqCst);
+        assert!(most > 1 && most <= ASK_AT_ONCE, "{most} at once");
+    }
+
+    #[test]
+    fn a_repository_github_does_not_answer_for_keeps_its_last_answer_while_fresh() {
+        use std::sync::atomic::AtomicUsize;
+        let m = many(3);
+        let ok = Slow {
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            failing: "",
+        };
+        let first = look(&ok, &m, &mut GroupCache::default(), 100, None);
+        assert!(first.fresh(100).is_some());
+        let one_down = Slow {
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            failing: "/repos/acme/r1/",
+        };
+        // the others are answered now; r1 keeps its answer of 100, and says why
+        let second = look(&one_down, &m, &mut GroupCache::default(), 150, Some(&first));
+        assert_eq!(second.fallback, None);
+        assert_eq!(second.groups.len(), 3);
+        assert_eq!(second.group_at.get("runyard-runner@acme.r1"), Some(&100));
+        assert!(second.late["runyard-runner@acme.r1"].contains("timed out"));
+        let (said, _) = summary(Some(&second), 150, None);
+        assert!(said.contains("acme/r1 as of 50 s ago"), "{said}");
+        // the demand is as old as its oldest answer
+        assert!(second.fresh(100 + FRESH_SECS).is_some());
+        assert!(second.fresh(101 + FRESH_SECS).is_none());
+        // once r1's last answer is too old, the demand is unknown: seats by turns
+        let third = look(
+            &one_down,
+            &m,
+            &mut GroupCache::default(),
+            200,
+            Some(&second),
+        );
+        assert!(
+            third
+                .fallback
+                .as_deref()
+                .is_some_and(|f| f.contains("timed out"))
+        );
+        assert!(third.fresh(200).is_none());
+        // without an earlier answer, as before: unknown
+        let alone = look(&one_down, &m, &mut GroupCache::default(), 150, None);
+        assert!(alone.fresh(150).is_none());
+        // a token GitHub rejects is no passing failure: seats by turns at once
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "/repos/acme/r1/actions/runs?status=queued&per_page=10".to_string(),
+            Err(ApiError::Rejected {
+                owner: "acme".into(),
+            }),
+        );
+        let rejected = Fake {
+            answers,
+            asked: Asked::new(vec![]),
+        };
+        let fourth = look(&rejected, &m, &mut GroupCache::default(), 150, Some(&first));
+        assert!(fourth.fresh(150).is_none());
+        assert!(
+            fourth
+                .fallback
+                .as_deref()
+                .is_some_and(|f| f.contains("rejected"))
+        );
     }
 }
