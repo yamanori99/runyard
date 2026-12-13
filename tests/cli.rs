@@ -1199,10 +1199,20 @@ fn version_names_the_commit() {
     let (code, out, _) = f.run(&["--version"]);
     assert_eq!(code, 0);
     let v = out.trim();
-    assert!(
-        v.starts_with(concat!("runyard ", env!("CARGO_PKG_VERSION"), " (")),
-        "{v}"
-    );
+    let rest = v
+        .strip_prefix(concat!("runyard ", env!("CARGO_PKG_VERSION")))
+        .unwrap_or_else(|| panic!("{v}"));
+    // a development build of a -DEV version carries its number since the last release:
+    // 0.21.0-DEV.42 (build.rs); nothing else comes between the version and the commit
+    let rest = match rest.strip_prefix('.') {
+        Some(n) if env!("CARGO_PKG_VERSION").ends_with("-DEV") => {
+            let (num, tail) = n.split_once(' ').unwrap_or_else(|| panic!("{v}"));
+            assert!(num.parse::<u64>().is_ok(), "{v}");
+            format!(" {tail}")
+        }
+        _ => rest.to_string(),
+    };
+    assert!(rest.starts_with(" ("), "{v}");
     assert!(v.ends_with(')'), "{v}");
 }
 

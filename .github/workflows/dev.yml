@@ -87,6 +87,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.check.outputs.commit }}
+          # the whole history and the tags: the build is numbered by its commits since the last
+          # release (0.21.0-DEV.42, build.rs)
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: dtolnay/rust-toolchain@stable
         with:
