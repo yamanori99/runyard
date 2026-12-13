@@ -765,7 +765,16 @@ pub fn main(once: bool) -> i32 {
     // the pings stop (WatchdogSec): a loop stuck anywhere, not only one that ended. Outside
     // systemd (no NOTIFY_SOCKET) these do nothing.
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
+    // the host first: runyard.slice is limited before any runner is started (and again if the
+    // limit was taken away), so that no decision below can take the host's own memory
+    let mut guarded_at: Option<f64> = None;
     loop {
+        if guarded_at.is_none_or(|t| super::uptime() - t >= 300.0) {
+            if let Some(said) = super::share::guard_host() {
+                out.line(&said);
+            }
+            guarded_at = Some(super::uptime());
+        }
         // a ping after every stage: each is bounded (the network check, GitHub) well below
         // WatchdogSec, so a missing ping means a stage that hangs
         network(&p, &mut turns, &mut out);

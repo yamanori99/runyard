@@ -564,6 +564,77 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let gib = 1024 * 1024 * 1024;
     let budget = total - (total / 8).clamp(gib, 4 * gib);
     let want = budget / 2;
+    // the host stays up whatever the jobs do: runyard.slice (every runner and runyard's services)
+    // is limited to the budget and 512 MiB, leaving 512 MiB at least to the OS; runyard's own
+    // services keep their room and are not what the kernel ends when the slice is full
+    let slice_max = (budget + gib / 2).min(total - gib / 2);
+    let got = must("systemctl show -p MemoryMax -p MemorySwapMax runyard.slice")?;
+    for line in [
+        format!("MemoryMax={slice_max}"),
+        format!("MemorySwapMax={}", budget / 4),
+    ] {
+        if !got.lines().any(|l| l == line) {
+            return Err(format!(
+                "runyard.slice: expected {line}, systemd shows:\n{got}"
+            ));
+        }
+    }
+    if total - slice_max < gib / 2 {
+        return Err(format!(
+            "runyard.slice leaves the host less than 512 MiB of {total}"
+        ));
+    }
+    // the release's own unit files (the scenario runs a stand-in runyard-master), loaded by this
+    // systemd under names of their own, not started, without a daemon-reload (which would put
+    // the unit files' limits back over those set at runtime)
+    for (name, text) in [
+        (
+            "guardcheck.slice",
+            include_str!("../../host/systemd/runyard-system.slice"),
+        ),
+        (
+            "guardcheck-wreck.service",
+            include_str!("../../host/systemd/runyard-wreck.service"),
+        ),
+        (
+            "guardcheck-master.service",
+            include_str!("../../host/systemd/runyard-master.service"),
+        ),
+    ] {
+        let tmp = std::env::temp_dir().join(format!("runyard-systemd-test-{name}"));
+        std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let (ok, out) = docker(&[
+            "cp",
+            &tmp.to_string_lossy(),
+            &format!("{NAME}:/etc/systemd/system/{name}"),
+        ])?;
+        let _ = std::fs::remove_file(&tmp);
+        if !ok {
+            return Err(format!("docker cp {name}: {out}"));
+        }
+    }
+    let got = must("systemctl show -p MemoryMin guardcheck.slice")?;
+    if got.trim() != format!("MemoryMin={}", 256 * 1024 * 1024) {
+        return Err(format!(
+            "runyard-system.slice: expected MemoryMin=256M, systemd shows {got}"
+        ));
+    }
+    for u in ["guardcheck-master.service", "guardcheck-wreck.service"] {
+        let got = must(&format!("systemctl show -p OOMScoreAdjust {u}"))?;
+        if got.trim() != "OOMScoreAdjust=-900" {
+            return Err(format!(
+                "{u}: expected OOMScoreAdjust=-900, systemd shows {got}"
+            ));
+        }
+    }
+    must("rm -f /etc/systemd/system/guardcheck*")?;
+    let log = must("journalctl -u runyard-master.service --no-pager -o cat")?;
+    if !log.contains("the rest stays for the OS, whatever the jobs do") {
+        return Err(format!(
+            "runyard-master did not say it limited runyard.slice:\n{log}"
+        ));
+    }
+    c.ok("the host stays up whatever the jobs do: runyard.slice is limited to the jobs' budget and 512 MiB (MemoryMax, a quarter of the budget in swap), 512 MiB at least stays outside it for the OS; runyard's services keep 256 MiB (MemoryMin) and are not what the kernel ends (OOMScoreAdjust=-900)");
     for u in &running()? {
         let got = must(&format!(
             "systemctl show -p MemoryLow -p MemoryMax -p MemoryHigh -p MemorySwapMax -p IOWeight -p TasksMax {u}"

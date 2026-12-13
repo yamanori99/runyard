@@ -56,6 +56,37 @@ pub fn reserve(total: u64) -> u64 {
     (total / 8).clamp(GIB, 4 * GIB)
 }
 
+/// What runyard's own services (runyard-system.slice) are given room for in runyard.slice, beside
+/// the jobs' budget.
+pub const SYSTEM_ROOM: u64 = 512 * MIB;
+
+/// The limits of runyard.slice, which holds every runner and runyard's own services, so that
+/// the host stays up whatever the jobs do and whatever runyard-master decides: MemoryMax, the
+/// jobs' budget and [`SYSTEM_ROOM`], and never more than the host's memory less
+/// [`SYSTEM_ROOM`]; MemorySwapMax, a quarter of the budget (each job's share has a quarter of it
+/// in swap). The rest of the memory (the reserve less [`SYSTEM_ROOM`], 512 MiB at least) stays for
+/// the OS, sshd and systemd: when the runners together reach the limit, the kernel reclaims and
+/// then ends a job in runyard.slice (each job is one OOM group), never anything outside it.
+/// None: the host's memory is not known.
+pub fn slice_limits(total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let budget = total - reserve(total).min(total);
+    let max = budget
+        .saturating_add(SYSTEM_ROOM)
+        .min(total.saturating_sub(SYSTEM_ROOM));
+    Some((max, budget / 4))
+}
+
+/// The properties of runyard.slice for [`slice_limits`] (systemd's own when not known).
+pub fn slice_properties(total: u64) -> Vec<String> {
+    match slice_limits(total) {
+        Some((max, swap)) => vec![format!("MemoryMax={max}"), format!("MemorySwapMax={swap}")],
+        None => vec!["MemoryMax=infinity".into(), "MemorySwapMax=infinity".into()],
+    }
+}
+
 /// What a runner unit is given when it takes a seat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Share {
@@ -490,6 +521,37 @@ mod tests {
             ..idle("i", 1, budget)
         };
         assert!(admit_one(14 * GIB, budget, &[src, idle7], share, 0).is_err());
+    }
+
+    #[test]
+    fn runyard_slice_leaves_the_host_its_memory() {
+        for total in [
+            GIB,
+            2 * GIB,
+            4 * GIB,
+            8 * GIB,
+            20 * GIB,
+            64 * GIB,
+            512 * GIB,
+        ] {
+            let (max, swap) = slice_limits(total).unwrap();
+            let budget = total - reserve(total);
+            // every job may still reach the budget, and runyard's services have room beside it
+            assert!(max >= budget.min(total - SYSTEM_ROOM), "{total}");
+            // the OS, sshd and systemd keep 512 MiB at least, outside runyard.slice
+            assert!(total - max >= SYSTEM_ROOM, "{total}: {max}");
+            assert_eq!(swap, budget / 4);
+        }
+        // 20 GiB: a budget of 17.5 GiB, runyard.slice at most 18 GiB, 2 GiB left to the host
+        assert_eq!(
+            slice_properties(20 * GIB),
+            [
+                format!("MemoryMax={}", 18 * GIB),
+                format!("MemorySwapMax={}", 35 * GIB / 8)
+            ]
+        );
+        assert_eq!(slice_limits(0), None);
+        assert_eq!(slice_properties(0)[0], "MemoryMax=infinity");
     }
 
     #[test]
