@@ -6,6 +6,11 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Fixed
+
+- A runner started again after its job kept its seat without the memory check, so a runner that ran a light job could come back for a heavy one: four heavy jobs ran on a budget for two. It now keeps its seat only if there is room for the job it may take next; if not, it waits and goes online first when room is made.
+- `status` without sudo says it cannot read the read tokens instead of saying there are none.
+
 ## [0.20.0] - 2026-12-13
 
 ### Added

@@ -179,6 +179,15 @@ fn mark_done(p: &Paths, window: &str) {
 /// else any.
 fn gh_token() -> Result<String, String> {
     let d = crate::host::master::demand::tokens_dir();
+    // not root (status without sudo): what is there cannot be told
+    if let Err(e) = fs::read_dir(&d)
+        && e.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return Err(format!(
+            "cannot read {} as this user (run with sudo) to tell whether a read token is there",
+            d.display()
+        ));
+    }
     let mine = builds::repo()
         .split('/')
         .next()
