@@ -341,7 +341,7 @@ pub fn run(
         cur.version,
         builds::short(&cur.commit)
     ));
-    match install(p, &build, &cur, job_wait, say) {
+    match install(p, &build, &cur, job_wait, &Source::Fetch, false, say) {
         Ok(()) => {
             record(p, "started", &format!("installing {}", build.token()));
             mark_done(p, window);
@@ -409,33 +409,67 @@ fn check_upgrade(program: &str, cur: &Current) -> Result<(), Stop> {
     }
 }
 
+/// Where a build comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// GitHub, checked here with the host's read token (SHA-256 and build provenance).
+    Fetch,
+    /// A directory your machine put it in after checking it there (the archive, SHA256SUMS and
+    /// a file `tag` naming the build); install-cli.sh checks the SHA-256 again.
+    Delivered(PathBuf),
+}
+
 fn install(
     p: &Paths,
     build: &Build,
     cur: &Current,
     job_wait: Option<u64>,
+    source: &Source,
+    allow_older: bool,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), Stop> {
-    let token = gh_token()?;
-    let lines = std::cell::RefCell::new(Vec::<String>::new());
-    let fetched = builds::fetch_build_with(build, builds::HOST_TARGET, Some(&token), &|s| {
-        lines.borrow_mut().push(s.to_string())
-    });
-    for l in lines.take() {
-        say(&format!("  {l}"));
-    }
-    let mut f = fetched?;
-    builds::check_runs(&mut f)?;
-    not_older(&f.version, cur)?;
     // What install-cli.sh takes (and deletes): the archive, SHA256SUMS and the build's name.
-    let inbox = dir(p).join(format!("incoming-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&inbox);
-    crate::host::mkdir_mode(&inbox, 0o700).map_err(|e| format!("{}: {e}", inbox.display()))?;
-    for n in [f.archive.as_str(), "SHA256SUMS"] {
-        fs::copy(f.dir.join(n), inbox.join(n)).map_err(|e| format!("cannot copy {n}: {e}"))?;
-    }
-    fs::write(inbox.join("tag"), format!("{}\n", build.token()))
-        .map_err(|e| format!("cannot write the tag file: {e}"))?;
+    let inbox = match source {
+        Source::Fetch => {
+            let token = gh_token()?;
+            let lines = std::cell::RefCell::new(Vec::<String>::new());
+            let fetched =
+                builds::fetch_build_with(build, builds::HOST_TARGET, Some(&token), &|s| {
+                    lines.borrow_mut().push(s.to_string())
+                });
+            for l in lines.take() {
+                say(&format!("  {l}"));
+            }
+            let mut f = fetched?;
+            builds::check_runs(&mut f)?;
+            if !allow_older {
+                not_older(&f.version, cur)?;
+            }
+            let inbox = dir(p).join(format!("incoming-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&inbox);
+            crate::host::mkdir_mode(&inbox, 0o700)
+                .map_err(|e| format!("{}: {e}", inbox.display()))?;
+            for n in [f.archive.as_str(), "SHA256SUMS"] {
+                fs::copy(f.dir.join(n), inbox.join(n))
+                    .map_err(|e| format!("cannot copy {n}: {e}"))?;
+            }
+            fs::write(inbox.join("tag"), format!("{}\n", build.token()))
+                .map_err(|e| format!("cannot write the tag file: {e}"))?;
+            inbox
+        }
+        Source::Delivered(d) => {
+            let said = fs::read_to_string(d.join("tag")).unwrap_or_default();
+            if said.trim() != build.token() {
+                return Err(Stop::Failed(format!(
+                    "{} holds '{}', not {}",
+                    d.display(),
+                    said.trim(),
+                    build.token()
+                )));
+            }
+            d.clone()
+        }
+    };
     let staged = (|| {
         checkout(build)?;
         let o = sys::capture(
@@ -457,6 +491,14 @@ fn install(
     })();
     let _ = fs::remove_dir_all(&inbox);
     let program = staged?;
+    // a delivered build says its version only once it is staged
+    if matches!(source, Source::Delivered(_)) && !allow_older {
+        let v = sys::capture(&program, &["--version"]);
+        if let Err(e) = not_older(&v.stdout, cur) {
+            let _ = checkout(&Build::Dev(cur.commit.clone()));
+            return Err(Stop::Failed(e));
+        }
+    }
     // the new version decides whether it can take this host over; if not, the checkout goes
     // back to what runs, and nothing else was changed
     if let Err(e) = check_upgrade(&program, cur) {
@@ -577,13 +619,33 @@ pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
     }
 }
 
-/// `runyard host follow-now` (what `runyard sync --now` runs): the look of the OS maintenance
-/// window, now. Exit 0 when the host runs the build it follows or has started installing it.
-pub fn now() -> i32 {
+/// What `runyard host install` is asked to do.
+pub struct InstallOpts {
+    /// The build (vX.Y.Z or dev@<commit>); none: the newest of the host's channel.
+    pub build: Option<String>,
+    /// Take the build from this directory (delivered by your machine) instead of GitHub.
+    pub from: Option<PathBuf>,
+    /// Install it even when it is older than what runs.
+    pub allow_older: bool,
+    /// How long the update waits for running jobs (seconds; none: its default).
+    pub job_wait: Option<u64>,
+    /// Run as the unit runyard-install and show its output: a lost connection ends only the view.
+    pub detach: bool,
+}
+
+const INSTALL_UNIT: &str = "runyard-install.service";
+
+/// `runyard host install`: the one way a host installs a build of runyard (its own window,
+/// `runyard sync`). Checked, checked out, asked whether it can take the host over
+/// (check-upgrade), then switched by runyard-update with the version in use watching it.
+pub fn install_main(o: InstallOpts) -> i32 {
     let p = Paths::get();
     if !crate::host::testing() && !sys::is_root() {
-        eprintln!("runyard: host follow-now must run as root (sudo)");
+        eprintln!("runyard: host install must run as root (sudo)");
         return 1;
+    }
+    if o.detach {
+        return detach(&p, &o);
     }
     let conf = match fs::read_to_string(&p.conf) {
         Ok(t) => sys::Conf::parse(&t),
@@ -592,30 +654,175 @@ pub fn now() -> i32 {
             return 1;
         }
     };
-    let ch = Channel::of(&conf);
-    if ch == Channel::Off {
-        println!(
-            "follow is off on this host: it installs new builds only from your machine (runyard update --host)"
-        );
-        return 1;
-    }
     if super::osupdate::busy(&p) {
-        println!("an update or OS maintenance runs now; this host looks again in its next window");
+        println!("an update or OS maintenance runs now; nothing was changed");
         return 1;
     }
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    match run(&p, &conf, &format!("now-{secs}"), None, &mut |l| {
-        println!("{l}")
-    }) {
-        Outcome::Started => 0,
-        Outcome::Stay => match last(&p) {
-            Some((_, r, _)) if r == "failed" || r == "blocked" || r == "rolled-back" => 1,
-            _ => 0,
+    let Some(cur) = Current::this_program() else {
+        return 1;
+    };
+    let mut say = |l: &str| println!("{l}");
+    let build = match o.build.as_deref() {
+        Some(t) => match Build::parse(t) {
+            Some(b) => b,
+            None => {
+                eprintln!("runyard: '{t}' names no build (vX.Y.Z or dev@<commit>)");
+                return 1;
+            }
         },
+        None => {
+            let ch = Channel::of(&conf);
+            let offer = published(ch);
+            match decide(ch, &cur, offer.as_deref().map_err(String::as_str)) {
+                Decision::Stay(why) => {
+                    say(&why);
+                    record(&p, if offer.is_ok() { "ok" } else { "failed" }, &why);
+                    return i32::from(offer.is_err());
+                }
+                Decision::Take(b) => b,
+            }
+        }
+    };
+    if o.build.is_none() && super::supervise::bad(&p).contains(&build.token()) {
+        let why = format!(
+            "{} was installed here before and taken back; this host waits for the next build",
+            build.token()
+        );
+        say(&why);
+        record(&p, "ok", &why);
+        return 0;
     }
+    let source = match o.from {
+        Some(d) => Source::Delivered(d),
+        None => Source::Fetch,
+    };
+    say(&format!(
+        "installing {} over {}",
+        build.token(),
+        cur.version
+    ));
+    match install(
+        &p,
+        &build,
+        &cur,
+        o.job_wait,
+        &source,
+        o.allow_older,
+        &mut say,
+    ) {
+        Ok(()) => {
+            record(&p, "started", &format!("installing {}", build.token()));
+            0
+        }
+        Err(Stop::Failed(e)) => {
+            say(&format!("{e}; nothing was changed"));
+            record(
+                &p,
+                "failed",
+                &format!("{}: {e}; nothing was changed", build.token()),
+            );
+            1
+        }
+        Err(Stop::Blocked(e)) => {
+            let d = blocked_detail(&build, &cur, &e);
+            say(&d);
+            record(&p, "blocked", &d);
+            1
+        }
+    }
+}
+
+/// Start `host install` (without --detach) as the unit runyard-install, show its output, then
+/// the update's, so that the view can end at any time and nothing stops with it.
+fn detach(p: &Paths, o: &InstallOpts) -> i32 {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e.to_string_lossy().to_string(),
+        Err(e) => {
+            eprintln!("runyard: cannot find this program: {e}");
+            return 1;
+        }
+    };
+    let out = p.log_dir.join("install.out");
+    let mut args: Vec<String> = vec![exe.clone(), "host".into(), "install".into()];
+    if let Some(b) = &o.build {
+        args.push(b.clone());
+    }
+    if let Some(d) = &o.from {
+        args.extend(["--from".into(), d.to_string_lossy().to_string()]);
+    }
+    if o.allow_older {
+        args.push("--allow-older".into());
+    }
+    if let Some(w) = o.job_wait {
+        args.extend(["--job-wait".into(), w.to_string()]);
+    }
+    let out_s = out.to_string_lossy().to_string();
+    if args
+        .iter()
+        .chain(std::iter::once(&out_s))
+        .any(|a| a.contains('$'))
+    {
+        eprintln!("runyard: refusing an argument that contains a dollar sign");
+        return 1;
+    }
+    let _ = crate::host::mkdir_mode(&p.log_dir, 0o755);
+    let _ = fs::write(&out, "");
+    let update_from = fs::metadata(&p.update_out).map(|m| m.len()).unwrap_or(0);
+    let started = std::process::Command::new("systemd-run")
+        .args([
+            "--quiet",
+            "--collect",
+            "--unit=runyard-install",
+            "--slice=runyard-system.slice",
+            "--description=runyard host install",
+            "--setenv=HOME=/root",
+        ])
+        .arg(&exe)
+        .args(["host", "run-logged", &out_s])
+        .args(args.iter().skip(1))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !started {
+        eprintln!("runyard: could not start {INSTALL_UNIT} with systemd-run; nothing was changed");
+        return 1;
+    }
+    let closed =
+        "view closed; the install goes on on this host (its output: /var/log/runyard/install.out)";
+    if let Err(c) = super::run_update::follow_unit(INSTALL_UNIT, &out, 0, closed) {
+        return c;
+    }
+    match last(p) {
+        Some((_, r, _)) if r == "started" => {
+            let closed = "view closed; the update goes on on this host (its output: /var/log/runyard/update.out)";
+            match super::run_update::follow_unit(
+                "runyard-update.service",
+                &p.update_out,
+                update_from,
+                closed,
+            ) {
+                Ok(()) => match last(p) {
+                    Some((_, r, _)) if r == "rolled-back" => 1,
+                    _ => 0,
+                },
+                Err(c) => c,
+            }
+        }
+        Some((_, r, _)) if r == "ok" => 0,
+        _ => 1,
+    }
+}
+
+/// `runyard host follow-now` (what `runyard sync --now` runs): `host install` of the newest
+/// build of the host's channel, as a unit.
+pub fn now() -> i32 {
+    install_main(InstallOpts {
+        build: None,
+        from: None,
+        allow_older: false,
+        job_wait: None,
+        detach: true,
+    })
 }
 
 #[cfg(test)]

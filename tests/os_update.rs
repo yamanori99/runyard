@@ -394,3 +394,50 @@ fn follow_installs_nothing_it_cannot_check_and_the_os_updates_go_on() {
         r.out
     );
 }
+
+/// `host install`: the one way a host installs a build (its window, `runyard sync`).
+#[test]
+fn install_names_what_it_refuses_and_changes_nothing() {
+    let s = host("install");
+    // not a build
+    let r = s.run(BIN, &["host", "install", "latest"], &[]);
+    assert!(
+        !r.ok() && r.out.contains("'latest' names no build"),
+        "{}",
+        r.out
+    );
+    // the newest of the channel, without a read token: refused, recorded, nothing changed
+    let base = published(&s, "v99.0.0");
+    let tokens = s.p("tokens");
+    let _ = std::fs::create_dir_all(&tokens);
+    let tokens = tokens.display().to_string();
+    let env = [
+        ("RUNYARD_DOWNLOAD_BASE", base.as_str()),
+        ("RUNYARD_TOKENS", tokens.as_str()),
+    ];
+    let r = s.run(BIN, &["host", "install"], &env);
+    let f = follow_last(&s);
+    assert!(
+        !r.ok()
+            && r.out.contains("installing v99.0.0 over ")
+            && f.contains(" failed v99.0.0: no read token in ")
+            && f.contains("nothing was changed"),
+        "{}\n{f}",
+        r.out
+    );
+    // a delivered build that is not the one named
+    let inbox = s.p("incoming");
+    let _ = std::fs::create_dir_all(&inbox);
+    let _ = std::fs::write(inbox.join("tag"), "v98.0.0\n");
+    let inbox = inbox.display().to_string();
+    let r = s.run(
+        BIN,
+        &["host", "install", "v99.0.0", "--from", inbox.as_str()],
+        &env,
+    );
+    assert!(
+        !r.ok() && r.out.contains("holds 'v98.0.0', not v99.0.0") && all_running(&s),
+        "{}",
+        r.out
+    );
+}
