@@ -571,6 +571,25 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         ));
     }
     c.ok("2 of 5 runners online with a limit of 2; the other 3 are on standby: their start skipped without a failure, no restart, no process waiting");
+    // a listener that ends after its job (run --once) is started again by systemd and keeps its
+    // seat: a job GitHub handed it meanwhile waits for this runner, not for another one (the
+    // stand-in units have no Restart=, so the restart is asked for here: the same seat-check)
+    let first = running()?
+        .first()
+        .cloned()
+        .ok_or("no runner online to end")?;
+    must(&format!("systemctl restart {first}"))?;
+    wait_for("the runner that ended is online again", 30, &mut || {
+        Ok(running()?.contains(&first))
+    })?;
+    let said = must(&format!("journalctl -u {first} -o cat --no-pager"))?;
+    if !said.contains("keeps its seat") || running()?.len() != 2 {
+        return Err(format!(
+            "{first} did not keep its seat when started again:\n{said}\nonline: {:?}",
+            running()?
+        ));
+    }
+    c.ok("a runner whose listener ended (one job per start) is started again and keeps its seat");
     for u in running()? {
         let cg = must(&format!("systemctl show -p ControlGroup --value {u}"))?;
         let want = format!("/runyard.slice/runyard-{}.slice/{u}", group_of(&u));

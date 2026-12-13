@@ -294,14 +294,21 @@ pub const PRESSURE: f64 = 10.0;
 
 /// An idle runner to give its seat up because the online runners need more than the budget
 /// ([`committed`]), as when a job is known to grow far beyond its share: the one that uses least.
-/// A runner with a job never gives its seat up here.
-pub fn shed(budget: u64, jobs: &[Job], share: u64) -> Option<&Job> {
+/// A runner with a job never gives its seat up here, nor one in `handing` (GitHub may be handing
+/// it a queued job: [`crate::seats::HANDOFF`]); with only those idle, nothing gives its seat up
+/// (the job each gets is counted, M2-M4 and the host's limit still hold).
+pub fn shed<'a>(
+    budget: u64,
+    jobs: &'a [Job],
+    share: u64,
+    handing: &std::collections::BTreeSet<String>,
+) -> Option<&'a Job> {
     let need: u64 = jobs.iter().map(|j| committed(j, share)).sum();
     if need <= budget {
         return None;
     }
     jobs.iter()
-        .filter(|j| !j.busy)
+        .filter(|j| !j.busy && !handing.contains(&j.unit))
         .min_by_key(|j| (j.current, j.unit.clone()))
 }
 
@@ -597,10 +604,19 @@ mod tests {
             idle("c", 0, budget),
         ];
         assert_eq!(
-            shed(budget, &three_idle, share).map(|j| j.unit.as_str()),
+            shed(budget, &three_idle, share, &Default::default()).map(|j| j.unit.as_str()),
             Some("c")
         );
-        assert_eq!(shed(budget, &unknown, share), None);
+        assert_eq!(shed(budget, &unknown, share, &Default::default()), None);
+        // one GitHub may be handing a job to is passed over; with none other idle, none goes
+        let c: std::collections::BTreeSet<String> = ["c".to_string()].into();
+        assert_eq!(
+            shed(budget, &three_idle, share, &c).map(|j| j.unit.as_str()),
+            Some("a")
+        );
+        let all: std::collections::BTreeSet<String> =
+            ["a", "b", "c"].iter().map(|x| x.to_string()).collect();
+        assert_eq!(shed(budget, &three_idle, share, &all), None);
     }
 
     #[test]

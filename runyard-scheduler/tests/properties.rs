@@ -78,6 +78,7 @@ fn host() -> impl Strategy<Value = Host> {
                                     oldest: o,
                                     other_labels: 0,
                                     names: vec![],
+                                    jobs: vec![],
                                 },
                             )
                         })
@@ -336,11 +337,18 @@ proptest! {
                 prop_assert!(need + next.max(share) <= budget);
             }
         }
-        if let Some(s) = memory::shed(budget, &jobs, share) {
+        let none = std::collections::BTreeSet::new();
+        if let Some(s) = memory::shed(budget, &jobs, share, &none) {
             prop_assert!(!s.busy && need > budget);
         }
         if need > budget && jobs.iter().any(|j| !j.busy) {
-            prop_assert!(memory::shed(budget, &jobs, share).is_some());
+            prop_assert!(memory::shed(budget, &jobs, share, &none).is_some());
+        }
+        // a runner GitHub may be handing a job to never gives its seat up
+        let handing: std::collections::BTreeSet<String> =
+            jobs.iter().step_by(2).map(|j| j.unit.clone()).collect();
+        if let Some(s) = memory::shed(budget, &jobs, share, &handing) {
+            prop_assert!(!s.busy && !handing.contains(&s.unit));
         }
     }
 
