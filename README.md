@@ -155,7 +155,7 @@ GitHub announced a per-minute charge for self-hosted runners in private reposito
 
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
 - `runyard sync` is the one command for changes: it shows a plan, asks once, and ends with one line that says whether everything is as declared and, if not, what to type next.
-- `runyard update` installs the latest release on your workstation. Each host installs new releases of runyard itself (or development builds, if set to follow them), checked and between jobs, in its nightly maintenance window; `runyard sync --now` has it look at once.
+- `runyard update` installs the latest release on your workstation, and nothing else. `runyard sync` installs on each host the build of runyard your declaration names (`channel`, or a pinned `version`), checked and between jobs; between syncs, a host installs new builds of its channel in its nightly maintenance window.
 - Each host installs OS updates once a night, between jobs, and reboots only when an update needs it.
 - While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
 

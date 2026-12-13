@@ -7,7 +7,7 @@
 # built from the same source. Nothing in use is replaced here: the program becomes the host's
 # runyard (and runyard) only when the bootstrap switches to its release, with the runners drained.
 # Prints the path of the program on its last line.
-# With --prebuilt DIR (`runyard update --host` from your machine): nothing is built. DIR holds
+# With --prebuilt DIR (`runyard init` or `runyard sync` from your machine): nothing is built. DIR holds
 # the Linux archive of a release or of the development build, its SHA256SUMS and the file `tag`
 # (vX.Y.Z, or dev@<commit>), checked on your machine (SHA-256 and build provenance) and again
 # here: the archive must match SHA256SUMS, the checkout must be at the tag (or the commit), and the
@@ -94,7 +94,7 @@ fi
 # A detached checkout (a release or a development build) is never built here: its program is
 # delivered (--prebuilt).
 if ! git_ symbolic-ref -q HEAD >/dev/null; then
-  die "the checkout ${repo} is at a release or a development build ($(git_ describe --tags --always 2>/dev/null)) whose program was not delivered; run runyard update --host <this host> from your machine; nothing was changed"
+  die "the checkout ${repo} is at a release or a development build ($(git_ describe --tags --always 2>/dev/null)) whose program was not delivered; run runyard sync (or runyard init --host <this host>) from your machine; nothing was changed"
 fi
 rm -f "${out_dir}/release-tag"
 

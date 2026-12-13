@@ -30,7 +30,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Make the hosts match your declaration file (~/.config/runyard/fleet.toml, kept in a private
-    /// repository of its own): shows the plan, asks once (y/N), then makes the changes as a job on
+    /// repository of its own), runyard's own version included: shows the plan, asks once (y/N), then makes the changes as a job on
     /// each host that goes on to its end when you close the terminal. With --host: that host only.
     Sync(SyncArgs),
     /// Prepare a freshly installed Ubuntu host from your machine (--host): SSH key, runyard's
