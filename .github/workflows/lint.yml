@@ -1,5 +1,6 @@
 # Checks: shellcheck, actionlint, the program (fmt, clippy, and the tests, which also drive the
-# built program against stand-ins of systemd, apt, ssh and gh), and the check before publishing
+# built program against stand-ins of systemd, apt, ssh and gh), hosts that the latest release and
+# the newest development build set up, synced by this commit (cargo xtask skew-test), and the check before publishing
 # (cargo xtask check-public: Gitleaks with the site-specific rules, the operator's denylist, the
 # Rust rules). Tools come from PyPI, the Go module proxy and rustup at pinned versions; the same
 # steps work on self-hosted and GitHub-hosted runners.
@@ -103,6 +104,30 @@ jobs:
 
       - name: tests
         run: cargo test --locked --workspace
+
+  skew:
+    name: older hosts synced by this commit (skew-test)
+    needs: changes
+    if: needs.changes.outputs.program == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # the commit the host fetches from GitHub (a pull request's head, not its merge
+          # commit), with the history and tags that number its build (0.21.0-DEV.42)
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: skew-test
+        env:
+          # the older builds' provenance is checked with gh, as on your machine
+          GH_TOKEN: ${{ github.token }}
+        run: cargo xtask skew-test
 
   public:
     name: nothing that must not be published (Gitleaks, denylist, Rust rules)

@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const IMAGE: &str = "runyard-systemd-test";
-const NAME: &str = "runyard-systemd-test";
+pub const NAME: &str = "runyard-systemd-test";
 
-type R<T> = Result<T, String>;
+pub type R<T> = Result<T, String>;
 
 /// The stand-in GitHub: queued jobs per owner/repo, and an answer to force (401, 403, ...).
 #[derive(Default)]
@@ -174,7 +174,7 @@ fn serve(mock: Arc<Mutex<Mock>>) -> R<u16> {
     Ok(port)
 }
 
-fn docker(args: &[&str]) -> R<(bool, String)> {
+pub fn docker(args: &[&str]) -> R<(bool, String)> {
     let o = Command::new("docker")
         .args(args)
         .stdin(Stdio::null())
@@ -186,11 +186,11 @@ fn docker(args: &[&str]) -> R<(bool, String)> {
 }
 
 /// Run a command in the container (as root).
-fn sh(cmd: &str) -> R<(bool, String)> {
+pub fn sh(cmd: &str) -> R<(bool, String)> {
     docker(&["exec", NAME, "bash", "-c", cmd])
 }
 
-fn must(cmd: &str) -> R<String> {
+pub fn must(cmd: &str) -> R<String> {
     let (ok, out) = sh(cmd)?;
     if ok {
         Ok(out)
@@ -282,7 +282,7 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     Ok(0)
 }
 
-fn build(root: &Path) -> R<PathBuf> {
+pub fn build(root: &Path) -> R<PathBuf> {
     let st = Command::new("cargo")
         .args(["build", "--quiet", "--bin", "runyard"])
         .current_dir(root)
@@ -294,7 +294,7 @@ fn build(root: &Path) -> R<PathBuf> {
     Ok(root.join("target/debug/runyard"))
 }
 
-fn start_container(root: &Path) -> R<()> {
+pub fn start_container(root: &Path) -> R<()> {
     let (ok, out) = docker(&[
         "build",
         "-q",

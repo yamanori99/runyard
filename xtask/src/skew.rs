@@ -1,0 +1,363 @@
+//! `cargo xtask skew-test`: this checkout's runyard syncs a host that an older runyard set up.
+//! The program on your machine and the one on a host are often of different versions (a host is
+//! updated by the sync itself), and the newer program must work with what the older one left:
+//! its commands, its settings and its units.
+//!
+//! For each older build, the latest release and the newest development build (when it is not this
+//! commit): a fresh container (the image of systemd-test, systemd as PID 1) is set up as a host
+//! by that build's own `runyard init --host`, which downloads it from GitHub and verifies it as
+//! on a real host. Then this checkout's runyard runs `sync --yes` with a declaration that pins
+//! the development build of this commit, laid out on disk as GitHub publishes one
+//! (RUNYARD_DOWNLOAD_BASE). The host must end on this commit's build with runyard-master
+//! running, and a second sync must find everything as declared.
+//!
+//! ssh is a stand-in that runs the command in the container as the operator `ops`, whose sudo
+//! asks no password there (never on a real host). The host fetches its source from GitHub, so the
+//! commit must have been pushed; needs Docker with privileged containers, network access to
+//! GitHub, and gh with a token (GH_TOKEN) for the provenance checks.
+
+use crate::systemd::{NAME, R, build, docker, must, sh, start_container};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const REPO: &str = "yamanori99/runyard";
+const TARGET: &str = "x86_64-unknown-linux-musl";
+const HOST: &str = "skew-host";
+
+/// An older build that sets the host up: what it is called here, and its program.
+struct Old {
+    what: String,
+    program: PathBuf,
+}
+
+pub fn run(root: &Path, keep: bool) -> R<i32> {
+    let work = std::env::temp_dir().join(format!("runyard-skew-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(work.join("bin")).map_err(|e| format!("{}: {e}", work.display()))?;
+    fs::create_dir_all(work.join("home")).map_err(|e| format!("{}: {e}", work.display()))?;
+    stand_in_ssh(&work)?;
+
+    let new = build(root)?;
+    let commit = git(root, &["rev-parse", "HEAD"])?;
+    let new_version = version_of(&new)?;
+    lay_out(&work, &new, &commit)?;
+    println!("skew-test: this commit: {new_version}");
+
+    let mut olds = vec![];
+    let release = latest_release()?;
+    olds.push(download(
+        &work,
+        &release,
+        &format!("runyard-{release}-{TARGET}"),
+    )?);
+    let dev = newest_dev()?;
+    match dev {
+        Some((tag, c)) if c != commit => {
+            olds.push(download(&work, &tag, &format!("runyard-dev-{c}-{TARGET}"))?);
+        }
+        Some(_) => println!("skew-test: the newest development build is this commit; skipped"),
+        None => println!("skew-test: no development build is published; skipped"),
+    }
+
+    let mut passed = 0;
+    for old in &olds {
+        println!("\nskew-test: a host set up by {}", old.what);
+        let r = scenario(root, &work, old, &new, &commit, &new_version);
+        if keep {
+            println!("xtask: container {NAME} kept (docker rm -f {NAME})");
+        } else {
+            let _ = docker(&["rm", "-f", NAME]);
+        }
+        r?;
+        passed += 1;
+    }
+    let _ = fs::remove_dir_all(&work);
+    println!("skew-test: {passed} older build(s) synced to this commit");
+    Ok(0)
+}
+
+fn scenario(
+    root: &Path,
+    work: &Path,
+    old: &Old,
+    new: &Path,
+    commit: &str,
+    new_version: &str,
+) -> R<()> {
+    start_container(root)?;
+    must(
+        "useradd -m -s /bin/bash ops && echo 'ops ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ops \
+         && chmod 0440 /etc/sudoers.d/ops",
+    )?;
+
+    // the older build sets the host up, as on a real host (its doctor may find what a container
+    // lacks; what counts is that it installed itself and runs)
+    let (_, out) = cli(work, &old.program, &["init", "--host", HOST], false)?;
+    print!("{out}");
+    let old_version = version_of(&old.program)?;
+    let on_host = must("runyard --version")?;
+    if on_host.trim() != old_version {
+        return Err(format!(
+            "{} did not install itself: the host runs '{}'",
+            old.what,
+            on_host.trim()
+        ));
+    }
+    master_runs()?;
+    println!("  ok  {} set the host up ({old_version})", old.what);
+
+    // this commit's runyard syncs it to this commit's build
+    let fleet = work.join("fleet.toml");
+    fs::write(
+        &fleet,
+        format!("[hosts.{HOST}]\nversion = \"dev@{commit}\"\n"),
+    )
+    .map_err(|e| format!("{}: {e}", fleet.display()))?;
+    let file = fleet.to_string_lossy().to_string();
+    let (ok, out) = cli(work, new, &["sync", "--file", &file, "--yes"], true)?;
+    print!("{out}");
+    if !ok {
+        return Err(format!(
+            "sync from {} to this commit failed (above)",
+            old.what
+        ));
+    }
+    let on_host = must("runyard --version")?;
+    if on_host.trim() != new_version {
+        return Err(format!(
+            "after the sync the host runs '{}', not '{new_version}'",
+            on_host.trim()
+        ));
+    }
+    master_runs()?;
+    println!(
+        "  ok  sync brought the host from {} to this commit",
+        old.what
+    );
+
+    let (ok, out) = cli(work, new, &["sync", "--file", &file, "--yes"], true)?;
+    print!("{out}");
+    if !ok || !out.contains("everything is as declared") {
+        return Err("a second sync did not find everything as declared (above)".into());
+    }
+    println!("  ok  a second sync finds everything as declared");
+    Ok(())
+}
+
+fn master_runs() -> R<()> {
+    let (_, out) = sh("systemctl is-active runyard-master.service")?;
+    if out.trim() == "active" {
+        Ok(())
+    } else {
+        let (_, log) = sh("journalctl -u runyard-master.service -n 30 --no-pager")?;
+        Err(format!("runyard-master is {}:\n{log}", out.trim()))
+    }
+}
+
+/// ssh to the host: the command runs in the container as `ops`.
+fn stand_in_ssh(work: &Path) -> R<()> {
+    let ssh = work.join("bin/ssh");
+    let body = format!(
+        r#"#!/bin/bash
+# stand-in ssh of cargo xtask skew-test: ssh [OPTIONS] -- HOST COMMAND
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    -o) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+shift
+# (docker sets HOME from the user's entry; ssh starts in it)
+exec docker exec -i -u ops {NAME} bash -c "cd && $*"
+"#
+    );
+    fs::write(&ssh, body).map_err(|e| format!("{}: {e}", ssh.display()))?;
+    let st = Command::new("chmod")
+        .args(["755", &ssh.to_string_lossy()])
+        .status()
+        .map_err(|e| format!("chmod: {e}"))?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err("chmod of the stand-in ssh failed".into())
+    }
+}
+
+/// Run a runyard as the operator would, with the stand-in ssh; its output and errors together.
+fn cli(work: &Path, program: &Path, args: &[&str], testing: bool) -> R<(bool, String)> {
+    let path = format!(
+        "{}:{}",
+        work.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut c = Command::new(program);
+    c.args(args)
+        .env("PATH", path)
+        .env("HOME", work.join("home"))
+        .env_remove("RUNYARD_FLEET")
+        .env_remove("XDG_CONFIG_HOME")
+        .stdin(Stdio::null());
+    if testing {
+        c.env("RUNYARD_TESTING", "1").env(
+            "RUNYARD_DOWNLOAD_BASE",
+            format!("file://{}", work.join("rel").display()),
+        );
+    }
+    let o = c
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok((o.status.success(), s))
+}
+
+fn version_of(program: &Path) -> R<String> {
+    let o = Command::new(program)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn git(root: &Path, args: &[&str]) -> R<String> {
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("git {}: failed", args.join(" ")));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// The development build of this commit, laid out as GitHub publishes one.
+fn lay_out(work: &Path, program: &Path, commit: &str) -> R<()> {
+    let name = format!("runyard-dev-{commit}-{TARGET}");
+    let tag = format!("dev-{}", commit.get(..12).unwrap_or(commit));
+    let rel = work.join("rel");
+    let stage = work.join("stage").join(&name);
+    let dir = rel.join("download").join(&tag);
+    for d in [&stage, &dir] {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    fs::copy(program, stage.join("runyard")).map_err(|e| format!("copy: {e}"))?;
+    fs::write(rel.join("dev-latest"), format!("{tag}\n"))
+        .map_err(|e| format!("dev-latest: {e}"))?;
+    let st = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "tar -C {} -czf {name}.tar.gz {name} && sha256sum {name}.tar.gz > SHA256SUMS",
+            work.join("stage").display()
+        ))
+        .current_dir(&dir)
+        .status()
+        .map_err(|e| format!("tar: {e}"))?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err("could not pack this commit's build".into())
+    }
+}
+
+fn curl(url: &str, api: bool) -> R<Vec<u8>> {
+    let mut c = Command::new("curl");
+    c.args(["-fsSL", "--retry", "3"]);
+    if api {
+        c.args(["-H", "Accept: application/vnd.github+json"]);
+        if let Ok(t) = std::env::var("GH_TOKEN") {
+            c.args(["-H", &format!("Authorization: Bearer {t}")]);
+        }
+    }
+    let o = c
+        .arg(url)
+        .output()
+        .map_err(|e| format!("cannot run curl: {e}"))?;
+    if o.status.success() {
+        Ok(o.stdout)
+    } else {
+        Err(format!(
+            "could not download {url}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
+    }
+}
+
+fn api(path: &str) -> R<serde_json::Value> {
+    let body = curl(&format!("https://api.github.com/repos/{REPO}/{path}"), true)?;
+    serde_json::from_slice(&body)
+        .map_err(|e| format!("GitHub's answer to {path} does not read: {e}"))
+}
+
+fn latest_release() -> R<String> {
+    api("releases/latest")?
+        .get("tag_name")
+        .and_then(|t| t.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "GitHub names no latest release".into())
+}
+
+/// The newest development build: its tag and commit.
+fn newest_dev() -> R<Option<(String, String)>> {
+    let list = api("releases?per_page=30")?;
+    let tag = list.as_array().and_then(|a| {
+        a.iter().find_map(|r| {
+            let t = r.get("tag_name")?.as_str()?;
+            let pre = r.get("prerelease")?.as_bool()?;
+            let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
+            (pre && !draft && t.starts_with("dev-")).then(|| t.to_string())
+        })
+    });
+    let Some(tag) = tag else { return Ok(None) };
+    let sums = curl(
+        &format!("https://github.com/{REPO}/releases/download/{tag}/SHA256SUMS"),
+        false,
+    )?;
+    let commit = String::from_utf8_lossy(&sums).lines().find_map(|l| {
+        l.split_whitespace()
+            .nth(1)?
+            .trim_start_matches('*')
+            .strip_prefix("runyard-dev-")?
+            .strip_suffix(&format!("-{TARGET}.tar.gz"))
+            .map(str::to_string)
+    });
+    Ok(commit.map(|c| (tag, c)))
+}
+
+/// An older build's program, checked against its SHA256SUMS.
+fn download(work: &Path, tag: &str, name: &str) -> R<Old> {
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let sums = String::from_utf8_lossy(&curl(&format!("{base}/SHA256SUMS"), false)?).into_owned();
+    let archive = format!("{name}.tar.gz");
+    let want = sums
+        .lines()
+        .find_map(|l| {
+            let mut w = l.split_whitespace();
+            let sum = w.next()?;
+            (w.next()?.trim_start_matches('*') == archive).then(|| sum.to_string())
+        })
+        .ok_or_else(|| format!("SHA256SUMS of {tag} lists no {archive}"))?;
+    let dir = work.join("old").join(tag);
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let bytes = curl(&format!("{base}/{archive}"), false)?;
+    let path = dir.join(&archive);
+    fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let st = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "echo '{want}  {archive}' | sha256sum -c --quiet && tar -xzf {archive}"
+        ))
+        .current_dir(&dir)
+        .status()
+        .map_err(|e| format!("sha256sum: {e}"))?;
+    if !st.success() {
+        return Err(format!("{archive} does not match SHA256SUMS of {tag}"));
+    }
+    Ok(Old {
+        what: tag.to_string(),
+        program: dir.join(name).join("runyard"),
+    })
+}
