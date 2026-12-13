@@ -3,10 +3,10 @@
 //!
 //! Every POLL seconds:
 //!
-//! - A free seat goes to a runner on standby, in the order of runyard_sched::seats::ranked (with
+//! - A free seat goes to a runner on standby, in the order of runyard_scheduler::seats::ranked (with
 //!   the demand: repositories with jobs queued first). runyard-master keeps the seat for it (a
 //!   grant) and starts its unit; the unit's ExecCondition takes the seat.
-//! - With every seat taken, runyard_sched::seats::decide may move one: from an idle runner to a
+//! - With every seat taken, runyard_scheduler::seats::decide may move one: from an idle runner to a
 //!   runner on standby of a repository that needs it (the demand: queued jobs; without it, what
 //!   the host shows: a repository whose runners online are all busy, or one with no runner online
 //!   for a while). The idle runner is stopped the safe way (drain::stop_idle_single: frozen,
@@ -33,7 +33,7 @@ pub mod weights;
 
 use crate::host::{Out, Paths};
 use crate::sys;
-use runyard_sched::seats::Look;
+use runyard_scheduler::seats::Look;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::fd::AsRawFd;
@@ -150,8 +150,8 @@ pub struct Turns {
     next_network: f64,
     /// The cgroup directories of the runner units seen running (jobcg.rs).
     cgroups: BTreeMap<String, PathBuf>,
-    /// CPU admission (runyard_sched::cpu).
-    cpu: runyard_sched::cpu::Gate,
+    /// CPU admission (runyard_scheduler::cpu).
+    cpu: runyard_scheduler::cpu::Gate,
     /// The jobs running now, to learn how heavy they are (weights.rs).
     running: BTreeMap<String, self::weights::Running>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
@@ -426,9 +426,9 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     // still gets an idle runner's seat for a while, so that GitHub does not remove it: a swap of
     // two runners without a job changes what the online runners need by nothing.
     let decision = if held_back {
-        runyard_sched::seats::keepalive(&look, known.as_ref(), dwell)
+        runyard_scheduler::seats::keepalive(&look, known.as_ref(), dwell)
     } else {
-        runyard_sched::seats::decide(&look, limit as usize, known.as_ref(), dwell)
+        runyard_scheduler::seats::decide(&look, limit as usize, known.as_ref(), dwell)
     };
     let Some(decision) = decision else {
         return;
@@ -764,7 +764,7 @@ fn shed(p: &Paths, conf: &sys::Conf, online: &[String], out: &mut dyn Out) {
         return;
     };
     let jobs = self::share::observe(online);
-    let Some(j) = runyard_sched::memory::shed(budget, &jobs, share) else {
+    let Some(j) = runyard_scheduler::memory::shed(budget, &jobs, share) else {
         return;
     };
     let u = j.unit.clone();

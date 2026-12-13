@@ -5,7 +5,7 @@
 //! that long. runyard-master records, for every runner online, the time it was seen (unix
 //! seconds, at most once an hour, in /var/lib/runyard/seen/<unit>; dropped after 60 days; one
 //! never seen counts from the first record, `.since`); a runner on standby for
-//! runyard_sched::seats::KEEPALIVE (7 days) gets a seat for a while (the decision `Keepalive`).
+//! runyard_scheduler::seats::KEEPALIVE (7 days) gets a seat for a while (the decision `Keepalive`).
 //! `doctor` warns at 10 days and fails at 12.
 
 use std::collections::BTreeMap;

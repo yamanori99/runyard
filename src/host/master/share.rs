@@ -1,7 +1,7 @@
 //! What one job slot gets of this host: memory, and optionally CPU. The host enforces it with the
 //! cgroup of the runner unit; a workflow does not have to ask for it and cannot exceed it.
 //!
-//! Memory is shared with a promise (0.18; the rules M1-M4 are in runyard_sched::memory): each
+//! Memory is shared with a promise (0.18; the rules M1-M4 are in runyard_scheduler::memory): each
 //! job slot has a share, (host memory - reserve) / job slots by default (`memory-per-job auto`).
 //! A job may use more while the others do not need theirs, up to the whole budget. When they do,
 //! runyard-master lowers the memory.high of the jobs beyond their shares (they are slowed), and
@@ -17,8 +17,8 @@
 //! slots in effect at that moment and need no file per unit. A runner that is online keeps the
 //! share it got until it next takes a seat.
 use crate::sys::{self, Conf};
-use runyard_sched::memory as rule;
-pub use runyard_sched::memory::{
+use runyard_scheduler::memory as rule;
+pub use runyard_scheduler::memory::{
     GIB, Job, MIN_USEFUL, Memory, Share, compute, describe, parse_memory, properties,
 };
 use std::fs;
@@ -55,7 +55,7 @@ pub fn of_host(conf: &Conf) -> Share {
     compute(setting(conf), memory_total(), super::enabled(conf))
 }
 
-/// Keep the host up whatever the jobs do (runyard_sched::memory::slice_limits): runyard.slice, the
+/// Keep the host up whatever the jobs do (runyard_scheduler::memory::slice_limits): runyard.slice, the
 /// parent of every runner and of runyard's own services, gets its limits when they are not
 /// already in force. Returned: what changed, for the journal (None: nothing to do, or it could
 /// not be changed; a failure is said).
@@ -101,7 +101,7 @@ pub fn guard_host() -> Option<String> {
 pub fn cpu_pressure() -> Option<f64> {
     fs::read_to_string(cgroup_root().join("runyard.slice").join("cpu.pressure"))
         .ok()
-        .and_then(|t| runyard_sched::cpu::parse_pressure(&t))
+        .and_then(|t| runyard_scheduler::cpu::parse_pressure(&t))
 }
 
 /// MemAvailable of this host in bytes (None if it cannot be read).
@@ -211,7 +211,7 @@ pub fn stopped_file(unit: &str) -> std::path::PathBuf {
 
 /// M1: may a runner go online now, given the online ones (`others`)? Ok when memory is not
 /// divided or cannot be read. Also the disk: the free space a job needs to start
-/// (runyard_sched::disk).
+/// (runyard_scheduler::disk).
 pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
     admission_for(conf, others, &[], 0)
 }
@@ -226,7 +226,7 @@ pub fn admission_for(
     next: u64,
 ) -> Result<(), String> {
     if let Some((free, _)) = crate::sys::disk_space(std::path::Path::new(&conf.runner_root())) {
-        runyard_sched::disk::admit(free, conf.min_free_gib())?;
+        runyard_scheduler::disk::admit(free, conf.min_free_gib())?;
     }
     let s = of_host(conf);
     let (Some(share), Some(budget), Some(avail)) = (s.memory, s.budget, memory_available()) else {

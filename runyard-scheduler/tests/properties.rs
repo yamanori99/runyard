@@ -2,8 +2,8 @@
 //! simulated runs over arbitrary workloads.
 
 use proptest::prelude::*;
-use runyard_sched::seats::{self, Decision, Look, Need, Seat};
-use runyard_sched::sim;
+use runyard_scheduler::seats::{self, Decision, Look, Need, Seat};
+use runyard_scheduler::sim;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A host: runners of up to 4 repositories, each holding a seat or waiting, some started, some
@@ -250,7 +250,7 @@ proptest! {
 
 // ---- memory (M1-M4) ---------------------------------------------------------------------------
 
-use runyard_sched::memory::{self, GIB, Job, MIB};
+use runyard_scheduler::memory::{self, GIB, Job, MIB};
 
 /// Up to 6 jobs on a budget of 4-64 GiB divided by 1-6 slots, each using 0-1.5 budgets.
 fn jobs_strategy() -> impl Strategy<Value = (Vec<Job>, u64, u64)> {
@@ -370,15 +370,15 @@ proptest! {
     /// The default thread count is between 1 and the CPUs and does not grow as more jobs run.
     #[test]
     fn thread_default_is_bounded_and_falls_with_more_jobs(cpus in 0u32..=128, online in 0u32..=16, slots in 0u32..=16) {
-        let n = runyard_sched::threads::threads(cpus, online, slots);
+        let n = runyard_scheduler::threads::threads(cpus, online, slots);
         prop_assert!(n >= 1 && n <= cpus.max(1));
-        prop_assert!(runyard_sched::threads::threads(cpus, online + 1, slots) <= n);
+        prop_assert!(runyard_scheduler::threads::threads(cpus, online + 1, slots) <= n);
     }
 }
 
 mod inventory_properties {
     use proptest::prelude::*;
-    use runyard_sched::inventory::{Class, Proc, UBUNTU_SERVICES, process, runner_user};
+    use runyard_scheduler::inventory::{Class, Proc, UBUNTU_SERVICES, process, runner_user};
     use std::collections::BTreeSet;
 
     fn name() -> impl Strategy<Value = String> {
@@ -424,7 +424,7 @@ proptest! {
         looks in proptest::collection::vec((1.0f64..90.0, proptest::option::of(0.0f64..100.0)), 1..60),
         jobs in 0usize..6,
     ) {
-        use runyard_sched::cpu;
+        use runyard_scheduler::cpu;
         let mut g = cpu::Gate::default();
         let mut now = 0.0;
         // the longest run of looks at or above CLOSE_PCT so far, in seconds

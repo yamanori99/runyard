@@ -477,7 +477,7 @@ dependencies = [
  "clap",
  "libc",
  "rpassword",
- "runyard-sched",
+ "runyard-scheduler",
  "sd-notify",
  "semver",
  "serde",
@@ -490,7 +490,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "runyard-sched"
+name = "runyard-scheduler"
 version = "0.1.0"
 dependencies = [
  "proptest",
@@ -787,7 +787,7 @@ dependencies = [
 name = "xtask"
 version = "0.0.0"
 dependencies = [
- "runyard-sched",
+ "runyard-scheduler",
  "serde_json",
 ]
 

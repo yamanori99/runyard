@@ -374,7 +374,7 @@ pub struct Served {
     pub labels: BTreeSet<String>,
 }
 
-pub use runyard_sched::Need;
+pub use runyard_scheduler::Need;
 
 /// Can runners with `have` take a job that asks for `want`? A self-hosted job only, with every
 /// label it asks for among the runners' (GitHub's rule, case-insensitive).
