@@ -334,11 +334,7 @@ pub fn install_runner(
     // The hooks, through the runner's .env (read at its start); lines already there stay once.
     let env_path = rd.join(".env");
     let mut env = fs::read_to_string(&env_path).unwrap_or_default();
-    for line in [
-        "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh",
-        "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh",
-        "LANG=C.UTF-8",
-    ] {
+    for line in listener::ENV_LINES {
         if !env.lines().any(|l| l == line) {
             if !env.is_empty() && !env.ends_with('\n') {
                 env.push('\n');

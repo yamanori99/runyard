@@ -291,6 +291,26 @@ pub fn release(d: &Path, unit: &str) {
 /// `host seat-check UNIT`: the runner unit's ExecCondition. 0: the unit holds a seat and starts.
 /// 1: no seat is free for it; systemd skips the start and the runner stays on standby. 2: not a
 /// runner unit.
+/// Is the runner's .env as registration left it (listener.rs, env_intact)? A runner whose
+/// directory does not exist cannot start anyway.
+fn runner_env(p: &Paths, unit: &str) -> Result<(), String> {
+    let Some(key) = unit
+        .strip_prefix(crate::runner_names::UNIT_PREFIX)
+        .and_then(|r| r.strip_suffix(".service"))
+    else {
+        return Err(format!("{unit} is not a runner unit"));
+    };
+    let rd = crate::host::runner::instances::runner_root(p)?
+        .join(key)
+        .join("actions-runner");
+    if !rd.is_dir() {
+        return Ok(());
+    }
+    let env = crate::instance::read_untrusted(&rd.join(".env"), 1 << 20)
+        .map_err(|e| format!("cannot read its .env: {e}"))?;
+    crate::host::runner::listener::env_intact(&env)
+}
+
 pub fn check(unit: &str) -> i32 {
     if !crate::instance::is_runner_unit(unit) {
         eprintln!("runyard: seat-check: not a runner unit: {unit}");
@@ -318,7 +338,14 @@ pub fn check(unit: &str) -> i32 {
     // then waits until runyard-master starts it again, which it does first when room is made.
     let again = mine_seat.exists();
     let _ = fs::remove_file(&mine_seat);
+    let intact = runner_env(&p, unit);
     let take = match (super::network::state(), super::enabled(&conf)) {
+        // what the listener and its jobs get from the runner's .env: as registration left it
+        _ if intact.is_err() => Err(format!(
+            "{}; register it again (runyard sync, after removing it: sudo runyard remove {} --purge)",
+            intact.as_ref().err().map_or("", String::as_str),
+            crate::instance::display_of_unit(unit)
+        )),
         // fail-closed: a job must not run where it could reach the LAN (network.rs)
         (super::network::State::Fail(e), _) => Err(format!("network: {e}")),
         (super::network::State::Unknown, _) => Err(

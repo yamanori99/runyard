@@ -416,7 +416,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             // a runner of the template whose listener is a stand-in (no GitHub)
             let inst = format!("acme.{g}.{i}");
             must(&format!(
-                "mkdir -p /srv/runyard/{inst}/actions-runner && printf '{{\"agentName\": \"stand-in-{g}-{i}\", \"gitHubUrl\": \"https://github.com/{repo}\"}}' > /srv/runyard/{inst}/actions-runner/.runner && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/runyard/instances/{inst}.json"
+                "mkdir -p /srv/runyard/{inst}/actions-runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > /srv/runyard/{inst}/actions-runner/.env && printf '{{\"agentName\": \"stand-in-{g}-{i}\", \"gitHubUrl\": \"https://github.com/{repo}\"}}' > /srv/runyard/{inst}/actions-runner/.runner && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/runyard/instances/{inst}.json"
             ))?;
             let unit = must(&format!("/root/runyard host unit install {inst}"))?
                 .trim()
@@ -1078,7 +1078,7 @@ fn names(c: &mut Check) -> R<()> {
     let (key, unit, slice, user) = (get("key")?, get("unit")?, get("slice")?, get("user")?);
     let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
+        "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > {home}/actions-runner/.env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
     ))?;
     // the stand-ins of the scenarios before are removed, so that the seat stays with this runner
     must(
@@ -1220,8 +1220,8 @@ fn direct(c: &mut Check) -> R<()> {
         )
     };
     must(&format!(
-        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\nrm -rf probe.txt users.txt tar.txt t x t.tgz\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n./bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {rd}/_diag {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > .env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
+        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt t x t.tgz\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -1293,7 +1293,7 @@ fn direct(c: &mut Check) -> R<()> {
     // the steps are killed, Runner.Worker is kept: it sees its step end with 137 (SIGKILL) and
     // goes on to report the job (here: it writes the status down and ends)
     wait_for("the stand-in worker saw its step killed", 10, &mut || {
-        Ok(sh(&format!("grep -qx rc=137 {rd}/worker.txt"))?.0)
+        Ok(sh(&format!("grep -qx rc=137 {rd}/_diag/worker.txt"))?.0)
     })?;
     wait_for("the job's processes end", 10, &mut || {
         Ok(procs("job")?.trim().is_empty() && !procs("listener")?.contains("Runner.Worker"))
@@ -1317,15 +1317,21 @@ fn direct(c: &mut Check) -> R<()> {
     c.not_here("the kernel kills the whole job, not the listener, when the unit runs out of memory (memory.oom.group, OOMPolicy=continue), and protects the listener's memory (memory.low): this container has no memory controller; verify on a real host");
     // what a job sees and reaches
     let probe = |c: &str| -> R<String> {
-        wait_for(c, 30, &mut || Ok(sh(&format!("test -s {rd}/probe.txt"))?.0))?;
-        must(&format!("cat {rd}/probe.txt; echo; cat {rd}/users.txt"))
+        wait_for(c, 30, &mut || {
+            Ok(sh(&format!("test -s {rd}/_diag/probe.txt"))?.0)
+        })?;
+        must(&format!(
+            "cat {rd}/_diag/probe.txt; echo; cat {rd}/_diag/users.txt"
+        ))
     };
     // tar (GNU tar 1.35 of Ubuntu 26.04) makes nested directories with openat2, which
     // RestrictSUIDSGID refuses with ENOSYS ("Cannot mkdir: Function not implemented"): seen on a
     // real host in actions/checkout
     let untar = |c: &str| -> R<()> {
-        wait_for(c, 30, &mut || Ok(sh(&format!("test -s {rd}/probe.txt"))?.0))?;
-        let t = must(&format!("cat {rd}/tar.txt"))?;
+        wait_for(c, 30, &mut || {
+            Ok(sh(&format!("test -s {rd}/_diag/probe.txt"))?.0)
+        })?;
+        let t = must(&format!("cat {rd}/_diag/tar.txt"))?;
         if t.trim() != "rc=0" {
             return Err(format!("a job cannot unpack a tar archive:\n{t}"));
         }
@@ -1334,6 +1340,13 @@ fn direct(c: &mut Check) -> R<()> {
     let seen = probe("the job's network probe")?;
     untar("the job's tar")?;
     c.ok("a job unpacks a tar archive with nested directories (GNU tar's openat2 is not refused)");
+    let ro = must(&format!("cat {rd}/_diag/ro.txt; ls -a {rd}"))?;
+    if !ro.starts_with("read-only") || ro.contains("planted") {
+        return Err(format!(
+            "a job could write to its runner's directory (outside _diag):\n{ro}"
+        ));
+    }
+    c.ok("a job cannot change its runner's directory (read-only to the unit but for _diag): nothing it leaves there reaches the next job");
     if c.enforced && !seen.contains("192.168.77.1: denied")
         || !seen.contains("198.51.100.1: allowed")
         || !seen.contains("127.0.0.1: allowed")
@@ -1467,12 +1480,14 @@ fn direct(c: &mut Check) -> R<()> {
     // one job a start: a stand-in that, started with --once, "runs a job" and ends with 0, as
     // Runner.Listener run --once does after its job
     must(&format!(
-        "printf '#!/bin/sh\\ncase \\\" $* \\\" in *\\\" --once \\\"*) ;; *) exec sleep infinity ;; esac\\nsleep 2\\necho job >> jobs.txt\\n' > {rd}/bin/Runner.Listener && chown {user}:{user} {rd}/bin/Runner.Listener && chmod 755 {rd}/bin/Runner.Listener && rm -f {rd}/jobs.txt && systemctl restart {unit}"
+        "printf '#!/bin/sh\\ncase \\\" $* \\\" in *\\\" --once \\\"*) ;; *) exec sleep infinity ;; esac\\nsleep 2\\necho job >> _diag/jobs.txt\\n' > {rd}/bin/Runner.Listener && chown {user}:{user} {rd}/bin/Runner.Listener && chmod 755 {rd}/bin/Runner.Listener && mkdir -p {rd}/_diag && chown {user}:{user} {rd}/_diag && rm -f {rd}/_diag/jobs.txt && systemctl restart {unit}"
     ))?;
     let jobs = || -> R<usize> {
-        Ok(must(&format!("cat {rd}/jobs.txt 2>/dev/null || true"))?
-            .lines()
-            .count())
+        Ok(
+            must(&format!("cat {rd}/_diag/jobs.txt 2>/dev/null || true"))?
+                .lines()
+                .count(),
+        )
     };
     wait_for(
         "the runner to take a job, end, and be started again for the next",
@@ -1536,7 +1551,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
     let (key, unit, user) = (get("key")?, get("unit")?, get("user")?);
     let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme)"
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > {home}/actions-runner/.env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme)"
     ))?;
     let (ok, started) = sh(&format!("runyard start '{ORG}#1'"))?;
     if !ok {

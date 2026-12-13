@@ -288,7 +288,10 @@ fn doctor_reports_each_check() {
         out.contains("registered to example/paper-2026 as host-a-1"),
         "{out}"
     );
-    assert!(out.contains("cleanup hooks configured in .env"), "{out}");
+    assert!(
+        out.contains("actions-runner/.env is as registered"),
+        "{out}"
+    );
     // a removed instance (files kept) is a warning with the command that deletes it, not a failure
     assert!(out.contains("[WARN   ] runner example/draft #1"), "{out}");
     assert!(
@@ -2080,4 +2083,22 @@ fn add_allow_public_is_refused_and_says_why() {
         );
     }
     assert!(!f.dir.join("calls.log").exists(), "nothing was reached");
+}
+
+/// doctor fails a runner whose .env holds more than registration wrote (seat-check then keeps it
+/// offline), and says how to set it right.
+#[test]
+fn doctor_fails_a_runner_whose_env_was_changed() {
+    let f = Fake::new("env-changed");
+    f.host();
+    f.write(
+        "srv/runyard/example.paper-2026.1/actions-runner/.env",
+        "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\nLD_PRELOAD=/tmp/x.so\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(
+        out.contains("actions-runner/.env: its .env sets LD_PRELOAD")
+            && out.contains("sudo runyard remove example.paper-2026.1 --purge, then runyard sync"),
+        "{out}"
+    );
 }
