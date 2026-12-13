@@ -1051,10 +1051,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
             }
             if !s.json {
                 // beside the host's own `runyard:` line, so that a difference shows at a glance
-                println!(
-                    "this machine: runyard {}",
-                    env!("RUNYARD_VERSION_LONG")
-                );
+                println!("this machine: runyard {}", env!("RUNYARD_VERSION_LONG"));
             }
             remote::passthrough(host, args)
         }
