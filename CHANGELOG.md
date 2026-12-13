@@ -23,8 +23,15 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
-- Harden the runner directory's permissions: it is read-only to a runner's jobs, and a runner whose `.env` differs from what registration wrote is not started (doctor says why).
 - `sync` no longer says twice where a host's update runs, and names the build it installs as a person reads it (`dev build 5426755 over runyard 0.22.0-DEV.1 (dad2e1a, dev build)`).
+
+## [0.21.1] - 2026-12-13
+
+### Fixed
+
+- Harden the runner directory's permissions: it is read-only to a runner's jobs, and a runner whose `.env` differs from what registration wrote is not started (doctor says why).
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.21.0...v0.21.1
 
 ## [0.21.0] - 2026-12-13
 
