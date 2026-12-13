@@ -1,7 +1,41 @@
-# Never commit registration tokens or keys
+# Build output
+/target/
+**/target/
+result
+*.profraw
+*.profdata
+/coverage/
+lcov.info
+tarpaulin-report.html
+perf.data*
+flamegraph.svg
+
+# Never commit registration tokens, keys or local secrets
 *.token
 *.pem
+*.key
 .env
-result
-cli/target/
-/target/
+.env.*
+!.env.example
+/denylist.txt
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.iml
+.zed/
+.helix/
+*.swp
+*.swo
+*~
+\#*\#
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# Local tooling
+/.direnv/
+/.envrc
