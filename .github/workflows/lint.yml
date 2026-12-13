@@ -92,9 +92,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: rust-version is the toolchain's version
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          declared=$(sed -n '/^\[workspace.package\]/,/^\[/s/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          if [[ "${channel%.*}" != "${declared}" ]]; then
+            echo "rust-toolchain.toml has ${channel}, Cargo.toml rust-version ${declared}: set rust-version = \"${channel%.*}\"" >&2
+            exit 1
+          fi
 
       - name: fmt
         run: cargo fmt --check
@@ -104,25 +113,6 @@ jobs:
 
       - name: tests
         run: cargo test --locked --workspace
-
-  msrv:
-    name: builds with the declared rust-version
-    needs: changes
-    if: needs.changes.outputs.program == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: check with the rust-version of Cargo.toml
-        run: |
-          set -euo pipefail
-          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
-          test -n "$v"
-          rustup toolchain install "$v" --profile minimal
-          cargo +"$v" check --locked --workspace --all-targets
 
   skew:
     name: older hosts synced by this commit (skew-test)
@@ -140,7 +130,8 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
 
       - name: skew-test
         env:
@@ -162,9 +153,8 @@ jobs:
           go-version: stable
           cache: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
 
       - name: Install Gitleaks
         run: |

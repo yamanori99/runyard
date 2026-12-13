@@ -11,6 +11,7 @@ For coding agents and people changing runyard. Short on purpose: the design is i
 
 ## Rules
 
+- **The newest stable Rust.** `rust-toolchain.toml` names the one version that builds and checks runyard, and `rust-version` in `Cargo.toml` is the same (CI checks it). Dependabot proposes each new stable; that pull request also raises `rust-version`, fixes new clippy warnings and adds one line under Changed in `CHANGELOG.md` ("Building runyard takes Rust 1.10x"). Such a bump is no reason to release by itself: it goes out with the next release, a patch included, since the prebuilt binaries do not change for their users.
 - **Linux and macOS.** The program uses Unix-only APIs. On Windows, develop in WSL2 (Ubuntu). The repository keeps LF line endings (`.gitattributes`).
 - **English** in everything in the repository.
 - **Rust, not shell.** Shell is only for the entry points that run before the program exists (`install.sh`, `host/bootstrap.sh`, `host/install-cli.sh`, `host/run-update.sh`) and one-line wrappers where a file must be a script.
