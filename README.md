@@ -9,7 +9,7 @@
 runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of your private repositories can run there with the workflows you already have for GitHub-hosted runners.
 
 > [!CAUTION]
-> Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/failure-modes.md](docs/failure-modes.md)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python, R and Lean: problems seen only with other toolchains may take longer to fix.
+> Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/design.md](docs/design.md#not-verified-on-a-real-host)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python, R and Lean: problems seen only with other toolchains may take longer to fix.
 
 <p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the steps 0 to 4 listed below; arrows point where things go"></a></p>
 
@@ -83,18 +83,18 @@ runyard sync    # shows what would change, asks once, then registers the runners
 runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
 ```
 
-Jobs now run on your hosts while the variable `CI_RUNS_ON` is set, and on GitHub-hosted runners otherwise. Pull requests from forks always run on GitHub. A complete example is in [templates/workflows/julia-ci.yml](templates/workflows/julia-ci.yml).
+Jobs now run on your hosts while the variable `CI_RUNS_ON` is set, and on GitHub-hosted runners otherwise. Pull requests from forks always run on GitHub. Examples are in [templates/workflows/](templates/workflows/).
 
 **5. Check.** `runyard status --host <host>` shows what every runner is doing; `runyard doctor --host <host>` checks the host.
 
-More: the declaration file and its options ([docs/sync.md](docs/sync.md)), all commands ([docs/cli.md](docs/cli.md)).
+More: the declaration file and its options ([docs/sync.md](docs/sync.md)); every command explains itself (`runyard help <command>`).
 
 ## Workflows
 
 Most workflows run unchanged. A few things differ from GitHub-hosted runners:
 
 - **Toolchains come from `setup-*` actions** (`julia-actions/setup-julia`, `actions/setup-python`, `dtolnay/rust-toolchain`, ...). The host has only basic tools and `gh` preinstalled.
-- **Nothing is cached between jobs.** The home directory, the tool cache and the work area are emptied at the start and the end of every job. Use workflow caches (`actions/cache`, `julia-actions/cache`) for speed, as on GitHub ([docs/caching.md](docs/caching.md)).
+- **Nothing is cached between jobs.** The home directory, the tool cache and the work area are emptied at the start and the end of every job. Use workflow caches (`actions/cache`, `julia-actions/cache`) for speed, as on GitHub.
 - **There is no `sudo`.** A package a job needs is added to the host's package list instead.
 - **A job's name cannot say where it runs.** GitHub evaluates the name before a runner is chosen, so a name such as `test - ubuntu-latest` (often from a matrix) stays the same on your hosts. Name jobs after what they do, such as the Julia version; the job's page shows the runner, and the first lines of its log say it is self-hosted, with the host's OS.
 
@@ -103,7 +103,7 @@ Side by side:
 | | GitHub-hosted (`ubuntu-latest`) | runyard host |
 |---|---|---|
 | OS | the Ubuntu release behind `ubuntu-latest` | what the host's administrator installed; the same release is recommended |
-| Machine | a fresh virtual machine per job | the same machine is reused; all job state is removed at the start and end of each job ([design](docs/design.md), 2.2) |
+| Machine | a fresh virtual machine per job | the same machine is reused; all job state is removed at the start and end of each job ([design](docs/design.md)) |
 | `sudo` | available without a password | not available: add the packages a job needs to the host's package list instead |
 | Preinstalled tools | many (toolchains, Docker, browsers, ...) | basic tools and `gh` only; toolchains come from `setup-*` actions |
 | Caches | the tool cache holds some toolchains; language caches are restored from workflow caches | empty at the start of every job; workflow caches work the same way |
@@ -152,8 +152,6 @@ The host decides what each job may use; a workflow asks for nothing and cannot t
 - **CPU and disk I/O** are shared by equal weight, with no cap: a job alone may use the whole host. While two or more jobs keep waiting for CPU, no further job is started until they wait less. Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs; a value set in the workflow wins.
 - **Disk space.** Below `min-free-gib` free, no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
 
-Details, with the numbers runyard uses, are in [docs/cli.md](docs/cli.md) ("What a job gets").
-
 What a runner costs in each state of the figure:
 
 | State | GitHub minutes | Job time | On the host |
@@ -176,7 +174,7 @@ GitHub announced a per-minute charge for self-hosted runners in private reposito
 
 - The job hooks run as the job's own user, so they keep jobs apart from each other and from the host, not from a malicious workflow. Serve only repositories you trust.
 - Self-hosted runners cost nothing on GitHub's side, but the machines and their electricity are yours.
-- What has been checked on a real host, and what only against stand-ins, is listed in [docs/failure-modes.md](docs/failure-modes.md).
+- Some behaviour has been checked only against stand-ins and in containers, not on a real host ([docs/design.md](docs/design.md#not-verified-on-a-real-host)).
 
 ## Development
 
@@ -195,24 +193,14 @@ cargo xtask systemd-test            # the real systemd 259 in a container (needs
 <summary>Repository layout</summary>
 
 ```
-src/                  the program (Rust): the command, the hooks, updates, maintenance, sync
-  host/                 what runs on the host (bootstrap, drain, releases, hooks, seats, runyard-master, OS maintenance, sync job)
-host/                 files for the host; the program embeds them
-  install-cli.sh        stage 0: checks and stages a delivered release (or builds from the checkout) (root)
-  bootstrap.sh          stage 0, then `runyard host bootstrap` (root)
-  run-update.sh         stage 0, then `runyard host update`: the update, detached from the session (root)
-  runyard.conf          default settings (installed once; change them with `runyard config` or `sync`)
-  packages.txt          packages installed with apt
-  runner.lock           the lowest runner version and its SHA-256 (newer ones: runner-follow)
-  conf/                 apt and needrestart settings (no automatic reboot by unattended-upgrades)
-  systemd/              timers, services and the runner unit template
-sched/                the scheduler's decisions as pure functions (who holds the seats, what a job may use); no I/O
-templates/            workflow templates to copy into your repositories
-docs/                 the command, sync, design, failure modes, caching, testing
-tests/                tests that drive the built program against stand-ins; systemd/ for the real-systemd test
-testkit/              the stand-ins (one program, `runyard-fake`) and helpers of the tests
+src/cli/              the commands run on your workstation
+src/host/             what runs on a host: master (seats), update, clerk (hooks), runner, observe
+sched/                the scheduler's decisions as pure functions; no I/O
+host/                 files for the host (units, default settings, packages); the program embeds them
+templates/workflows/  workflow examples
+docs/                 design, sync, testing
+tests/, testkit/      tests that drive the built program against stand-ins
 xtask/                `cargo xtask`: check-public, systemd-test
-install.sh            installs a release binary after checking its SHA-256
 ```
 
 </details>

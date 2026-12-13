@@ -5,7 +5,7 @@
 //!   without lab/ (the operator's own notes). A public repository is started from such a tree,
 //!   without history.
 //! - `check-public [--worktree | DIR]`: check the package before anything is published
-//!   (docs/design.md, sections 2.10 to 2.12):
+//!   (docs/design.md, "No site in the package"):
 //!   1. Gitleaks with .gitleaks.toml: secrets, private addresses, .local host names, e-mail
 //!      addresses, home directories, Japanese text;
 //!   2. the operator's own words (host names, repository and user names, ...) from a denylist

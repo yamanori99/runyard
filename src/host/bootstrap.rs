@@ -580,7 +580,7 @@ pub fn main(o: Opts) -> i32 {
     };
     if let Some(legacy) = legacy.filter(|d| Path::new(d).exists()) {
         eprintln!(
-            "runyard: {legacy} is runyard before 0.16, under its old name lab-runner. This version does not take it over: remove the runners and the old installation first, then install this one (docs/migrate-0.16.md). Nothing was changed"
+            "runyard: {legacy} is runyard before 0.16, under its old name lab-runner. This version does not take it over: remove the runners (runyard remove --purge) and the old installation (/opt, /etc, /var/lib, /var/log and /srv lab-runner, the lab-runner-* units) first, then install this one. Nothing was changed"
         );
         return 1;
     }
