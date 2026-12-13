@@ -108,19 +108,19 @@ impl Drop for H {
 fn a_full_job_runs_detached_and_in_order() {
     let mut h = H::new("full");
     h.s.set(
-        "records/old-1.json",
+        "records/o.old.1.json",
         r#"{"url":"https://github.com/o/old"}"#,
     );
     h.s.set("records/r-9.json", r#"{"url":"https://github.com/o/r"}"#);
-    h.s.set("busy-old-1", "2");
-    h.s.set("var/deregister/gone-1.json", r#"{"instance":"gone-1"}"#);
+    h.s.set("busy-o.old.1", "2");
+    h.s.set("var/deregister/o.gone.1.json", r#"{"instance":"o.gone.1"}"#);
     let a = h.tok("a", "REGTOKENAAAAAAAAAAAAAAAA");
     let b = h.tok("b", "RMTOKENBBBBBBBBBBBBBBBBBB");
     let c = h.tok("c", "RMTOKENCCCCCCCCCCCCCCCCCC");
     let job = h.tok(
         "job",
         &format!(
-            r#"{{"steps":[{{"do":"forget","instance":"gone-1"}},{{"do":"config","key":"max-concurrent-jobs","value":"3"}},{{"do":"add","repo":"o/r","instance":"r","count":3,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"old-1","token":"{c}"}},{{"do":"update"}}],"wait_timeout":60}}"#
+            r#"{{"steps":[{{"do":"forget","instance":"o.gone.1"}},{{"do":"config","key":"max-concurrent-jobs","value":"3"}},{{"do":"add","repo":"o/r","instance":"o.r","count":3,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"o.old.1","token":"{c}"}},{{"do":"update"}}],"wait_timeout":60}}"#
         ),
     );
     let r = h.host(&["host", "sync-start", &job], &[]);
@@ -141,7 +141,7 @@ fn a_full_job_runs_detached_and_in_order() {
         "{steps}"
     );
     assert!(
-        steps.lines().any(|l| l.starts_with("add o/r --instance r --count 3 --token-file ")
+        steps.lines().any(|l| l.starts_with("add o/r --instance o.r --count 3 --token-file ")
             && l.contains(" --from-sync")
             && l.contains("[--token-file=REGTOKENAAAAAAAAAAAAAAAA] [--removal-token-file=RMTOKENBBBBBBBBBBBBBBBBBB]")),
         "add got both tokens through files: {steps}"
@@ -149,7 +149,7 @@ fn a_full_job_runs_detached_and_in_order() {
     assert_eq!(
         steps
             .lines()
-            .filter(|l| l.starts_with("remove old-1 --purge --yes --idle-only --token-file"))
+            .filter(|l| l.starts_with("remove o.old.1 --purge --yes --idle-only --token-file"))
             .count(),
         3,
         "the busy runner was tried again until idle: {steps}"
@@ -157,10 +157,10 @@ fn a_full_job_runs_detached_and_in_order() {
     assert!(!steps.contains("unregister-later"));
     assert!(
         h.s.get("log/sync.out")
-            .contains("old-1 is running a job; it is removed when the job has ended")
+            .contains("o.old.1 is running a job; it is removed when the job has ended")
     );
     assert!(
-        !h.s.exists("var/deregister/gone-1.json"),
+        !h.s.exists("var/deregister/o.gone.1.json"),
         "the forgotten record is gone"
     );
     assert_eq!(h.result_rc(), "0");
@@ -176,7 +176,7 @@ fn a_full_job_runs_detached_and_in_order() {
 #[test]
 fn old_runners_are_kept_when_their_replacements_could_not_be_added() {
     let mut h = H::new("keep");
-    for (i, url) in [("old-a", "o/r"), ("old-b", "o/gone")] {
+    for (i, url) in [("o.olda.1", "o/r"), ("o.oldb.1", "o/gone")] {
         h.s.set(
             &format!("records/{i}.json"),
             &format!(r#"{{"url":"https://github.com/{url}"}}"#),
@@ -188,26 +188,26 @@ fn old_runners_are_kept_when_their_replacements_could_not_be_added() {
     let job = h.tok(
         "kjob",
         &format!(
-            r#"{{"steps":[{{"do":"add","repo":"o/r","instance":"o.r","count":2,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"old-a","token":null,"after-add":"o/r"}},{{"do":"remove","instance":"old-b","token":null}}],"wait_timeout":60}}"#
+            r#"{{"steps":[{{"do":"add","repo":"o/r","instance":"o.r","count":2,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"o.olda.1","token":null,"after-add":"o/r"}},{{"do":"remove","instance":"o.oldb.1","token":null}}],"wait_timeout":60}}"#
         ),
     );
     h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
     h.wait_unit();
     let steps = h.steps();
     assert!(
-        !steps.lines().any(|l| l.starts_with("remove old-a")),
+        !steps.lines().any(|l| l.starts_with("remove o.olda.1")),
         "the runner whose replacement failed was not touched: {steps}"
     );
-    assert!(h.s.exists("records/old-a.json"));
+    assert!(h.s.exists("records/o.olda.1.json"));
     assert!(
-        steps.lines().any(|l| l.starts_with("remove old-b")),
+        steps.lines().any(|l| l.starts_with("remove o.oldb.1")),
         "an unrelated removal still runs: {steps}"
     );
-    assert!(!h.s.exists("records/old-b.json"));
+    assert!(!h.s.exists("records/o.oldb.1.json"));
     assert_eq!(h.result_rc(), "1");
     let out = h.s.get("log/sync.out");
     assert!(
-        out.contains("old-a is kept: the runners that replace it (o/r) could not be added"),
+        out.contains("o/olda #1 is kept: the runners that replace it (o/r) could not be added"),
         "{out}"
     );
 }
@@ -216,14 +216,14 @@ fn old_runners_are_kept_when_their_replacements_could_not_be_added() {
 fn an_expired_removal_token_is_not_used() {
     let mut h = H::new("expired");
     h.s.set(
-        "records/old-2.json",
+        "records/o.old.2.json",
         r#"{"url":"https://github.com/o/old"}"#,
     );
     let c = h.tok("c2", "RMTOKENCCCCCCCCCCCCCCCCCC");
     let job = h.tok(
         "job2",
         &format!(
-            r#"{{"steps":[{{"do":"remove","instance":"old-2","token":"{c}"}}],"wait_timeout":60}}"#
+            r#"{{"steps":[{{"do":"remove","instance":"o.old.2","token":"{c}"}}],"wait_timeout":60}}"#
         ),
     );
     h.host(
@@ -235,7 +235,7 @@ fn an_expired_removal_token_is_not_used() {
     assert!(
         steps
             .lines()
-            .any(|l| l.starts_with("remove old-2 --purge --yes --idle-only --unregister-later"))
+            .any(|l| l.starts_with("remove o.old.2 --purge --yes --idle-only --unregister-later"))
             && !steps.contains("--token-file"),
         "{steps}"
     );
@@ -245,18 +245,18 @@ fn an_expired_removal_token_is_not_used() {
 fn a_runner_busy_past_the_wait_is_kept_and_the_next_step_runs() {
     let mut h = H::new("busy");
     h.s.set(
-        "records/old-3.json",
+        "records/o.old.3.json",
         r#"{"url":"https://github.com/o/old"}"#,
     );
-    h.s.set("busy-old-3", "1000");
+    h.s.set("busy-o.old.3", "1000");
     let job = h.tok(
         "job3",
-        r#"{"steps":[{"do":"remove","instance":"old-3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":1}"#,
+        r#"{"steps":[{"do":"remove","instance":"o.old.3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":1}"#,
     );
     h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
     h.wait_unit();
     assert_eq!(h.result_rc(), "1");
-    assert!(h.s.exists("records/old-3.json"));
+    assert!(h.s.exists("records/o.old.3.json"));
     assert!(h.steps().lines().any(|l| l.starts_with("config set")));
     assert!(
         h.s.get("log/sync.out")
@@ -268,18 +268,18 @@ fn a_runner_busy_past_the_wait_is_kept_and_the_next_step_runs() {
 fn cancel_while_waiting_and_one_sync_at_a_time() {
     let mut h = H::new("cancel");
     h.s.set(
-        "records/old-3.json",
+        "records/o.old.3.json",
         r#"{"url":"https://github.com/o/old"}"#,
     );
-    h.s.set("busy-old-3", "1000");
+    h.s.set("busy-o.old.3", "1000");
     let job = h.tok(
         "job4",
-        r#"{"steps":[{"do":"remove","instance":"old-3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":600}"#,
+        r#"{"steps":[{"do":"remove","instance":"o.old.3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":600}"#,
     );
     h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
     sleep(Duration::from_secs(1));
     let st = h.s.get("var/sync/state");
-    assert!(st.contains("waiting for old-3 to finish its job"), "{st}");
+    assert!(st.contains("waiting for o.old.3 to finish its job"), "{st}");
     let job5 = h.tok("job5", r#"{"steps":[{"do":"update"}],"wait_timeout":1}"#);
     let r = h.host(&["host", "sync-start", &job5, "--no-follow"], &[]);
     assert!(
@@ -315,7 +315,7 @@ fn a_bad_job_changes_nothing() {
     let job = h.tok(
         "job7",
         &format!(
-            r#"{{"steps":[{{"do":"remove","instance":"x-1","token":"{a}"}}],"wait_timeout":1}}"#
+            r#"{{"steps":[{{"do":"remove","instance":"o.x.1","token":"{a}"}}],"wait_timeout":1}}"#
         ),
     );
     let r = h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
@@ -326,7 +326,7 @@ fn a_bad_job_changes_nothing() {
     );
     let job = h.tok(
         "job8",
-        r#"{"steps":[{"do":"remove","instance":"x-1","token":"/etc/passwd"}],"wait_timeout":1}"#,
+        r#"{"steps":[{"do":"remove","instance":"o.x.1","token":"/etc/passwd"}],"wait_timeout":1}"#,
     );
     let r = h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
     assert!(

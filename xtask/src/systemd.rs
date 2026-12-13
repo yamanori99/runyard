@@ -212,9 +212,7 @@ fn wait_for(what: &str, secs: u64, f: &mut dyn FnMut() -> R<bool>) -> R<()> {
 
 /// Units that hold a seat and run (`active`), by name.
 fn running() -> R<Vec<String>> {
-    let out = must(
-        "systemctl list-units 'actions.runner.*' 'runyard-runner@*' --plain --no-legend --all",
-    )?;
+    let out = must("systemctl list-units 'runyard-runner@*' --plain --no-legend --all")?;
     Ok(out
         .lines()
         .filter_map(|l| {
@@ -226,11 +224,19 @@ fn running() -> R<Vec<String>> {
         .collect())
 }
 
+/// The repository of a stand-in runner: alpha for runyard-runner@acme.alpha.1.service.
 fn group_of(unit: &str) -> &str {
-    unit.trim_start_matches("actions.runner.lab-")
-        .split('-')
+    unit.trim_start_matches("runyard-runner@acme.")
+        .split('.')
         .next()
         .unwrap_or("")
+}
+
+/// The user a runner unit runs as.
+fn user_of(unit: &str) -> R<String> {
+    Ok(must(&format!("systemctl show -p User --value {unit}"))?
+        .trim()
+        .to_string())
 }
 
 struct Check {
@@ -407,10 +413,20 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let mut units = vec![];
     for (g, repo, n) in GROUPS {
         for i in 1..=*n {
-            let inst = format!("{g}-{i}");
-            let unit = format!("actions.runner.lab-{inst}.service");
+            // a runner of the template whose listener is a stand-in (no GitHub)
+            let inst = format!("acme.{g}.{i}");
             must(&format!(
-                "useradd -M -s /usr/sbin/nologin gha-{inst} && mkdir -p /etc/systemd/system/{unit}.d && printf '[Unit]\\nDescription=stand-in runner {inst}\\n[Service]\\nUser=gha-{inst}\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/{unit} && echo {unit} > /etc/runyard/instances/{inst}.unit && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/runyard/instances/{inst}.json"
+                "mkdir -p /srv/runyard/{inst}/actions-runner && printf '{{\"agentName\": \"stand-in-{g}-{i}\", \"gitHubUrl\": \"https://github.com/{repo}\"}}' > /srv/runyard/{inst}/actions-runner/.runner && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/runyard/instances/{inst}.json"
+            ))?;
+            let unit = must(&format!("/root/runyard host unit install {inst}"))?
+                .trim()
+                .to_string();
+            let user = must(&format!(
+                "sed -n 's/^User=//p' /etc/systemd/system/{unit}.d/instance.conf"
+            ))?;
+            must(&format!(
+                "useradd -M -s /usr/sbin/nologin {} && printf '[Service]\\nExecStart=\\nExecStart=/bin/sleep infinity\\nRestart=no\\n' > /etc/systemd/system/{unit}.d/zz-stand-in.conf && systemctl enable -q {unit}",
+                user.trim()
             ))?;
             units.push(unit);
         }
@@ -422,13 +438,13 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     must(
         "for t in $(systemctl list-unit-files 'runyard-*.timer' --no-legend | cut -d' ' -f1); do systemctl stop $t; systemctl disable -q $t 2>/dev/null; done; true",
     )?;
-    let dropin = must("cat /etc/systemd/system/actions.runner.lab-alpha-1.service.d/runyard.conf")?;
-    if !dropin.contains("ExecCondition=+/opt/runyard/current/bin/runyard host seat-check %n") {
+    let template = must("cat /etc/systemd/system/runyard-runner@.service")?;
+    if !template.contains("ExecCondition=+/opt/runyard/current/bin/runyard host seat-check %n") {
         return Err(format!(
-            "the release did not install the seat drop-in: {dropin}"
+            "the release did not install the runner template with its seat check: {template}"
         ));
     }
-    c.ok("the release installs the seat drop-in on every runner unit");
+    c.ok("the release installs the runner template, with the seat check");
     // before an update changes anything, the new version says whether it can take the host
     // over: a setting it would not take stops it, with the line, and changes nothing
     let (ok, out) = sh("/root/runyard host check-upgrade")?;
@@ -477,9 +493,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     // subnet on eth0 is the directly connected one
     must("ip addr add 192.168.77.1/32 dev lo && ip addr add 198.51.100.1/32 dev lo")?;
     let (ok, out) = sh("/root/runyard host network-check")?;
-    let lists = must(
-        "cat /etc/systemd/system/runyard-runner@.service.d/network.conf /etc/systemd/system/actions.runner.lab-alpha-1.service.d/network.conf",
-    )?;
+    let lists = must("cat /etc/systemd/system/runyard-runner@.service.d/network.conf")?;
     if !lists.contains("192.168.0.0/16") || !lists.contains("IPAddressAllow=127.0.0.0/8") {
         return Err(format!(
             "the network check did not write the lists:\n{out}\n{lists}"
@@ -493,7 +507,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         // runner goes online, with the reason in words
         c.enforced = false;
         let state = must("cat /run/runyard-seats/network")?;
-        let (took, said) = sh("/root/runyard host seat-check actions.runner.lab-alpha-1.service")?;
+        let (took, said) = sh("/root/runyard host seat-check runyard-runner@acme.alpha.1.service")?;
         if !state.starts_with("fail") || took || !said.contains("network:") {
             return Err(format!(
                 "a network check that failed did not keep runners offline:\n{out}\nstate: {state}\nseat-check: {said}"
@@ -576,7 +590,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         let st = must(&format!(
             "systemctl show -p ActiveState -p Result -p NRestarts {u}; ls /run/runyard-seats/wait.{u}"
         ))?;
-        for line in ["ActiveState=inactive", "Result=success", "NRestarts=0"] {
+        // exec-condition: systemd skipped the start (not a failure, no restart)
+        for line in [
+            "ActiveState=inactive",
+            "Result=exec-condition",
+            "NRestarts=0",
+        ] {
             if !st.lines().any(|l| l == line) {
                 return Err(format!("{u} is not on standby as expected ({line}):\n{st}"));
             }
@@ -611,7 +630,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     c.ok("a runner whose listener ended (one job per start) is started again and keeps its seat");
     for u in running()? {
         let cg = must(&format!("systemctl show -p ControlGroup --value {u}"))?;
-        let want = format!("/runyard.slice/runyard-{}.slice/{u}", group_of(&u));
+        let want = format!("/runyard.slice/runyard-acme_{}.slice/{u}", group_of(&u));
         if !cg.trim().ends_with(&want) {
             return Err(format!("{u} runs in {} instead of {want}", cg.trim()));
         }
@@ -858,12 +877,9 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     // a runner with a job keeps its seat; the idle one gives its seat to the queued job
     let online = running()?;
     let busy = online.first().ok_or("no runner online")?.clone();
-    let inst = busy
-        .trim_start_matches("actions.runner.lab-")
-        .trim_end_matches(".service")
-        .to_string();
+    let user = user_of(&busy)?;
     must(&format!(
-        "systemd-run --unit=fake-job --uid=gha-{inst} bash -c 'exec -a Runner.Worker sleep 300'"
+        "systemd-run --unit=fake-job --uid={user} bash -c 'exec -a Runner.Worker sleep 300'"
     ))?;
     let other = GROUPS
         .iter()
@@ -939,12 +955,9 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         .find(|u| GROUPS.iter().any(|(g, _, n)| *g == group_of(u) && *n > 1))
         .ok_or("no runner of a repository with two runners is online")?
         .clone();
-    let inst = busy
-        .trim_start_matches("actions.runner.lab-")
-        .trim_end_matches(".service")
-        .to_string();
+    let user = user_of(&busy)?;
     must(&format!(
-        "systemd-run --unit=fake-job2 --uid=gha-{inst} bash -c 'exec -a Runner.Worker sleep 300'"
+        "systemd-run --unit=fake-job2 --uid={user} bash -c 'exec -a Runner.Worker sleep 300'"
     ))?;
     wait_for("seats move by turns", 40, &mut || {
         let r = running()?;
@@ -968,7 +981,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     }
     c.ok("without a token: turns, and doctor reports it as OK (the token is optional)");
     // nothing left frozen, every runner either running or waiting
-    let frozen = must("systemctl show -p FreezerState 'actions.runner.*' | sort | uniq -c")?;
+    let frozen = must("systemctl show -p FreezerState 'runyard-runner@*' | sort | uniq -c")?;
     if frozen.contains("frozen") {
         return Err(format!("a runner was left frozen: {frozen}"));
     }
@@ -1043,11 +1056,11 @@ fn names(c: &mut Check) -> R<()> {
     let (key, unit, slice, user) = (get("key")?, get("unit")?, get("slice")?, get("user")?);
     let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
+        "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
     ))?;
-    // the stand-ins of the scenarios before step aside, so that the seat stays with this runner
+    // the stand-ins of the scenarios before are removed, so that the seat stays with this runner
     must(
-        "systemctl stop 'actions.runner.lab-*' && rm -f /run/runyard-seats/wait.actions.runner.lab-* && systemctl disable 'actions.runner.lab-*' 2>/dev/null; true",
+        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/wait.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.*; done; systemctl daemon-reload; true",
     )?;
     // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
     // in its queue ("inactive (dead)", nothing in its journal), which is no failure
@@ -1093,7 +1106,13 @@ fn names(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("the template runner takes a seat, runs as its own user in its repository's slice");
-    let st = must("runyard status --verbose")?;
+    let (ok, st) = sh("runyard status --verbose")?;
+    if !ok {
+        let why = must(
+            "ls /run/runyard-seats; journalctl -u runyard-master.service -o cat --no-pager | tail -40",
+        )?;
+        return Err(format!("runyard status --verbose failed:\n{st}\n{why}"));
+    }
     if !st.contains("acme/Delta.jl #1") {
         return Err(format!(
             "status --verbose does not show acme/Delta.jl #1:\n{st}"
@@ -1105,7 +1124,7 @@ fn names(c: &mut Check) -> R<()> {
     let cg = cg.trim().to_string();
     let hook_in = |what: &str, inside: bool| {
         sh(&format!(
-            "{}cd {home} && exec runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1",
+            "printf '{{\"repository\": {{\"full_name\": \"acme/Delta.jl\", \"private\": true}}}}' > /tmp/private.json && chmod 644 /tmp/private.json && {}cd {home} && exec runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH=/tmp/private.json GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1",
             if inside {
                 format!("echo $$ > /sys/fs/cgroup{cg}/listener/cgroup.procs && ")
             } else {
@@ -1495,7 +1514,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
     let (key, unit, user) = (get("key")?, get("unit")?, get("user")?);
     let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/runsvc.sh && chmod 755 {home}/actions-runner/bin/runsvc.sh && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme)"
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme)"
     ))?;
     let (ok, started) = sh(&format!("runyard start '{ORG}#1'"))?;
     if !ok {

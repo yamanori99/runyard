@@ -520,6 +520,13 @@ pub struct State {
     /// the runners (organization -> what is wrong).
     #[serde(default)]
     pub org_problems: BTreeMap<String, String>,
+    /// Runner groups whose repository GitHub says is public now (group -> owner/repo): their
+    /// runners get no seat (a repository can be made public after its runners were registered).
+    #[serde(default)]
+    pub public: BTreeMap<String, String>,
+    /// Unix time of the last look at the repositories' visibility (PUBLIC_SECS).
+    #[serde(default)]
+    pub public_at: i64,
 }
 
 /// A look older than this is not used: seats go by turns again.
@@ -1022,6 +1029,59 @@ pub fn look_unserved(
 }
 
 /// What is wrong with organizations' runner groups, if anything (from a fresh look).
+/// How often the served repositories' visibility is asked (one request per repository).
+pub const PUBLIC_SECS: i64 = 300;
+
+/// Is the repository public? GitHub's answer for owner/repo, with the owner's read token.
+pub fn is_public(api: &dyn Api, owner: &str, repo: &str) -> Result<bool, ApiError> {
+    let v = api.get(owner, &format!("/repos/{owner}/{repo}"))?;
+    let private = v.get("private").and_then(|x| x.as_bool());
+    let visibility = v.get("visibility").and_then(|x| x.as_str());
+    match (private, visibility) {
+        (Some(false), _) | (_, Some("public")) => Ok(true),
+        (Some(true), _) => Ok(false),
+        _ => Err(ApiError::BadReply(format!(
+            "{owner}/{repo}: no private or visibility in GitHub's answer"
+        ))),
+    }
+}
+
+/// The served repositories that are public now (group -> owner/repo). A repository GitHub does
+/// not answer for keeps what `before` says of it.
+pub fn look_public(
+    api: &dyn Api,
+    served: &BTreeMap<String, Served>,
+    before: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (g, s) in served.iter().filter(|(_, s)| !s.repo.is_empty()) {
+        let full = format!("{}/{}", s.owner, s.repo);
+        let public = match is_public(api, &s.owner, &s.repo) {
+            Ok(p) => p,
+            Err(_) => before.contains_key(g),
+        };
+        if public {
+            out.insert(g.clone(), full);
+        }
+    }
+    out
+}
+
+/// The line for status and doctor about public repositories with runners here, if any.
+pub fn public_summary(st: Option<&State>) -> Option<String> {
+    let st = st?;
+    if st.public.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = st.public.values().map(String::as_str).collect();
+    names.dedup();
+    let verb = if names.len() == 1 { "is" } else { "are" };
+    Some(format!(
+        "{} {verb} public: their runners get no seat, and the job hook refuses their jobs. Run `runyard sync` on your machine to remove them",
+        names.join(", ")
+    ))
+}
+
 pub fn org_summary(st: Option<&State>, now: i64) -> Option<String> {
     let st = st?;
     if st.org_problems.is_empty() || now - st.at > FRESH_SECS * 4 {
@@ -1173,7 +1233,7 @@ mod tests {
             asked: RefCell::new(vec![]),
         };
         let mut m = BTreeMap::new();
-        m.insert("actions.runner.lab-paper".to_string(), served());
+        m.insert("runyard-runner@acme.paper".to_string(), served());
         let st = look(&api, &m, &mut GroupCache::default(), 100);
         assert!(
             st.fallback
@@ -1402,6 +1462,66 @@ mod tests {
         assert_eq!(interval(15.0, 3), 15.0);
         assert_eq!(interval(15.0, 20), 48.0);
         assert_eq!(interval(15.0, 500), (FRESH_SECS - 10) as f64);
+    }
+
+    #[test]
+    fn a_repository_made_public_is_found_and_an_unanswered_one_keeps_what_was_known() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "/repos/acme/open".to_string(),
+            Ok(serde_json::json!({"private": false, "visibility": "public"})),
+        );
+        answers.insert(
+            "/repos/acme/paper".to_string(),
+            Ok(serde_json::json!({"private": true, "visibility": "private"})),
+        );
+        answers.insert(
+            "/repos/acme/odd".to_string(),
+            Ok(serde_json::json!({"name": "odd"})),
+        );
+        answers.insert("/repos/acme/gone".to_string(), Err(ApiError::RateLimited));
+        let api = Fake {
+            answers,
+            asked: RefCell::new(vec![]),
+        };
+        let one = |repo: &str| Served {
+            owner: "acme".into(),
+            repo: repo.into(),
+            labels: BTreeSet::new(),
+        };
+        let served: BTreeMap<String, Served> = ["open", "paper", "odd", "gone"]
+            .iter()
+            .map(|r| (format!("g-{r}"), one(r)))
+            .chain(std::iter::once((
+                "g-org".to_string(),
+                Served {
+                    owner: "lab".into(),
+                    repo: String::new(),
+                    labels: BTreeSet::new(),
+                },
+            )))
+            .collect();
+        let before: BTreeMap<String, String> =
+            [("g-gone".to_string(), "acme/gone".to_string())].into();
+        let public = look_public(&api, &served, &before);
+        assert_eq!(
+            public.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["g-gone", "g-open"]
+        );
+        // a private repository GitHub could not answer for is not taken for public
+        assert!(!look_public(&api, &served, &BTreeMap::new()).contains_key("g-gone"));
+        // an organization's repositories are checked through its runner group, not here
+        assert!(!api.asked.borrow().iter().any(|a| a.contains("/repos/lab")));
+        let st = State {
+            public,
+            ..State::default()
+        };
+        let line = public_summary(Some(&st)).unwrap_or_default();
+        assert!(
+            line.starts_with("acme/gone, acme/open are public"),
+            "{line}"
+        );
+        assert_eq!(public_summary(Some(&State::default())), None);
     }
 
     #[test]

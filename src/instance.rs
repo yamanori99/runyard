@@ -89,16 +89,15 @@ pub fn discover(host: &Host) -> Result<Vec<Instance>, String> {
     Ok(out)
 }
 
-/// The Linux user of an instance: ry-... for a runner key (0.10), gha-<name> before.
+/// The Linux user of a runner key (ry-...); empty for anything else, which no user is named.
 pub fn user_of(inst: &str) -> String {
-    match crate::runner_names::RunnerName::from_key(inst).filter(|_| crate::target::valid_key(inst))
-    {
-        Some(r) => r.user(),
-        None => format!("gha-{inst}"),
-    }
+    crate::runner_names::RunnerName::from_key(inst)
+        .filter(|_| crate::target::valid_key(inst))
+        .map(|r| r.user())
+        .unwrap_or_default()
 }
 
-/// `owner/repo #n` for a runner key; the name itself for an older instance.
+/// `owner/repo #n` for a runner key; the name itself otherwise.
 pub fn display_of(inst: &str) -> String {
     match crate::runner_names::RunnerName::from_key(inst).filter(|_| crate::target::valid_key(inst))
     {
@@ -115,22 +114,18 @@ pub fn display_of_unit(unit: &str) -> String {
         .map_or_else(|| unit.to_string(), display_of)
 }
 
-/// The unit a new instance gets: runyard-runner@<key>.service for a runner key, the unit name
-/// of runyard before 0.10 otherwise.
+/// The unit of a runner key: runyard-runner@<key>.service; empty for anything else, which is no
+/// valid unit.
 pub fn unit_for(inst: &str) -> String {
-    match crate::runner_names::RunnerName::from_key(inst).filter(|_| crate::target::valid_key(inst))
-    {
-        Some(r) => r.unit(),
-        None => format!("actions.runner.lab-{inst}.service"),
-    }
+    crate::runner_names::RunnerName::from_key(inst)
+        .filter(|_| crate::target::valid_key(inst))
+        .map(|r| r.unit())
+        .unwrap_or_default()
 }
 
-/// The instance a runner user belongs to: gha-<name>, or for an ry- user the runner key its
-/// home directory is named after (checked against the user name derived from it).
+/// The runner key of an ry- user: the one its home directory is named after (checked against the
+/// user name derived from it).
 pub fn instance_of_user(user: &str) -> Option<String> {
-    if let Some(i) = user.strip_prefix("gha-") {
-        return crate::target::valid_legacy(i).then(|| i.to_string());
-    }
     if user.starts_with(crate::runner_names::USER_PREFIX) {
         let home = crate::host::clerk::hooks::passwd_home(user)?;
         let key = home.file_name()?.to_str()?.to_string();
@@ -139,10 +134,10 @@ pub fn instance_of_user(user: &str) -> Option<String> {
     None
 }
 
-/// systemctl patterns that match every runner unit (both naming schemes).
-pub const UNIT_PATTERNS: [&str; 2] = ["actions.runner.*", "runyard-runner@*"];
+/// The systemctl pattern that matches every runner unit.
+pub const UNIT_PATTERNS: [&str; 1] = ["runyard-runner@*"];
 
-/// A runner's unit, of either naming scheme.
+/// A runner's unit.
 pub fn is_runner_unit(u: &str) -> bool {
     valid_unit(u)
 }
@@ -156,22 +151,7 @@ pub fn is_template_unit(u: &str) -> bool {
 
 /// A unit name that is safe to give to systemctl and to join to a directory (no slash, no "..").
 pub fn valid_unit(u: &str) -> bool {
-    if is_template_unit(u) {
-        return true;
-    }
-    let Some(mid) = u
-        .strip_prefix("actions.runner.")
-        .and_then(|r| r.strip_suffix(".service"))
-    else {
-        return false;
-    };
-    !mid.is_empty()
-        && mid.len() <= 201
-        && !mid.starts_with('.')
-        && !u.contains("..")
-        && mid
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._@-".contains(c))
+    is_template_unit(u)
 }
 
 /// Read a small regular file, not following a symbolic link and never blocking on a FIFO: the
@@ -191,9 +171,7 @@ pub fn read_untrusted(path: &std::path::Path, max: u64) -> std::io::Result<Strin
     Ok(s)
 }
 
-/// The unit of instance `name`: the root-owned record, or else (instances installed by svc.sh)
-/// the name in actions-runner/.service if it is valid and systemd's unit file for it runs as this
-/// instance's user.
+/// The unit of instance `name`, from its root-owned record.
 pub fn unit_of(host: &Host, name: &str, runner_dir: &std::path::Path) -> Option<String> {
     unit_in(
         &host.p(sys::RECORDS),
@@ -210,23 +188,11 @@ pub fn unit_in(
     name: &str,
     runner_dir: &std::path::Path,
 ) -> Option<String> {
+    let _ = (systemd_dir, runner_dir);
     let rec = records.join(format!("{name}.unit"));
-    if let Ok(t) = read_untrusted(&rec, 512)
-        && let Some(u) = t.lines().next().map(str::trim)
-        && valid_unit(u)
-    {
-        return Some(u.to_string());
-    }
-    let t = read_untrusted(&runner_dir.join(".service"), 512).ok()?;
-    let u = t.lines().next()?.trim().to_string();
-    if !valid_unit(&u) {
-        return None;
-    }
-    let unit_file = read_untrusted(&systemd_dir.join(&u), 65536).ok()?;
-    unit_file
-        .lines()
-        .any(|l| l.trim() == format!("User={}", user_of(name)))
-        .then_some(u)
+    let t = read_untrusted(&rec, 512).ok()?;
+    let u = t.lines().next().map(str::trim)?;
+    valid_unit(u).then(|| u.to_string())
 }
 
 pub fn load(host: &Host, name: &str, home: PathBuf) -> Instance {
@@ -474,9 +440,11 @@ mod tests {
 
     #[test]
     fn unit_names() {
-        assert!(valid_unit("actions.runner.o-r.host-a-paper.service"));
-        assert!(valid_unit("actions.runner.lab-paper.service"));
+        assert!(valid_unit("runyard-runner@o.paper.1.service"));
+        // the names of runyard before 0.10 are no runner units any more
+        assert!(!valid_unit("actions.runner.lab-paper.service"));
         assert!(!valid_unit("/srv/runyard/x/evil.service"));
+        assert!(!valid_unit("runyard-runner@../x.1.service"));
         assert!(!valid_unit("actions.runner.../../x.service"));
         assert!(!valid_unit("actions.runner.a/b.service"));
         assert!(!valid_unit("actions.runner..service"));

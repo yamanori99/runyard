@@ -57,7 +57,7 @@ fn first_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `systemctl list-units` of every runner unit (both naming schemes) with extra options.
+/// `systemctl list-units` of every runner unit with extra options.
 pub fn list_runner_units(opts: &[&str]) -> String {
     let mut args = vec!["list-units"];
     args.extend(crate::instance::UNIT_PATTERNS);
@@ -73,17 +73,7 @@ pub fn units_active() -> Vec<String> {
 /// Enabled runner units. systemctl list-unit-files shows a template, not its instances, so those
 /// come from the root-owned records and `is-enabled`.
 pub fn units_enabled() -> Vec<String> {
-    let o = sys::capture(
-        "systemctl",
-        &[
-            "list-unit-files",
-            "actions.runner.*",
-            "--state=enabled",
-            "--plain",
-            "--no-legend",
-        ],
-    );
-    let mut v: Vec<String> = first_words(&o.stdout);
+    let mut v: Vec<String> = vec![];
     let p = Paths::get();
     let mut tmpl: Vec<String> = fs::read_dir(&p.records)
         .map(|rd| {
@@ -125,7 +115,7 @@ pub fn freezer_state(unit: &str) -> String {
 pub fn frozen_runners() -> Vec<String> {
     first_words(&list_runner_units(&["--all"]))
         .into_iter()
-        .filter(|u| u.starts_with("actions.runner.") || crate::instance::is_template_unit(u))
+        .filter(|u| crate::instance::is_template_unit(u))
         .filter(|u| {
             let f = freezer_state(u);
             !f.is_empty() && f != "running"
@@ -158,7 +148,7 @@ pub fn forget_gone_units(out: &mut dyn Out) {
     for l in list_runner_units(&["--all"]).lines() {
         if let [u, "not-found", "failed" | "inactive", ..] =
             l.split_whitespace().collect::<Vec<_>>().as_slice()
-            && (u.starts_with("actions.runner.") || crate::instance::is_template_unit(u))
+            && crate::instance::is_template_unit(u)
             && sys::capture("systemctl", &["reset-failed", u]).ok
         {
             out.line(&format!("forgot {u}: its unit file is gone"));
@@ -443,11 +433,7 @@ pub fn thaw_single(p: &Paths, out: &mut dyn Out) {
 /// Takes the lock of runyard-master, so that runyard-master does not pause or resume the unit meanwhile.
 pub fn stop_for_removal(p: &Paths, unit: &str, out: &mut dyn Out) -> bool {
     let _l = super::lock(p, true);
-    let stopped = stop_idle_single(p, unit, out);
-    if stopped {
-        super::forget(p, unit);
-    }
-    stopped
+    stop_idle_single(p, unit, out)
 }
 
 /// Stop one unit the safe way if it is idle, not recorded for a restore. The caller holds the
@@ -680,9 +666,6 @@ pub fn restore(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
         }
         let _ = fs::remove_file(p.legacy_dir.join("drained"));
         let _ = fs::remove_file(p.legacy_dir.join("maintenance"));
-        // Paused runners are enabled, so they were started above; runyard-master pauses them again
-        // if the host is still full.
-        let _ = fs::remove_file(super::paused_file(p));
     };
     if units.is_empty() {
         clear();
@@ -766,9 +749,9 @@ mod waiting_tests {
                 u("example.A.jl.1"),
                 u("example.A.jl.2"),
                 u("example.b.3"),
-                "actions.runner.old".into()
+                "other.service".into()
             ]),
-            "example/A.jl #1, #2; example/b #3; actions.runner.old"
+            "example/A.jl #1, #2; example/b #3; other.service"
         );
     }
 

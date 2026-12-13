@@ -9,13 +9,15 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Changed
 
 - Building runyard takes Rust 1.100 or later (was declared 1.88, never checked). CI now builds with the declared version.
-- Breaking: an update takes over hosts of 0.20.0 and later. A host on an older version must be installed again (its runners removed, the old installation deleted); `runyard sync` stops before it changes anything there and says so. Support for releases before 0.19 (`runyard-balance`, `runyard-recover`) and for an installation under the old name lab-runner is gone.
+- Breaking: an update takes over hosts of 0.20.0 and later. A host on an older version must be installed again (its runners removed, the old installation deleted); `runyard sync` stops before it changes anything there and says so. Support for releases before 0.19 (`runyard-balance`, `runyard-recover`) and for an installation under the old name lab-runner is gone. So is support for runners of older layouts: names before 0.10 (`gha-` users, `actions.runner.*` units), runners that run `runsvc.sh` (registered before 0.18; a sync registers such a runner again), and the paused-runner list of 0.7; `host prepare-runner` and `host forget-service` are removed.
 
 ### Fixed
 
 - When systemd re-executed itself in the middle of an update (a package upgrade or needrestart does that during apt), the view of the update ended and `sync` reported that the update had stopped without a result, while it went on. The view now waits for systemd to answer, and takes a unit as ended only once it has read so for 10 s (systemd can call a running unit inactive while it re-executes).
 - A runner started again after its job kept its seat without the memory check, so a runner that ran a light job could come back for a heavy one: four heavy jobs ran on a budget for two. It now keeps its seat only if there is room for the job it may take next; if not, it waits and goes online first when room is made.
 - `status` without sudo says it cannot read the read tokens instead of saying there are none.
+- A job whose event did not say whether its repository is public ran, relying on the check at registration; it is now refused.
+- A repository made public after its runners were registered kept them online until its next job was refused. runyard-master now asks GitHub every 5 minutes whether each served repository is public; the runners of one that is get no seat (an idle one goes on standby), and `status` and `doctor` say so in red until `runyard sync` removes them.
 
 ## [0.20.0] - 2026-12-13
 

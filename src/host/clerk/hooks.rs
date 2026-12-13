@@ -1,4 +1,4 @@
-//! The job hooks, run by the runner as the instance user (gha-<instance>) before and after every
+//! The job hooks, run by the runner as the instance user (ry-...) before and after every
 //! job (ACTIONS_RUNNER_HOOK_JOB_STARTED / _COMPLETED in the runner's .env point at the one-line
 //! scripts of the release, which run `runyard hook job-started|job-completed`).
 //!
@@ -86,7 +86,7 @@ pub struct Me {
     pub home: PathBuf,
 }
 
-/// We run as the instance's user (ry-... for a runner key, gha-<instance> before 0.10) whose home
+/// We run as the instance's user (ry-..., from its runner key) whose home
 /// is RUNYARD_ROOT/<instance>. This guards against deleting the wrong tree; if it does not
 /// hold, stop without deleting anything.
 fn identity(conf: &Conf) -> Me {
@@ -96,9 +96,7 @@ fn identity(conf: &Conf) -> Me {
     } else {
         passwd_home(&user).unwrap_or_else(|| die(&format!("{user} has no passwd entry")))
     };
-    let inst = if let Some(i) = user.strip_prefix("gha-") {
-        crate::target::valid_legacy(i).then(|| i.to_string())
-    } else if user.starts_with(crate::runner_names::USER_PREFIX) {
+    let inst = if user.starts_with(crate::runner_names::USER_PREFIX) {
         home_raw
             .file_name()
             .and_then(|f| f.to_str())
@@ -287,12 +285,12 @@ pub fn fork_check(event: &str, repo: &str, payload: Option<&str>) -> Result<(), 
 
 /// Public repositories do not use these runners: anyone could change what runs here. Runners
 /// are only registered to private repositories (sync and add check it), but a repository can be
-/// made public later, so the hook checks the event too. Err is the reason to refuse; Ok(Some) is
-/// a note to log when the event does not say.
-pub fn public_check(payload: Option<&str>) -> Result<Option<String>, String> {
-    let unknown = "the event does not say whether the repository is public; relying on the check at registration";
+/// made public later, so the hook checks the event too. Err is the reason to refuse; an event
+/// that does not say is refused as well (fail closed).
+pub fn public_check(payload: Option<&str>) -> Result<(), String> {
+    let unknown = "the event does not say whether the repository is public. Not running";
     let Some(t) = payload else {
-        return Ok(Some(unknown.into()));
+        return Err(unknown.into());
     };
     let v: serde_json::Value = serde_json::from_str(t).map_err(|_| {
         "cannot parse the event payload; could not determine whether the repository is public. Not running".to_string()
@@ -305,10 +303,10 @@ pub fn public_check(payload: Option<&str>) -> Result<Option<String>, String> {
                 .into(),
         );
     }
-    Ok(match (private, visibility) {
-        (None, None) => Some(unknown.into()),
-        _ => None,
-    })
+    match (private, visibility) {
+        (None, None) => Err(unknown.into()),
+        _ => Ok(()),
+    }
 }
 
 // ---- seats -------------------------------------------------------------------------------
@@ -420,10 +418,8 @@ pub fn job_started() -> i32 {
     ) {
         die(&e);
     }
-    match public_check(payload.as_deref()) {
-        Err(e) => die(&e),
-        Ok(Some(note)) => log(&note),
-        Ok(None) => {}
+    if let Err(e) = public_check(payload.as_deref()) {
+        die(&e);
     }
     let min: u64 = conf
         .values
@@ -639,10 +635,11 @@ mod tests {
         let internal = r#"{"repository":{"private":true,"visibility":"internal"}}"#;
         assert!(public_check(Some(public)).is_err());
         assert!(public_check(Some(r#"{"repository":{"private":false}}"#)).is_err());
-        assert_eq!(public_check(Some(private)), Ok(None));
-        assert_eq!(public_check(Some(internal)), Ok(None));
-        assert!(matches!(public_check(Some("{}")), Ok(Some(_))));
-        assert!(matches!(public_check(None), Ok(Some(_))));
+        assert_eq!(public_check(Some(private)), Ok(()));
+        assert_eq!(public_check(Some(internal)), Ok(()));
+        // an event that does not say is refused
+        assert!(public_check(Some("{}")).is_err());
+        assert!(public_check(None).is_err());
         assert!(public_check(Some("{not json")).is_err());
     }
 

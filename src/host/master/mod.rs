@@ -18,9 +18,7 @@
 //!   seats than the limit allows: idle ones give their seats up one by one, longest idle first,
 //!   and go on standby; a runner with a job keeps its seat until the job ends. No job is cut.
 //!
-//! Nothing is changed while an update or OS maintenance runs. Before 0.8.0 this loop paused idle
-//! runners in /var/lib/runyard/paused; such runners are started again (they then take a seat or
-//! go on standby like the others).
+//! Nothing is changed while an update or OS maintenance runs.
 
 pub mod demand;
 pub mod drain;
@@ -39,43 +37,8 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-pub fn paused_file(p: &Paths) -> PathBuf {
-    p.var_lib.join("paused")
-}
-
 pub fn lock_file(p: &Paths) -> PathBuf {
     p.master_lock.clone()
-}
-
-/// The paused units and since when (unix seconds).
-pub fn paused(p: &Paths) -> Vec<(String, u64)> {
-    fs::read_to_string(paused_file(p))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            let u = w.next()?;
-            let since = w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            crate::instance::is_runner_unit(u).then(|| (u.to_string(), since))
-        })
-        .collect()
-}
-
-fn write_paused(p: &Paths, list: &[(String, u64)]) {
-    let path = paused_file(p);
-    if list.is_empty() {
-        let _ = fs::remove_file(&path);
-        return;
-    }
-    let _ = crate::host::mkdir_mode(&p.var_lib, 0o755);
-    let body: String = list.iter().map(|(u, t)| format!("{u} {t}\n")).collect();
-    let _ = crate::host::write_atomic(&path, body.as_bytes(), 0o644);
-}
-
-/// Forget a unit (removed for good, or started by someone else).
-pub fn forget(p: &Paths, unit: &str) {
-    let list: Vec<_> = paused(p).into_iter().filter(|(u, _)| u != unit).collect();
-    write_paused(p, &list);
 }
 
 /// Held for each pause or resume, and briefly by a drain before it looks at the runners.
@@ -114,22 +77,6 @@ pub fn maintenance(p: &Paths) -> bool {
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
     let max = crate::seat_limit::limit(conf).unwrap_or(2);
     (max > 0).then_some(max)
-}
-
-/// Start the paused runners (those still enabled) and clear the list.
-pub fn resume_all(p: &Paths, why: &str, out: &mut dyn Out) {
-    let list = paused(p);
-    if list.is_empty() {
-        return;
-    }
-    let enabled = drain::units_enabled();
-    for (u, _) in &list {
-        if enabled.contains(u) {
-            let _ = sys::capture("systemctl", &["--no-block", "start", u]);
-            out.line(&format!("started {u} again ({why}); it waits for a seat"));
-        }
-    }
-    write_paused(p, &[]);
 }
 
 /// What the loop remembers between looks: when each online runner was last seen busy, and the
@@ -284,6 +231,28 @@ pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             st.unserved_error = err;
         }
     }
+    // repositories made public after their runners were registered: no seat for them
+    let prev_public = t.demand.as_ref().map(|d| (d.public.clone(), d.public_at));
+    match prev_public {
+        Some((p, at)) if limited || (epoch - at < demand::PUBLIC_SECS && epoch >= at) => {
+            st.public = p;
+            st.public_at = at;
+        }
+        before => {
+            let before = before.map(|b| b.0).unwrap_or_default();
+            st.public = demand::look_public(&api, &served, &before);
+            st.public_at = epoch;
+            for r in st
+                .public
+                .values()
+                .filter(|r| !before.values().any(|b| b == *r))
+            {
+                out.line(&format!(
+                    "{r} is public: its runners get no seat. Run `runyard sync` on your machine to remove them"
+                ));
+            }
+        }
+    }
     t.next_look = now
         + match st.fallback.as_deref() {
             None => demand::interval(poll, demand::repos_asked(&served, &t.groups)),
@@ -312,16 +281,22 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
     drain::thaw_single(p, out);
     drain::thaw_stray(out);
-    // runners paused by an earlier version: they queue for a seat like the others
-    resume_all(p, "runners are no longer paused; they take turns", out);
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let d = seats::dir();
     let Some(limit) = enabled(&conf) else {
         // No limit: every runner on standby goes online again (it was kept back by an update or
         // OS maintenance, or by a network check that had not passed yet).
         let states = seats::unit_states();
+        let public: BTreeSet<String> = t
+            .demand
+            .as_ref()
+            .map(|s| s.public.keys().cloned().collect())
+            .unwrap_or_default();
         if self::network::state() == self::network::State::Ok {
             for (u, _) in seats::waiters(&d, &states) {
+                if public.contains(&seats::group(&u)) {
+                    continue;
+                }
                 if states.contains_key(&u) || seats::exists(&d, &u) {
                     let _ = sys::capture("systemctl", &["--no-block", "start", &u]);
                     out.line(&format!(
@@ -359,6 +334,28 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .as_ref()
         .and_then(|s| s.fresh(demand::now_epoch()))
         .cloned();
+    // runners of a repository that is public now: an idle one goes on standby, none goes online
+    let public: BTreeSet<String> = t
+        .demand
+        .as_ref()
+        .map(|s| s.public.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut stopped = false;
+    for (u, _) in holders
+        .iter()
+        .filter(|(u, _)| public.contains(&seats::group(u)))
+    {
+        if drain::stop_idle_single(p, u, &mut Quiet) {
+            seats::release(&d, u);
+            seats::standby(&d, u);
+            out.line(&format!("{u} goes on standby: its repository is public"));
+            stopped = true;
+        }
+    }
+    if stopped {
+        // look again with what is online now
+        return;
+    }
     // free seats (not held, not granted) go to runners on standby; under the seats' lock, so that
     // a runner started by hand meanwhile is counted
     let waiters = {
@@ -369,6 +366,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             .into_iter()
             .filter(|(u, _)| !granted.iter().any(|(g, _)| g == u))
             .filter(|(u, _)| states.contains_key(u) || seats::exists(&d, u))
+            .filter(|(u, _)| !public.contains(&seats::group(u)))
             .collect();
         let free = (limit as usize).saturating_sub(holders.len() + granted.len());
         let online: Vec<String> = holders.iter().map(|x| x.0.clone()).collect();
@@ -863,8 +861,7 @@ impl Out for Quiet {
     fn line(&mut self, _: &str) {}
 }
 
-/// runyard-master.service: look every 2 s. On a signal, the paused runners are started
-/// before the loop ends (unless an update runs: its restore starts them).
+/// runyard-master.service: look every 2 s.
 pub fn main(once: bool) -> i32 {
     crate::host::guard_signals();
     let p = Paths::get();
@@ -948,12 +945,4 @@ pub fn revive(p: &Paths, out: &mut dyn Out) {
             if started { "started it" } else { "could not start it" }
         ));
     }
-    if paused(p).is_empty()
-        || sys::capture("systemctl", &["is-active", "-q", "runyard-master.service"]).ok
-    {
-        return;
-    }
-    let Some(_l) = lock(p, false) else { return };
-    drain::thaw_single(p, out);
-    resume_all(p, "runyard-master.service is not running", out);
 }

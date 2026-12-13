@@ -959,9 +959,8 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
                 None => steps.push(Step::Remove {
                     instance: rec.name.clone(),
                     repo: Some(repo),
-                    why:
-                        "named the way of runyard before 0.10; replaced by the runners added above"
-                            .into(),
+                    why: "not named after its repository; replaced by the runners added above"
+                        .into(),
                     after_add: Some(r.full.clone()),
                 }),
             },
@@ -2463,9 +2462,8 @@ name = "other/old"
                 Step::Remove {
                     instance: "old-alpha".into(),
                     repo: Some("acme/BetaRun-dev".into()),
-                    why:
-                        "named the way of runyard before 0.10; replaced by the runners added above"
-                            .into(),
+                    why: "not named after its repository; replaced by the runners added above"
+                        .into(),
                     after_add: Some("acme/BetaRun-dev".into())
                 },
             ])
