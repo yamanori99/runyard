@@ -367,12 +367,21 @@ pub fn job_started() -> i32 {
         let v = env(k);
         if v.is_empty() { "?".to_string() } else { v }
     };
-    // which runyard ran this job, in the job's log ("Set up runner")
+    // Where this job runs, in the job's log ("Set up runner"): the job's name may well say
+    // ubuntu-latest (a matrix value, evaluated before any runner is chosen).
+    let os = fs::read_to_string(super::path_or("RUNYARD_OS_RELEASE", "/etc/os-release"))
+        .ok()
+        .and_then(|t| crate::sys::parse_kv(&t).remove("PRETTY_NAME"))
+        .unwrap_or_else(|| "an unknown OS".into());
     log(&format!(
-        "runyard {} on {}",
-        env!("RUNYARD_VERSION_LONG"),
-        super::hostname()
+        "self-hosted: runner {} on {} ({os}), runyard {}",
+        q("RUNNER_NAME"),
+        super::hostname(),
+        env!("RUNYARD_VERSION_LONG")
     ));
+    log(
+        "this is not a GitHub-hosted machine, whatever the job's name says: its OS and tools are what the host's administrator installed",
+    );
     log(&format!(
         "instance={} repo={} event={} workflow={} job={} run={}",
         me.inst,

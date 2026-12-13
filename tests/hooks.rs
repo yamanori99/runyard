@@ -488,18 +488,32 @@ fn job_completed_says_why_runyard_stopped_the_job() {
 
 /// The job's log says which runyard runs it (name, version, commit) and on which host.
 #[test]
-fn job_started_names_runyard_and_its_version() {
+fn job_started_says_where_the_job_runs_and_which_runyard() {
     let h = H::new("version");
+    let osr = h.t.path().join("os-release");
+    std::fs::write(&osr, "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 26.04 LTS\"\n").unwrap();
     let r = h.hook(
         "job-started",
         &[
             ("GITHUB_EVENT_NAME", "push"),
             ("GITHUB_REPOSITORY", "me/repo"),
+            ("RUNNER_NAME", "node-1"),
+            ("RUNYARD_OS_RELEASE", osr.to_str().unwrap()),
         ],
     );
-    let want = format!(
-        "runyard[job-started]: runyard {}",
-        env!("CARGO_PKG_VERSION")
+    let line = r
+        .out
+        .lines()
+        .find(|l| l.starts_with("runyard[job-started]: self-hosted: runner node-1 on "))
+        .unwrap_or_else(|| panic!("{}", r.out));
+    assert!(
+        line.contains("(Ubuntu 26.04 LTS), runyard ") && line.contains(env!("CARGO_PKG_VERSION")),
+        "{line}"
     );
-    assert!(r.out.contains(&want) && r.out.contains(" on "), "{}", r.out);
+    assert!(
+        r.out
+            .contains("this is not a GitHub-hosted machine, whatever the job's name says"),
+        "{}",
+        r.out
+    );
 }
