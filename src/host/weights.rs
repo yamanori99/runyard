@@ -68,6 +68,153 @@ pub fn expected(b: &Book, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// A job's name without the runner it asked for: GitHub's runner labels (ubuntu-latest,
+/// ubuntu-24.04, macos-*, windows-*, self-hosted) and architectures (x64, arm64), as whole parts
+/// between " - " or inside "(..., ...)". So a job keeps its record when a workflow drops the
+/// runner from its name, or when the same job runs under another label. Nothing else changes.
+pub fn normalize(name: &str) -> String {
+    fn runner_word(w: &str) -> bool {
+        let w = w.trim().to_ascii_lowercase();
+        w == "self-hosted"
+            || w == "x64"
+            || w == "x86_64"
+            || w == "arm64"
+            || w == "aarch64"
+            || ["ubuntu-", "macos-", "windows-"].iter().any(|p| {
+                // GitHub's images: ubuntu-latest, ubuntu-24.04, macos-14-arm64, windows-2025
+                w.strip_prefix(p).is_some_and(|r| {
+                    !r.contains(' ')
+                        && (r.starts_with("latest") || r.starts_with(|c: char| c.is_ascii_digit()))
+                })
+            })
+    }
+    let inner = |part: &str| -> String {
+        // "test (ubuntu-latest, 1.13)" -> "test (1.13)"
+        match (part.find('('), part.rfind(')')) {
+            (Some(a), Some(b)) if a < b => {
+                let kept: Vec<&str> = part[a + 1..b]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|w| !runner_word(w))
+                    .collect();
+                let head = part[..a].trim_end();
+                let tail = &part[b + 1..];
+                if kept.is_empty() {
+                    format!("{head}{tail}")
+                } else {
+                    format!("{head} ({}){tail}", kept.join(", "))
+                }
+            }
+            _ => part.to_string(),
+        }
+    };
+    let parts: Vec<String> = name
+        .split(" - ")
+        .filter(|w| !runner_word(w))
+        .map(inner)
+        .collect();
+    let out = parts.join(" - ").trim().to_string();
+    if out.is_empty() {
+        name.trim().to_string()
+    } else {
+        out
+    }
+}
+
+/// Where a job's expected memory came from, said in the journal and kept for status.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// Its own record, `runs` runs.
+    Own { runs: usize },
+    /// The record of the same job under another name (the runner dropped from it), `runs` runs.
+    Renamed { name: String, runs: usize },
+    /// No record: the most any job of its repository used.
+    Repository,
+    /// No record in its repository: half the jobs' budget.
+    Unknown,
+}
+
+impl Source {
+    pub fn describe(&self) -> String {
+        match self {
+            Source::Own { runs } => format!("its last {runs} run(s)"),
+            Source::Renamed { name, runs } => {
+                format!("the last {runs} run(s) of \"{name}\", the same job under another name")
+            }
+            Source::Repository => {
+                "no record of it: the most a job of its repository used".to_string()
+            }
+            Source::Unknown => "no record of its repository: half the jobs' budget".to_string(),
+        }
+    }
+}
+
+/// What a job is counted to need (M1) before it shows its size, and where that came from.
+///
+/// - Its record (the key itself), else the records whose names are the same without the runner
+///   ([`normalize`]): m, the most of n runs.
+/// - The prior P: the most any job of the repository used, else half the budget; at most half
+///   the budget, so that a light job is not counted as the heaviest of its repository for long.
+/// - No record: P (the repository's most, not capped: that is evidence).
+/// - n < [`KEEP`] runs: max(1.15 m, m + (P - m) / (n + 1)): while there are few runs the next
+///   may well exceed them (with exchangeable runs, by chance 1/(n+1)), so the count leans
+///   toward P and moves to m as runs are added. From [`KEEP`] runs: m.
+pub fn estimate(b: &Book, key: &str, budget: u64) -> (u64, Source) {
+    let (repo, name) = key.split_once('\t').unwrap_or((key, ""));
+    let norm = normalize(name);
+    let mut peaks: Vec<u64> = vec![];
+    let mut source = None;
+    if let Some(r) = b.get(key).filter(|r| !r.peaks.is_empty()) {
+        peaks.extend(&r.peaks);
+        source = Some(Source::Own {
+            runs: r.peaks.len(),
+        });
+    } else {
+        let mut other = None;
+        for (k, r) in b {
+            if let Some((kr, kn)) = k.split_once('\t')
+                && kr == repo
+                && kn != name
+                && normalize(kn) == norm
+            {
+                peaks.extend(&r.peaks);
+                other.get_or_insert_with(|| kn.to_string());
+            }
+        }
+        if let Some(n) = other {
+            source = Some(Source::Renamed {
+                name: n,
+                runs: peaks.len(),
+            });
+        }
+    }
+    let repo_most = b
+        .iter()
+        .filter(|(k, _)| k.split_once('\t').is_some_and(|(r, _)| r == repo))
+        .filter_map(|(_, r)| r.peaks.iter().max().copied())
+        .max();
+    let half = budget / 2;
+    let Some(source) = source else {
+        return match repo_most {
+            Some(m) => (m, Source::Repository),
+            None => (half, Source::Unknown),
+        };
+    };
+    let m = peaks.iter().max().copied().unwrap_or(0);
+    let n = peaks.len();
+    if n >= KEEP {
+        return (m, source);
+    }
+    let prior = repo_most.unwrap_or(half).min(half);
+    let margin = m.saturating_add(m.saturating_mul(15) / 100);
+    let lean = if prior > m {
+        m + (prior - m) / (n as u64 + 1)
+    } else {
+        0
+    };
+    (margin.max(lean), source)
+}
+
 /// Add a run of the job.
 pub fn record(b: &mut Book, key: &str, peak: u64, now: u64) {
     let r = b.entry(key.to_string()).or_default();
@@ -132,6 +279,120 @@ pub struct Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const G: u64 = 1 << 30;
+
+    #[test]
+    fn names_lose_the_runner_and_nothing_else() {
+        for (a, b) in [
+            (
+                "Pkg.test - Julia 1.13 - ubuntu-latest - x64",
+                "Pkg.test - Julia 1.13",
+            ),
+            ("Forbidden terms - ubuntu-latest - x64", "Forbidden terms"),
+            (
+                "JETLS (studies) - 1.13 - ubuntu-latest",
+                "JETLS (studies) - 1.13",
+            ),
+            ("Runic - Julia 1.13 - ubuntu-latest", "Runic - Julia 1.13"),
+            ("test (ubuntu-24.04, 1.13)", "test (1.13)"),
+            ("test (macos-14)", "test"),
+            ("build - self-hosted", "build"),
+            (
+                "Figure links and gray figures",
+                "Figure links and gray figures",
+            ),
+            ("ubuntu-latest", "ubuntu-latest"),
+            ("JETLS (studies) - 1.13", "JETLS (studies) - 1.13"),
+            ("windows-compat - Julia 1.13", "windows-compat - Julia 1.13"),
+            ("build (macos-14-arm64, 1.12)", "build (1.12)"),
+        ] {
+            assert_eq!(normalize(a), b, "{a}");
+            assert_eq!(normalize(&normalize(a)), normalize(a), "idempotent: {a}");
+        }
+    }
+
+    fn book(rows: &[(&str, &[u64])]) -> Book {
+        rows.iter()
+            .map(|(k, p)| {
+                (
+                    k.to_string(),
+                    Record {
+                        peaks: p.to_vec(),
+                        seen: 1,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_job_without_a_record_is_counted_from_the_nearest_one() {
+        let budget = 16 * G;
+        let b = book(&[
+            (
+                "o.r\tJETLS (studies) - 1.13 - ubuntu-latest",
+                &[12 * G, 10 * G],
+            ),
+            (
+                "o.r\tForbidden terms - ubuntu-latest - x64",
+                &[G, G, G, G, G],
+            ),
+        ]);
+        // its own record, five runs: its most
+        assert_eq!(
+            estimate(&b, "o.r\tForbidden terms - ubuntu-latest - x64", budget),
+            (G, Source::Own { runs: 5 })
+        );
+        // renamed: the same record, found without the runner
+        let (n, s) = estimate(&b, "o.r\tForbidden terms", budget);
+        assert_eq!(n, G);
+        assert!(matches!(s, Source::Renamed { runs: 5, .. }), "{s:?}");
+        // few runs: 1.15 times the most, or more toward the repository's most (capped at half)
+        let (n, s) = estimate(&b, "o.r\tJETLS (studies) - 1.13", budget);
+        assert!(matches!(s, Source::Renamed { runs: 2, .. }));
+        assert_eq!(n, 12 * G + 12 * G * 15 / 100);
+        // no record: the most of the repository, not capped
+        assert_eq!(
+            estimate(&b, "o.r\tsomething new", budget),
+            (12 * G, Source::Repository)
+        );
+        // a repository never seen: half the budget
+        assert_eq!(
+            estimate(&b, "o.other\tPkg.test", budget),
+            (8 * G, Source::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_light_job_with_one_run_leans_toward_the_prior_and_less_with_each_run() {
+        let budget = 16 * G;
+        let mut b = book(&[("o.r\theavy", &[12 * G, 12 * G, 12 * G, 12 * G, 12 * G])]);
+        let mut last = u64::MAX;
+        for n in 1..=5 {
+            b.insert(
+                "o.r\tlight".into(),
+                Record {
+                    peaks: vec![G; n],
+                    seen: 1,
+                },
+            );
+            let (e, _) = estimate(&b, "o.r\tlight", budget);
+            // never below its own most; the prior is at most half the budget (8 GiB)
+            assert!((G..=8 * G).contains(&e), "{n}: {e}");
+            assert!(e <= last, "{n}: {e} > {last}");
+            last = e;
+        }
+        assert_eq!(last, G, "from five runs: its most");
+        b.insert(
+            "o.r\tlight".into(),
+            Record {
+                peaks: vec![G],
+                seen: 1,
+            },
+        );
+        assert_eq!(estimate(&b, "o.r\tlight", budget).0, G + (8 * G - G) / 2);
+    }
 
     #[test]
     fn keys_name_the_repository_and_the_job() {
