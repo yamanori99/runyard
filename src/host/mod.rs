@@ -27,6 +27,7 @@ pub mod series;
 pub mod share;
 pub mod slices;
 pub mod steps;
+pub mod supervise;
 pub mod sync_job;
 pub mod upgrade;
 pub mod weights;

@@ -186,6 +186,12 @@ enum HostCmd {
         /// /var/log/runyard/update.out.
         #[arg(long, conflicts_with_all = ["follow", "cancel"])]
         detach: bool,
+        /// Run the bootstrap of this program (the new version) under this one, which checks the
+        /// host after the switch and goes back if it does not work (the host's own follow).
+        #[arg(long, requires = "token", conflicts_with_all = ["follow", "cancel"])]
+        supervise: Option<String>,
+        #[arg(long, requires = "supervise")]
+        token: Option<String>,
         #[arg(long)]
         color: bool,
         #[arg(long)]
@@ -269,6 +275,19 @@ enum HostCmd {
     FollowNow,
     /// What an update from the release in use (or --from VERSION) to this program changes by
     /// itself, and what a person has to change first. Exit 0: it may go on; 3: change first.
+    /// runyard-update.service when the host updates itself (follow): run as a copy of the
+    /// version in use, it runs the new program's bootstrap, checks the host after the switch, and
+    /// goes back to the previous release if it does not work (host/supervise.rs).
+    Supervise {
+        #[arg(long)]
+        new: String,
+        /// The build, as follow records it (vX.Y.Z or dev@<commit>).
+        #[arg(long)]
+        token: String,
+        /// Options for the bootstrap.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     CheckUpgrade {
         #[arg(long)]
         from: Option<String>,
@@ -768,6 +787,8 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             follow,
             cancel,
             detach,
+            supervise,
+            token,
             color,
             utf8,
             args,
@@ -775,6 +796,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             follow,
             cancel,
             detach,
+            supervise: supervise.zip(token),
             color,
             utf8,
             args,
@@ -860,6 +882,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
         HostCmd::FollowNow => host::follow::now(),
+        HostCmd::Supervise { new, token, args } => host::supervise::main(&new, &token, &args),
         HostCmd::CheckUpgrade { from, json } => host::upgrade::main(from, json),
         HostCmd::SyncCancel => host::sync_job::cancel(),
         HostCmd::PrepareRunner => host::instances::prepare_runner()?,

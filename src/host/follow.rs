@@ -311,7 +311,16 @@ pub fn run(
         return Outcome::Stay;
     };
     let offer = published(ch);
-    let d = decide(ch, &cur, offer.as_deref().map_err(String::as_str));
+    let d = match decide(ch, &cur, offer.as_deref().map_err(String::as_str)) {
+        Decision::Take(b) if super::supervise::bad(p).contains(&b.token()) => {
+            Decision::Stay(format!(
+                "{} was installed here before and taken back (see {}); this host waits for the next build",
+                b.token(),
+                dir(p).join("bad").display()
+            ))
+        }
+        d => d,
+    };
     let build = match d {
         Decision::Stay(why) => {
             say(&format!("follow {}: {why}", ch.name()));
@@ -460,11 +469,22 @@ fn install(
         return Err(e);
     }
     let wait = job_wait.map(|s| s.to_string());
-    let mut args = vec!["host", "update", "--detach"];
+    // the version in use watches the new one (runyard-update, host/supervise.rs)
+    let me = super::supervise::install_self(p)?;
+    let token = build.token();
+    let mut args = vec![
+        "host",
+        "update",
+        "--detach",
+        "--supervise",
+        program.as_str(),
+        "--token",
+        token.as_str(),
+    ];
     if let Some(w) = wait.as_deref() {
         args.extend(["--drain-timeout", w]);
     }
-    let o = sys::capture(&program, &args);
+    let o = sys::capture(&me.to_string_lossy(), &args);
     for l in o.stdout.lines().chain(o.stderr.lines()) {
         say(&format!("  {l}"));
     }
@@ -552,7 +572,7 @@ pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
             format!(
                 "{what}, installed by this host in its OS maintenance window; last look {t}: {d}"
             ),
-            r == "failed" || r == "blocked",
+            r == "failed" || r == "blocked" || r == "rolled-back",
         ),
     }
 }
@@ -592,7 +612,7 @@ pub fn now() -> i32 {
     }) {
         Outcome::Started => 0,
         Outcome::Stay => match last(&p) {
-            Some((_, r, _)) if r == "failed" || r == "blocked" => 1,
+            Some((_, r, _)) if r == "failed" || r == "blocked" || r == "rolled-back" => 1,
             _ => 0,
         },
     }
