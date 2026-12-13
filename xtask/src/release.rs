@@ -88,7 +88,7 @@ pub fn backport(root: &Path, sha: &str) -> Result<i32, String> {
 }
 
 /// The lines a commit added to [Unreleased], which must all be under Fixed: a backport carries
-/// fixes only.
+/// fixes only (a line under Known issues is left out: the release branch lists its own).
 fn fixed_lines_added(before: &str, after: &str) -> Result<Vec<String>, String> {
     let (_, old, _) = unreleased(before)?;
     let (_, new, _) = unreleased(after)?;
@@ -97,7 +97,7 @@ fn fixed_lines_added(before: &str, after: &str) -> Result<Vec<String>, String> {
     for l in new.lines() {
         if let Some(h) = l.strip_prefix("### ") {
             head = h.trim();
-        } else if l.starts_with("- ") && !old.lines().any(|o| o == l) {
+        } else if l.starts_with("- ") && head != KNOWN_ISSUES && !old.lines().any(|o| o == l) {
             if head != "Fixed" {
                 return Err(format!(
                     "the commit adds a line under {head}, not Fixed; only fixes are backported: {l}"
@@ -261,7 +261,11 @@ fn unreleased(log: &str) -> Result<(&str, &str, &str), String> {
     ))
 }
 
-/// The `### ` headings of a section that have at least one line under them.
+/// Not a change: what is known to go wrong, carried from release to release.
+const KNOWN_ISSUES: &str = "Known issues";
+
+/// The `### ` headings of a section that have at least one line under them (Known issues aside:
+/// it is no change).
 fn headings(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut head: Option<&str> = None;
@@ -270,6 +274,7 @@ fn headings(body: &str) -> Vec<String> {
             head = Some(h.trim());
         } else if l.starts_with("- ")
             && let Some(h) = head
+            && h != KNOWN_ISSUES
             && !out.iter().any(|x| x == h)
         {
             out.push(h.to_string());
@@ -367,6 +372,29 @@ mod tests {
         assert!(release_version(&v("0.22.0-DEV"), &v("0.21.0"), "\n### Fixed\n\n").is_err());
         assert!(release_version(&v("0.22.0"), &v("0.21.0"), MIXED).is_err());
         assert!(release_version(&v("0.21.0-DEV"), &v("0.21.0"), MIXED).is_err());
+    }
+
+    #[test]
+    fn known_issues_are_no_change() {
+        let known = "\n### Known issues\n\n- a known issue\n\n";
+        let fixes_and_known = format!("{FIXES}{known}");
+        assert_eq!(
+            release_version(&v("0.21.2-DEV"), &v("0.21.1"), &fixes_and_known),
+            Ok(v("0.21.2"))
+        );
+        assert!(release_version(&v("0.22.0-DEV"), &v("0.21.0"), known).is_err());
+        // a fix that also lists a known issue is backported as its fix
+        let before = "# C\n\n## [Unreleased]\n\n### Fixed\n\n- old fix\n\n### Known issues\n\n## [0.22.0] - 2026-12-20\n";
+        let after = before
+            .replace("- old fix\n", "- old fix\n- new fix\n")
+            .replace(
+                "### Known issues\n",
+                "### Known issues\n\n- a known issue\n",
+            );
+        assert_eq!(
+            fixed_lines_added(before, &after),
+            Ok(vec!["- new fix".to_string()])
+        );
     }
 
     #[test]
