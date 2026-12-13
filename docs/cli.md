@@ -136,7 +136,7 @@ A runner takes one job at a time, so a repository with one runner runs its matri
 
   `runyard host names <owner>/<repo> <n>` prints them. `start`, `remove` and `status` take `owner/repo` (all its runners) or `owner/repo#n` (one).
 - The labels are `self-hosted`, `Linux`, `X64` and the host's labels (`labels`, default `lab`). None of them names the host or the repository, so `CI_RUNS_ON` (`["self-hosted","Linux","X64","lab"]`) is the same everywhere, and adding a host needs no change to any workflow or variable.
-- **From 0.9 and before.** Runners added before 0.10 keep their names (`gha-<name>`, `actions.runner.lab-<name>.service`) and keep working. `runyard update --all` updates the hosts and then runs `sync`, which adds the runners under their new names (tokens from `gh` on your machine) and removes the old ones once each is idle; seats are shared, so the limit on concurrent jobs holds throughout. Delete `instance = ...` from your declaration (it is ignored, with a warning).
+- **From 0.9 and before.** Runners added before 0.10 keep their names (`gha-<name>`, `actions.runner.lab-<name>.service`) and keep working. `runyard update --all` updates the hosts and then runs `sync`, which adds the runners under their new names (tokens from `gh` on your machine) and removes the old ones once each is idle; seats are shared, so the limit on concurrent jobs holds throughout. Delete `instance = ...` from your declaration (`sync` stops until it is gone, and names the line).
 
 ## The runners' version
 

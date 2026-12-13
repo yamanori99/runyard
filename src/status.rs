@@ -401,6 +401,13 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         ),
         None => println!("memory: could not determine"),
     }
+    println!(
+        "settings: {}",
+        match crate::config::changed(&conf) {
+            v if v.is_empty() => "all runyard's defaults".to_string(),
+            v => format!("differ from the defaults: {}", v.join(", ")),
+        }
+    );
     println!("seats held: {}", crate::slots::doctor(host, &conf).detail);
     let (warn, share) = crate::host::share::report(&conf);
     let line = format!("per job: {share}");
