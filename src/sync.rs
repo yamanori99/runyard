@@ -504,6 +504,8 @@ pub struct HostState {
     pub pending: Vec<Pending>,
     /// What a sync that is running there is doing.
     pub sync_running: Option<String>,
+    /// The last look for a new build of runyard ("time result detail", host/follow.rs).
+    pub follow_last: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -551,6 +553,7 @@ done
 if systemctl is-active -q runyard-sync.service 2>/dev/null; then
   echo "RUNYARD-SYNC $(head -c 300 /var/lib/runyard/sync/state 2>/dev/null | tr -d '\n')"
 fi
+echo "RUNYARD-FOLLOW $(head -c 2000 /var/lib/runyard/follow/last 2>/dev/null | tr -d '\n')"
 echo RUNYARD-CONF
 cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
@@ -586,6 +589,9 @@ pub fn parse_state(text: &str) -> HostState {
                     runner_name: g("runner_name"),
                 });
             }
+        } else if let Some(t) = line.strip_prefix("RUNYARD-FOLLOW") {
+            let t = t.trim();
+            st.follow_last = (!t.is_empty()).then(|| t.to_string());
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
         } else if line == "RUNYARD-CONF" {
@@ -827,6 +833,14 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
             });
         }
         _ => {}
+    }
+    // A new version that refused to take the host over until a person changes something: what.
+    if let Some(d) = st.follow_last.as_deref().and_then(|l| {
+        let mut w = l.splitn(3, ' ');
+        let (t, r, d) = (w.next()?, w.next()?, w.next()?);
+        (r == "blocked").then(|| format!("{d} (looked {t})"))
+    }) {
+        notes.push(d);
     }
     // A host that names runners the old way cannot add runners under their new names: update it
     // first; the next sync (update --all runs one) renames its runners.
@@ -2362,6 +2376,39 @@ name = "other/old"
             r.notes
                 .iter()
                 .any(|n| n.contains("renamed after the update"))
+        );
+    }
+
+    #[test]
+    fn a_new_version_that_waits_for_a_change_is_named_in_the_plan() {
+        let f = parse(FILE).unwrap();
+        let text = "RUNYARD-VERSION runyard 0.21.0 (abc1234)\nRUNYARD-FOLLOW 2026-12-14T18:05:00Z blocked v0.22.0 needs a change before it replaces 0.21.0: /etc/runyard/runyard.conf line 3: follow = nightly: set follow in the declaration\nRUNYARD-CONF\nRUNYARD_MAX_CONCURRENT_JOBS=1\n";
+        let s = parse_state(text);
+        assert!(
+            s.follow_last
+                .as_deref()
+                .is_some_and(|l| l.contains(" blocked "))
+        );
+        assert_eq!(s.conf.values.len(), 1);
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 21, 0));
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.starts_with("v0.22.0 needs a change")
+                    && n.contains("follow = nightly")
+                    && n.ends_with("(looked 2026-12-14T18:05:00Z)")),
+            "{:?}",
+            p.notes
+        );
+        // a look that went well says nothing here
+        let s = parse_state(
+            "RUNYARD-VERSION runyard 0.21.0 (abc1234)\nRUNYARD-FOLLOW 2026-12-14T18:05:00Z ok up to date\nRUNYARD-CONF\n",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 21, 0));
+        assert!(
+            !p.notes.iter().any(|n| n.contains("up to date")),
+            "{:?}",
+            p.notes
         );
     }
 

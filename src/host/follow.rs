@@ -116,10 +116,7 @@ pub fn decide(ch: Channel, cur: &Current, published: Result<&str, &str>) -> Deci
     }
 }
 
-/// The version a program reports (runyard 0.21.0-DEV (abc1234, dev build)).
-fn version_of(says: &str) -> Option<semver::Version> {
-    semver::Version::parse(says.trim().strip_prefix("runyard ")?.split(' ').next()?).ok()
-}
+use super::upgrade::version_of;
 
 /// A build may be installed only if it is not older than what runs (by version; a development
 /// build of the same version is newer than nothing it replaces, so equal versions pass).
@@ -341,7 +338,7 @@ pub fn run(
             mark_done(p, window);
             Outcome::Started
         }
-        Err(e) => {
+        Err(Stop::Failed(e)) => {
             say(&format!("follow {}: {e}; nothing was changed", ch.name()));
             record(
                 p,
@@ -351,6 +348,55 @@ pub fn run(
             mark_done(p, window);
             Outcome::Stay
         }
+        Err(Stop::Blocked(e)) => {
+            let d = blocked_detail(&build, &cur, &e);
+            say(&format!("follow {}: {d}", ch.name()));
+            record(p, "blocked", &d);
+            mark_done(p, window);
+            Outcome::Stay
+        }
+    }
+}
+
+/// Why an install stopped before anything changed.
+enum Stop {
+    /// It could not be done (network, checks, the update would not start).
+    Failed(String),
+    /// The new version needs a person to change something first (its check-upgrade).
+    Blocked(String),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Stop {
+        Stop::Failed(e)
+    }
+}
+
+/// The record of an install the new version refused: what to change, and when it is tried again.
+pub fn blocked_detail(build: &Build, cur: &Current, why: &str) -> String {
+    format!(
+        "{} needs a change before it replaces {}: {why}; this host keeps {} until then, and the next window tries again (now: runyard sync --now)",
+        build.token(),
+        cur.version,
+        cur.version
+    )
+}
+
+/// What the new program says of taking this host over from `cur` (host/upgrade.rs). A program
+/// that cannot say counts as needing a person: nothing is installed on a guess.
+fn check_upgrade(program: &str, cur: &Current) -> Result<(), Stop> {
+    let from = cur.version.to_string();
+    let o = sys::capture(
+        program,
+        &["host", "check-upgrade", "--from", &from, "--json"],
+    );
+    match serde_json::from_str::<super::upgrade::Report>(o.stdout.trim()) {
+        Ok(r) if r.clear() && o.ok => Ok(()),
+        Ok(r) if !r.clear() => Err(Stop::Blocked(r.blockers())),
+        _ => Err(Stop::Blocked(format!(
+            "it could not tell what it changes on this host (host check-upgrade: {})",
+            o.stderr.lines().last().unwrap_or("no answer").trim()
+        ))),
     }
 }
 
@@ -360,7 +406,7 @@ fn install(
     cur: &Current,
     job_wait: Option<u64>,
     say: &mut dyn FnMut(&str),
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     let token = gh_token()?;
     let lines = std::cell::RefCell::new(Vec::<String>::new());
     let fetched = dist::fetch_build_with(build, dist::HOST_TARGET, Some(&token), &|s| {
@@ -402,6 +448,17 @@ fn install(
     })();
     let _ = fs::remove_dir_all(&inbox);
     let program = staged?;
+    // the new version decides whether it can take this host over; if not, the checkout goes
+    // back to what runs, and nothing else was changed
+    if let Err(e) = check_upgrade(&program, cur) {
+        if let Err(b) = checkout(&Build::Dev(cur.commit.clone())) {
+            say(&format!(
+                "  could not put the checkout back at {}: {b}",
+                dist::short(&cur.commit)
+            ));
+        }
+        return Err(e);
+    }
     let wait = job_wait.map(|s| s.to_string());
     let mut args = vec!["host", "update", "--detach"];
     if let Some(w) = wait.as_deref() {
@@ -418,7 +475,7 @@ fn install(
         ));
         Ok(())
     } else {
-        Err("could not start the update".into())
+        Err(Stop::Failed("could not start the update".into()))
     }
 }
 
@@ -495,7 +552,7 @@ pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
             format!(
                 "{what}, installed by this host in its OS maintenance window; last look {t}: {d}"
             ),
-            r == "failed",
+            r == "failed" || r == "blocked",
         ),
     }
 }
@@ -535,7 +592,7 @@ pub fn now() -> i32 {
     }) {
         Outcome::Started => 0,
         Outcome::Stay => match last(&p) {
-            Some((_, r, _)) if r == "failed" => 1,
+            Some((_, r, _)) if r == "failed" || r == "blocked" => 1,
             _ => 0,
         },
     }
@@ -573,6 +630,23 @@ mod tests {
         assert_eq!(installed("installing dev@2c36742c98e1", &c), Some(true));
         assert_eq!(installed("installing dev@ec2195ca4114", &c), Some(false));
         assert_eq!(installed("up to date", &c), None);
+    }
+
+    #[test]
+    fn a_refused_install_says_what_to_change_and_what_the_host_keeps() {
+        let d = blocked_detail(
+            &Build::Release("v0.22.0".into()),
+            &cur("0.21.0"),
+            "line 3: follow = nightly: set follow in the declaration",
+        );
+        assert!(
+            d.starts_with("v0.22.0 needs a change before it replaces 0.21.0: line 3"),
+            "{d}"
+        );
+        assert!(
+            d.contains("this host keeps 0.21.0") && d.contains("next window tries again"),
+            "{d}"
+        );
     }
 
     #[test]

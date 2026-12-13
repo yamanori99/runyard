@@ -267,6 +267,14 @@ enum HostCmd {
     SyncFollow,
     /// `sync --now`: look for a new build of runyard now (setting follow) and install it.
     FollowNow,
+    /// What an update from the release in use (or --from VERSION) to this program changes by
+    /// itself, and what a person has to change first. Exit 0: it may go on; 3: change first.
+    CheckUpgrade {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop the running sync after its current step.
     SyncCancel,
     /// As the runner user: copy bin/runsvc.sh to where the runner unit runs it.
@@ -852,6 +860,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
         HostCmd::FollowNow => host::follow::now(),
+        HostCmd::CheckUpgrade { from, json } => host::upgrade::main(from, json),
         HostCmd::SyncCancel => host::sync_job::cancel(),
         HostCmd::PrepareRunner => host::instances::prepare_runner()?,
         HostCmd::ForgetService => host::instances::forget_service()?,
