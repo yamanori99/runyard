@@ -13,6 +13,12 @@ use std::path::{Path, PathBuf};
 const IMAGE: &str = "https://img.shields.io/badge/runyard-keep%20private-FFD500";
 /// What follows the style in the image's query: the black label and the padlock (a white SVG).
 const LOOK: &str = "labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D";
+/// The same for the style social, which draws on light gray in its own colors: a black padlock.
+const LOOK_SOCIAL: &str = "logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iYmxhY2siIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D";
+
+fn look(style: &str) -> &'static str {
+    if style == "social" { LOOK_SOCIAL } else { LOOK }
+}
 /// The badge of 0.22.0-DEV (red, a padlock emoji): still counted as the badge.
 #[cfg(test)]
 const OLD_IMAGE: &str = "https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red";
@@ -31,7 +37,8 @@ pub fn link() -> String {
 /// The badge in Markdown, in a style of [`STYLES`].
 pub fn markdown(style: &str) -> String {
     format!(
-        "[![runyard: keep private]({IMAGE}?style={style}&{LOOK})]({})",
+        "[![runyard: keep private]({IMAGE}?style={style}&{})]({})",
+        look(style),
         link()
     )
 }
@@ -157,7 +164,7 @@ mod tests {
     fn the_readme_shows_the_badge_sync_suggests() {
         let readme = include_str!("../README.md");
         for st in STYLES {
-            let image = format!("{IMAGE}?style={st}&{LOOK}");
+            let image = format!("{IMAGE}?style={st}&{}", look(st));
             assert!(readme.contains(&image), "README lacks the {st} badge");
         }
         assert!(readme.contains(&markdown("flat")));
