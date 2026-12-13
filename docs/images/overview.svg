@@ -83,7 +83,7 @@
 
   <!-- 1: runyard is downloaded from the releases (the workstation connects) -->
   <path class="flow f-you" d="M284,140 L414,140" marker-end="url(#a-you)"/>
-  <circle class="dot-you" cx="342" cy="140" r="12"/><text class="num" x="342" y="145" text-anchor="middle">1</text><text class="s" x="342" y="122" text-anchor="middle">install</text>
+  <circle class="dot-you" cx="342" cy="140" r="12"/><text class="num" x="342" y="145" text-anchor="middle">1</text><text class="s" x="342" y="122" text-anchor="middle">download</text>
 
   <!-- 2, 4: runyard -> hosts over SSH -->
   <path class="flow f-you" d="M164,330 L164,410 L876,410 L876,346" marker-end="url(#a-you)"/>
