@@ -29,6 +29,30 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
+/// The file that says why free seats are not given (`held-back`): `<epoch since> <why>`, for
+/// status and doctor. Kept, with its first time, while the kind of reason stays; removed when
+/// none.
+pub const HELD_BACK: &str = "held-back";
+
+pub fn note_held_back(d: &Path, why: Option<&str>) {
+    let f = d.join(HELD_BACK);
+    let Some(why) = why else {
+        let _ = fs::remove_file(&f);
+        return;
+    };
+    let old = fs::read_to_string(&f).unwrap_or_default();
+    let since = match old.split_once(' ') {
+        // the same kind of reason (memory, disk, network): its numbers change as jobs run
+        Some((t, w)) if w.split(':').next() == why.split(':').next() => t.to_string(),
+        _ => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|x| x.as_secs())
+            .unwrap_or(0)
+            .to_string(),
+    };
+    let _ = fs::write(&f, format!("{since} {why}\n"));
+}
+
 pub fn dir() -> PathBuf {
     PathBuf::from(
         super::test_env("RUNYARD_SEAT_DIR").unwrap_or_else(|| "/run/runyard-seats".into()),
@@ -343,6 +367,28 @@ fn cpus() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_seats_are_held_back_keeps_its_first_time_and_goes_with_it() {
+        let d = std::env::temp_dir().join(format!("runyard-held-{}", std::process::id()));
+        let _ = fs::create_dir_all(&d);
+        let f = d.join(HELD_BACK);
+        fs::write(&f, "100 memory: too much\n").unwrap();
+        note_held_back(&d, Some("memory: still too much"));
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "100 memory: still too much\n"
+        );
+        note_held_back(&d, Some("disk: full"));
+        let t = fs::read_to_string(&f).unwrap();
+        assert!(
+            t.ends_with(" disk: full\n") && !t.starts_with("100 "),
+            "{t}"
+        );
+        note_held_back(&d, None);
+        assert!(!f.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn groups() {

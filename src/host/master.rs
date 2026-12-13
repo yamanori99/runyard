@@ -325,8 +325,10 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
                 out.line(&format!("a seat is free but no runner goes online: {why}"));
                 t.held_back = Some((kind, now));
             }
+            seats::note_held_back(&d, Some(why));
         } else {
             t.held_back = None;
+            seats::note_held_back(&d, None);
         }
         if memory.is_ok() && free > 0 && !waiters.is_empty() {
             let order = seats::ranked(&waiters, &holders, known.as_ref());
