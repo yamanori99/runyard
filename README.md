@@ -113,22 +113,24 @@ Each repository gets a few runners on each host, each with its own Unix user. A 
 4. The runner asks GitHub for the job and runs it; `runyard-clerk` checks it first and cleans up after.
 5. The log and the result appear on GitHub, as for a GitHub-hosted runner.
 
-On a host with n runners of one repository, one of them online, this is what runs. Lines drawn with `┊` are not processes: a runner on standby has none, so a process viewer (`ps -ef --forest`, `top`, `systemd-cgls`) does not show it; `runyard status` does.
+On a host with two seats and n runners of one repository, two of them online (one running a job, one waiting for one), this is what runs. There is one `Runner.Listener` for each runner that holds a seat, so at most as many as the host has seats (`max-concurrent-jobs`). Lines drawn with `┊` are not processes: a runner on standby has none, so a process viewer (`ps -ef --forest`, `top`, `systemd-cgls`) does not show it; `runyard status` does.
 
 ```
 systemd
 ├─ runyard-master                      resident (runyard-master.service): gives the seats,
 │  │                                   checks that jobs cannot reach the LAN, shares memory
-│  ┊ standby: owner.repo.2 … .n        not processes: runners offline on GitHub, waiting for
+│  ┊ standby: owner.repo.3 … .n        not processes: runners offline on GitHub, waiting for
 │  ┊                                   a seat; runyard-master starts one when a seat frees
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
-└─ Runner.Listener                     resident while its runner holds a seat
-   │                                   (runyard-runner@owner.repo.1.service)
-   └─ Runner.Worker                    one job, from its start to its end
-      ├─ runyard-clerk job-started     for a moment: refuses what may not run, cleans
-      ├─ bash, julia, cargo, ...       the steps of the job
-      └─ runyard-clerk job-completed   for a moment: cleans
+├─ Runner.Listener                     one per runner holding a seat, resident while it holds it
+│  │                                   (runyard-runner@owner.repo.1.service)
+│  └─ Runner.Worker                    one job, from its start to its end
+│     ├─ runyard-clerk job-started     for a moment: refuses what may not run, cleans
+│     ├─ bash, julia, cargo, ...       the steps of the job
+│     └─ runyard-clerk job-completed   for a moment: cleans
+└─ Runner.Listener                     the second seat's runner, online and waiting for a job
+                                       (runyard-runner@owner.repo.2.service)
 ```
 
 `runyard-master`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
