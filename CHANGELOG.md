@@ -50,7 +50,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `runyard sync` asks for the sudo password once per host, also when it moves a host to 0.21.
 - A development build of a release commit (before its tag) was refused by `update --dev` and by hosts on the `dev` channel.
 
-Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#109](https://github.com/yamanori99/runyard/pull/109).
+Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#110](https://github.com/yamanori99/runyard/pull/110).
 
 ## [0.20.0] - 2026-12-13
 
