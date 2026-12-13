@@ -456,7 +456,7 @@ fn an_installation_under_the_old_name_is_not_taken_over() {
         !r.ok()
             && r.out
                 .contains("is runyard before 0.16, under its old name lab-runner")
-            && r.out.contains("docs/migrate-0.16.md")
+            && r.out.contains("the lab-runner-* units")
             && all_running(&s)
             && no_state(&s),
         "{}",

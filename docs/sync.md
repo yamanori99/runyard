@@ -101,3 +101,7 @@ The work runs on the host as the transient unit `runyard-sync`, so closing your 
 On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
 
 Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run runyard 0.8.0 or later; `sync` says so and stops for an older host (`runyard update --host <host>` first).
+
+## Read tokens
+
+A host asks GitHub which jobs are queued with a read token per owner: `runyard token set <owner> --host <host>` (asked for without echo, kept in `/etc/runyard/tokens/<owner>`, root only). Create a fine-grained token at <https://github.com/settings/personal-access-tokens/new> with the owner as resource owner, all its repositories (or those the host serves), and Actions: read only; for an organization served as a whole, also the organization permission Self-hosted runners: read. Give it an expiry: `status` and `doctor` say from 14 days before. A leaked token lets someone read workflow runs and their logs, nothing more.

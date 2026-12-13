@@ -17,7 +17,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 /// The oldest version whose host this version takes over. Older ones lived under another name
-/// (lab-runner) and are installed again (docs/migrate-0.16.md).
+/// (lab-runner) and are installed again: runners removed, the old installation deleted.
 pub const OLDEST_FROM: (u64, u64, u64) = (0, 16, 0);
 
 /// One thing that differs between the versions on this host.
@@ -79,7 +79,7 @@ pub fn check(from: Option<&Version>, to: &Version, conf: &str) -> Report {
             r.human.push(Item {
                 what: format!("runyard {f} in use"),
                 change: format!(
-                    "{to} takes over hosts of {a}.{b}.{c} and later; install it again (docs/migrate-0.16.md)"
+                    "{to} takes over hosts of {a}.{b}.{c} and later; remove its runners and the old installation, then install it again"
                 ),
             });
         }
