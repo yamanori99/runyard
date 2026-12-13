@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- Breaking: the declaration is `runyard.toml` (was `fleet.toml`) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`); the old names are read until 0.23, with a note. `sync --follow` is `sync --watch`, and `sync --apply` is gone (`sync` asks after the plan; `--yes` does not ask).
 - A new resident process, runyard-scout, asks GitHub and checks the network; runyard-master no longer reads a token and uses scout's answers only while they are fresh (demand 90 s, network 15 minutes), else seats by turns and runners offline.
 - Release notes end with a link to the commits since the previous release.
 

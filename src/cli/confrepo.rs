@@ -257,10 +257,10 @@ mod tests {
             ),
             (
                 Facts {
-                    dirty: vec!["fleet.toml".into()],
+                    dirty: vec!["runyard.toml".into()],
                     ..ok()
                 },
-                "not committed (fleet.toml)",
+                "not committed (runyard.toml)",
             ),
             (
                 Facts {

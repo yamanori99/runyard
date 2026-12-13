@@ -8,7 +8,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 - **Users stay free; safety is runyard's.** Nobody is asked to make a decision or a routine step for safety's sake. Limits are enforced by the host, not requested of a workflow.
 - **The host does not go down.** A host runs every job of its repositories, so protecting the host comes before using it fully. Jobs never wait in a hook: a job that reaches a runner runs or is refused at once.
 - **Private repositories only.** A public repository lets anyone run code through a pull request. Fork pull requests never reach these runners: the repository setting, the `runs-on` expression and the job-started hook each refuse them. A repository made public later loses its seats (runyard-scout asks GitHub), and the job-started hook refuses its jobs, and any job whose event does not say.
-- **No site in the package.** Host names, addresses, repositories, labels and limits live in the operator's private configuration repository (`fleet.toml`, [sync.md](sync.md)). `cargo xtask check-public` (Gitleaks, a denylist kept outside the package, clippy) enforces it.
+- **No site in the package.** Host names, addresses, repositories, labels and limits live in the operator's private configuration repository (`runyard.toml`, [sync.md](sync.md)). `cargo xtask check-public` (Gitleaks, a denylist kept outside the package, clippy) enforces it.
 - **Rust, strictly.** No panics outside tests (`#![deny]` in `src/lib.rs`), unknown settings refused, values parsed once into types. Shell only where Rust cannot run yet.
 
 ## Decisions

@@ -5,7 +5,7 @@
 //! (`visibility = selected`), never public ones (`allows_public_repositories = false`), and the
 //! selection is the organization's private repositories that want these runners (discover.rs).
 //! Every change to the group is an organization setting, so sync lists it first in its plan and
-//! makes it only after `--apply` and the confirmation.
+//! makes it only after the confirmation.
 
 use crate::cli::discover::{Found, Gh};
 
