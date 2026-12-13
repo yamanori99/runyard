@@ -385,7 +385,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.push(check_runner_versions(host));
     out.push(check_last_online(host));
     out.push(check_job_network(&conf));
-    let slots = crate::slots::doctor(host, &conf);
+    let slots = crate::seat_limit::doctor(host, &conf);
     out.push(c(slots.level, "seats held", slots.detail));
     let (warn, share) = crate::host::master::share::report(&conf);
     out.push(c(
@@ -516,11 +516,11 @@ fn check_hook(host: &Host, file: &str) -> Check {
 /// Which runyard this is: a release, or a development build (which only `--dev` installs).
 fn check_version() -> Check {
     let v = env!("RUNYARD_VERSION_LONG");
-    if crate::dist::is_release_build() {
+    if crate::builds::is_release_build() {
         c(
             Level::Ok,
             "version",
-            format!("runyard {v}, release {}", crate::dist::own_tag()),
+            format!("runyard {v}, release {}", crate::builds::own_tag()),
         )
     } else {
         c(
@@ -1010,7 +1010,7 @@ fn check_runner_package(host: &Host) -> Check {
             Level::Ok,
             "package",
             format!(
-                "{} in {} (new instances unpack it)",
+                "{} in {} (new runners unpack it)",
                 found.join(", "),
                 sys::DIST
             ),

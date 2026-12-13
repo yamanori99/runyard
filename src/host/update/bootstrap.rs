@@ -11,8 +11,8 @@
 
 use crate::host::update::steps::{Step, Ui};
 use crate::host::{
-    Out, Paths, cmd, embedded, master::drain, retry, run_ok, runner::instances, say, update::maint,
-    update::release,
+    Out, Paths, cmd, embedded, master::drain, retry, run_ok, runner::instances, say,
+    update::release, update::timers,
 };
 use crate::sys;
 use std::fs;
@@ -598,7 +598,7 @@ pub fn main(o: Opts) -> i32 {
     ui.header(&format!("bootstrap {}: {pretty}", crate::host::hostname()));
     let _ = crate::host::mkdir_mode(&p.var_lib, 0o755);
     // One bootstrap or OS maintenance at a time (two could interleave their steps).
-    let lock = match maint::take_lock(&p) {
+    let lock = match timers::take_lock(&p) {
         Ok(l) => l,
         Err(pid) => {
             say(&format!(
@@ -724,7 +724,7 @@ pub fn rollback(drain_timeout: u64) -> i32 {
     ));
     let mut ui = Ui::new(&log, false);
     ui.header(&format!("rollback {}", crate::host::hostname()));
-    let lock = match maint::take_lock(&p) {
+    let lock = match timers::take_lock(&p) {
         Ok(l) => l,
         Err(pid) => {
             say(&format!(

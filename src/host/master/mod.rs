@@ -24,12 +24,12 @@
 
 pub mod demand;
 pub mod drain;
-pub mod jobcg;
+pub mod job_cgroup;
+pub mod job_sizes;
 pub mod keepalive;
 pub mod network;
 pub mod seats;
 pub mod share;
-pub mod weights;
 
 use crate::host::{Out, Paths};
 use crate::sys;
@@ -104,7 +104,7 @@ pub fn lock(p: &Paths, wait: bool) -> Option<BalanceLock> {
 /// An update, OS maintenance or a drain is in progress (or left its state): hands off.
 pub fn maintenance(p: &Paths) -> bool {
     drain::state_present(p)
-        || crate::host::update::maint::lock_holder(p).is_some()
+        || crate::host::update::timers::lock_holder(p).is_some()
         || sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
         || crate::host::update::osupdate::rebooting(p)
 }
@@ -112,7 +112,7 @@ pub fn maintenance(p: &Paths) -> bool {
 /// Seats apply (a limit on concurrent jobs): the limit. Seats are the only way the limit is kept
 /// (0.19); before, job slots (flock, hooks) kept it too, and pause-when-full off left them alone.
 pub fn enabled(conf: &sys::Conf) -> Option<u32> {
-    let max = crate::slots::limit(conf).unwrap_or(2);
+    let max = crate::seat_limit::limit(conf).unwrap_or(2);
     (max > 0).then_some(max)
 }
 
@@ -148,15 +148,15 @@ pub struct Turns {
     held_back: Option<(String, f64)>,
     /// When to try the network access lists again (uptime).
     next_network: f64,
-    /// The cgroup directories of the runner units seen running (jobcg.rs).
+    /// The cgroup directories of the runner units seen running (job_cgroup.rs).
     cgroups: BTreeMap<String, PathBuf>,
     /// CPU admission (runyard_scheduler::cpu).
     cpu: runyard_scheduler::cpu::Gate,
-    /// The jobs running now, to learn how heavy they are (weights.rs).
-    running: BTreeMap<String, self::weights::Running>,
+    /// The jobs running now, to learn how heavy they are (job_sizes.rs).
+    running: BTreeMap<String, self::job_sizes::Running>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
     leftover_since: BTreeMap<String, f64>,
-    /// The running jobs not yet confirmed on GitHub (jobref.rs): when to ask again, how often
+    /// The running jobs not yet confirmed on GitHub (job_link.rs): when to ask again, how often
     /// asked.
     unconfirmed: BTreeMap<String, (f64, u32)>,
 }
@@ -315,7 +315,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         let free = (limit as usize).saturating_sub(holders.len() + granted.len());
         let online: Vec<String> = holders.iter().map(|x| x.0.clone()).collect();
         // method E: each idle runner, and each runner given a seat, is counted as the queued
-        // job it may take next, the heaviest of its repository first (weights.rs)
+        // job it may take next, the heaviest of its repository first (job_sizes.rs)
         let mut plan = QueuePlan::new(p, &conf, known.as_ref());
         let mut jobs = 0;
         for u in online.iter().chain(granted.iter().map(|g| &g.0)) {
@@ -329,7 +329,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         plan.forget_others(&online, &granted);
         let mut starting: Vec<(String, u64)> = granted
             .iter()
-            .map(|(u, _)| (u.clone(), self::weights::read_queue(u)))
+            .map(|(u, _)| (u.clone(), self::job_sizes::read_queue(u)))
             .collect();
         // M1: a seat is given only if memory for the job it is for can be had; and none while
         // what jobs may reach is not known to hold
@@ -477,7 +477,7 @@ fn network(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     t.next_network = now + wait;
 }
 
-/// Every running runner's job apart from its listener (jobcg.rs), seats or not. Also during an
+/// Every running runner's job apart from its listener (job_cgroup.rs), seats or not. Also during an
 /// update or OS maintenance: the jobs a drain waits for still run (a unit it stopped is no longer
 /// active and is left alone).
 fn split(_p: &Paths, t: &mut Turns) {
@@ -494,7 +494,7 @@ fn split(_p: &Paths, t: &mut Turns) {
             t.cgroups.insert(u.clone(), d);
         }
         if let Some(d) = t.cgroups.get(u) {
-            self::jobcg::place_at(u, d);
+            self::job_cgroup::place_at(u, d);
         }
     }
 }
@@ -517,17 +517,17 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     self::share::tick(&conf, &online, &mut t.memory, out);
 }
 
-/// Method E for one look ([`self::weights::Queue`]), and what each runner stands for written
-/// where M1 and the seats given up read it ([`self::weights::queue_file`]).
+/// Method E for one look ([`self::job_sizes::Queue`]), and what each runner stands for written
+/// where M1 and the seats given up read it ([`self::job_sizes::queue_file`]).
 struct QueuePlan<'a> {
-    q: Option<self::weights::Queue<'a>>,
+    q: Option<self::job_sizes::Queue<'a>>,
 }
 
 impl<'a> QueuePlan<'a> {
     fn new(p: &Paths, conf: &sys::Conf, known: Option<&'a BTreeMap<String, demand::Need>>) -> Self {
         let q = match (known, self::share::of_host(conf).budget) {
             (Some(k), Some(budget)) if k.values().any(|n| !n.names.is_empty()) => Some(
-                self::weights::Queue::new(self::weights::load(&p.var_lib), budget, k),
+                self::job_sizes::Queue::new(self::job_sizes::load(&p.var_lib), budget, k),
             ),
             _ => None,
         };
@@ -542,7 +542,7 @@ impl<'a> QueuePlan<'a> {
     /// `unit` stands for the next queued job of its group.
     fn take(&mut self, unit: &str) -> u64 {
         let w = self.q.as_mut().map_or(0, |q| q.take(unit));
-        let f = self::weights::queue_file(unit);
+        let f = self::job_sizes::queue_file(unit);
         if w > 0 {
             let _ = fs::write(f, w.to_string());
         } else {
@@ -555,7 +555,7 @@ impl<'a> QueuePlan<'a> {
     /// group; with a job, for none.
     fn idle(&mut self, unit: &str, busy: bool) {
         if busy {
-            let _ = fs::remove_file(self::weights::queue_file(unit));
+            let _ = fs::remove_file(self::job_sizes::queue_file(unit));
         } else {
             self.take(unit);
         }
@@ -578,11 +578,11 @@ impl<'a> QueuePlan<'a> {
     }
 }
 
-/// How heavy each job is (weights.rs): a job that starts gets what it is known to need written
+/// How heavy each job is (job_sizes.rs): a job that starts gets what it is known to need written
 /// down for M1; while it runs its unit's most is kept; when it ends that is recorded.
 fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: &mut dyn Out) {
-    use self::weights;
-    let mut book: Option<weights::Book> = None;
+    use self::job_sizes;
+    let mut book: Option<job_sizes::Book> = None;
     let mut changed = false;
     for u in online {
         let Some(d) = self::share::unit_cgroup(u) else {
@@ -592,25 +592,25 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
         let current = self::share::working_set(&d).unwrap_or(0);
         if busy {
             let r = t.running.entry(u.clone()).or_insert_with(|| {
-                let key = weights::running_job(u).map(|j| weights::key(u, &j));
-                let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
+                let key = job_sizes::running_job(u).map(|j| job_sizes::key(u, &j));
+                let b = book.get_or_insert_with(|| job_sizes::load(&p.var_lib));
                 // what it is counted to need until it shows its size: its record, the same job
-                // under another name, its repository's most, or half the budget (weights.rs)
+                // under another name, its repository's most, or half the budget (job_sizes.rs)
                 let (need, from) = match (key.as_deref(), budget) {
                     (Some(k), Some(bu)) => {
-                        let (n, s) = weights::estimate(b, k, bu);
+                        let (n, s) = job_sizes::estimate(b, k, bu);
                         (n, Some(s))
                     }
-                    (Some(k), None) => (weights::expected(b, k), None),
+                    (Some(k), None) => (job_sizes::expected(b, k), None),
                     // the job's name could not be read: its repository's most, or half
                     (None, Some(bu)) => {
-                        let (n, s) = weights::estimate(b, &weights::key(u, ""), bu);
+                        let (n, s) = job_sizes::estimate(b, &job_sizes::key(u, ""), bu);
                         (n, Some(s))
                     }
                     (None, None) => (0, None),
                 };
                 if need > 0 {
-                    let _ = fs::write(weights::expect_file(u), need.to_string());
+                    let _ = fs::write(job_sizes::expect_file(u), need.to_string());
                     out.line(&format!(
                         "{u}: {} is counted as {:.1} GiB ({}); that room is kept for it",
                         key.as_deref()
@@ -620,7 +620,7 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
                         from.map_or("its record".to_string(), |s| s.describe())
                     ));
                 }
-                weights::Running {
+                job_sizes::Running {
                     key,
                     peak: 0,
                     series: crate::host::observe::series::Series::new(crate::host::uptime()),
@@ -646,8 +646,8 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
         .cloned()
         .collect();
     for u in ended {
-        let _ = fs::remove_file(weights::expect_file(&u));
-        crate::host::clerk::jobref::forget(&u);
+        let _ = fs::remove_file(job_sizes::expect_file(&u));
+        crate::host::clerk::job_link::forget(&u);
         t.unconfirmed.remove(&u);
         t.leftover_since.insert(u.clone(), crate::host::uptime());
         if let Some(r) = t.running.remove(&u)
@@ -659,8 +659,8 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
             {
                 out.line(&format!("{u}: its job's series could not be kept: {e}"));
             }
-            let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
-            weights::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
+            let b = book.get_or_insert_with(|| job_sizes::load(&p.var_lib));
+            job_sizes::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
             changed = true;
             out.line(&format!(
                 "{u}: {} used up to {:.1} GiB; kept for its next runs",
@@ -670,16 +670,16 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
         }
     }
     if changed && let Some(b) = &book {
-        weights::save(&p.var_lib, b);
+        job_sizes::save(&p.var_lib, b);
     }
 }
 
-/// Find which GitHub job `u` runs (jobref.rs), for status and the journal: the run as soon as the
+/// Find which GitHub job `u` runs (job_link.rs), for status and the journal: the run as soon as the
 /// job-started hook noted it, the job once GitHub confirms it. Asked again every 30 s, at most 10
 /// times; a job that stays unconfirmed is shown with its run's address.
 fn identify(t: &mut Turns, u: &str, out: &mut dyn Out) {
-    use crate::host::clerk::jobref::{self, Found};
-    if !t.unconfirmed.contains_key(u) && jobref::load(u).is_some() {
+    use crate::host::clerk::job_link::{self, Found};
+    if !t.unconfirmed.contains_key(u) && job_link::load(u).is_some() {
         return;
     }
     let now = crate::host::uptime();
@@ -692,8 +692,8 @@ fn identify(t: &mut Turns, u: &str, out: &mut dyn Out) {
         // one request (10 s at most), well within the watchdog
         until: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
     };
-    let name = self::weights::running_job(u);
-    match jobref::resolve(u, &api, &crate::host::hostname(), name) {
+    let name = self::job_sizes::running_job(u);
+    match job_link::resolve(u, &api, &crate::host::hostname(), name) {
         Found::Job(j) => {
             t.unconfirmed.remove(u);
             out.line(&format!(
@@ -701,7 +701,7 @@ fn identify(t: &mut Turns, u: &str, out: &mut dyn Out) {
                 j.name.as_deref().unwrap_or("?"),
                 j.url()
             ));
-            jobref::save(u, &j);
+            job_link::save(u, &j);
         }
         Found::Run(j, why) => {
             if tries == 0 {
@@ -710,7 +710,7 @@ fn identify(t: &mut Turns, u: &str, out: &mut dyn Out) {
                     j.run_url()
                 ));
             }
-            jobref::save(u, &j);
+            job_link::save(u, &j);
             t.unconfirmed.insert(u.to_string(), (now + 30.0, tries + 1));
         }
         // the hook may not have run yet: soon again
@@ -733,7 +733,7 @@ fn sweep(t: &mut Turns, online: &[String], out: &mut dyn Out) {
         .collect();
     for (u, since) in watched {
         let u = &u;
-        let left = self::jobcg::leftovers(u);
+        let left = self::job_cgroup::leftovers(u);
         if left.is_empty() {
             if now - since >= crate::host::secs_or("RUNYARD_LEFTOVER_GRACE", 10.0) {
                 t.leftover_since.remove(u);
@@ -743,7 +743,7 @@ fn sweep(t: &mut Turns, online: &[String], out: &mut dyn Out) {
         if now - since < crate::host::secs_or("RUNYARD_LEFTOVER_GRACE", 10.0) {
             continue;
         }
-        let n = self::jobcg::end_leftovers(&left);
+        let n = self::job_cgroup::end_leftovers(&left);
         if n > 0 {
             let names: Vec<&str> = left.iter().map(|x| x.1.as_str()).collect();
             out.line(&format!(
@@ -790,9 +790,9 @@ pub fn main(once: bool) -> i32 {
     crate::host::guard_signals();
     let p = Paths::get();
     let poll = crate::host::secs_or("RUNYARD_MASTER_POLL", 2.0);
-    let mut out = crate::host::update::maint::Prefixed("runyard-master: ");
+    let mut out = crate::host::update::timers::Prefixed("runyard-master: ");
     let mut turns = Turns::default();
-    crate::host::clerk::jobref::forget_all();
+    crate::host::clerk::job_link::forget_all();
     demand::mark_started(&demand::started_path(), demand::now_epoch());
     // Type=notify: systemd counts the service started once this is said, and restarts it when
     // the pings stop (WatchdogSec): a loop stuck anywhere, not only one that ended. Outside

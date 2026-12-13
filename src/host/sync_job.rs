@@ -101,9 +101,9 @@ impl JobStep {
     /// Checked again on the host: nothing in a job may reach a command line unchecked.
     fn check(&self) -> Result<(), String> {
         let inst_ok = |i: &str| {
-            crate::names::valid_instance(i)
+            crate::target::valid_instance(i)
                 .then_some(())
-                .ok_or(format!("invalid instance name '{i}'"))
+                .ok_or(format!("invalid runner name '{i}'"))
         };
         match self {
             JobStep::Config { key, value } => {
@@ -116,10 +116,11 @@ impl JobStep {
                 labels,
                 ..
             } => {
-                let t = crate::names::Target::parse(repo, !repo.contains('/'))?;
+                let t = crate::target::Target::parse(repo, !repo.contains('/'))?;
                 // the base of the runner keys (0.10), or a base of before, which add ignores
-                if instance != &crate::names::key_base(&t) && !crate::names::valid_base(instance) {
-                    return Err(format!("invalid instance base '{instance}'"));
+                if instance != &crate::target::key_base(&t) && !crate::target::valid_base(instance)
+                {
+                    return Err(format!("invalid runner name '{instance}'"));
                 }
                 if !(1..=16).contains(count) {
                     return Err(format!("invalid count {count}"));
@@ -139,7 +140,7 @@ impl JobStep {
                 ..
             } => {
                 if let Some(r) = after_add {
-                    crate::names::Target::parse(r, !r.contains('/'))?;
+                    crate::target::Target::parse(r, !r.contains('/'))?;
                 }
                 inst_ok(instance)
             }

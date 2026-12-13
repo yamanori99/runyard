@@ -31,29 +31,30 @@ fn this_host() -> String {
 /// code and the program's path when it was replaced.
 pub fn dev(st: Style) -> Result<(i32, Option<PathBuf>), String> {
     st.header(&this_host(), "update --dev");
-    let target = crate::dist::own_target().ok_or_else(|| {
+    let target = crate::builds::own_target().ok_or_else(|| {
         format!(
             "there is no development build for {} {}; build runyard yourself: cargo install --locked --path <your runyard checkout>",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
     })?;
-    let commit = crate::dist::dev_commit(target)?;
+    let commit = crate::builds::dev_commit(target)?;
     let me = env!("RUNYARD_VERSION_LONG");
-    if !crate::dist::is_release_build() && BUILT_FROM == commit {
+    if !crate::builds::is_release_build() && BUILT_FROM == commit {
         st.ok(&format!(
             "runyard {me} is the development build published now (main at {})",
             short(&commit)
         ));
         return Ok((0, None));
     }
-    let mut f = crate::dist::fetch_build(&crate::dist::Build::Dev(commit), target, &|s| st.ok(s))
-        .map_err(|e| format!("{e}; nothing was installed"))?;
-    crate::dist::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
+    let mut f =
+        crate::builds::fetch_build(&crate::builds::Build::Dev(commit), target, &|s| st.ok(s))
+            .map_err(|e| format!("{e}; nothing was installed"))?;
+    crate::builds::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
     let dest = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("cannot tell where this runyard is: {e}"))?;
-    crate::dist::install_over(&f.program, &dest)?;
+    crate::builds::install_over(&f.program, &dest)?;
     st.ok(&format!(
         "installed {} at {} (was {me}); back to the latest release: runyard update",
         f.version,
@@ -68,30 +69,30 @@ pub fn release(want: Option<&str>, st: Style) -> Result<(i32, Option<PathBuf>), 
     st.header(&this_host(), "update");
     let tag = match want {
         Some(t) => t.to_string(),
-        None => crate::dist::latest_tag()?,
+        None => crate::builds::latest_tag()?,
     };
     let me = env!("RUNYARD_VERSION_LONG");
-    if crate::dist::is_release_build() && crate::dist::own_tag() == tag {
+    if crate::builds::is_release_build() && crate::builds::own_tag() == tag {
         st.ok(&format!(
             "runyard {me} is release {tag}{}",
             if want.is_none() { ", the latest" } else { "" }
         ));
         return Ok((0, None));
     }
-    let target = crate::dist::own_target().ok_or_else(|| {
+    let target = crate::builds::own_target().ok_or_else(|| {
         format!(
             "there is no release build for {} {}; build runyard yourself: cargo install --locked --path <your runyard checkout>",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
     })?;
-    let mut f = crate::dist::fetch(&tag, target, &|s| st.ok(s))
+    let mut f = crate::builds::fetch(&tag, target, &|s| st.ok(s))
         .map_err(|e| format!("{e}; nothing was installed"))?;
-    crate::dist::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
+    crate::builds::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
     let dest = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("cannot tell where this runyard is: {e}"))?;
-    crate::dist::install_over(&f.program, &dest)?;
+    crate::builds::install_over(&f.program, &dest)?;
     st.ok(&format!(
         "installed {} at {} (was {me})",
         f.version,

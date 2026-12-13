@@ -28,8 +28,8 @@ const PREFIX: &str = "runyard-";
 pub fn base(unit: &str) -> String {
     if let Some(r) = template_name(unit) {
         return match r.target {
-            crate::names::Target::Repo { owner, repo } => format!("{owner}/{repo}"),
-            crate::names::Target::Org { org } => org,
+            crate::target::Target::Repo { owner, repo } => format!("{owner}/{repo}"),
+            crate::target::Target::Org { org } => org,
         };
     }
     let g = crate::host::master::seats::group(unit);
@@ -60,12 +60,12 @@ pub fn slice_of(unit: &str) -> String {
 }
 
 /// The runner name of a unit of the template runyard-runner@.service (0.10).
-fn template_name(unit: &str) -> Option<crate::runner_name::RunnerName> {
+fn template_name(unit: &str) -> Option<crate::runner_names::RunnerName> {
     let key = unit
-        .strip_prefix(crate::runner_name::UNIT_PREFIX)?
+        .strip_prefix(crate::runner_names::UNIT_PREFIX)?
         .strip_suffix(".service")?;
-    crate::names::valid_key(key)
-        .then(|| crate::runner_name::RunnerName::from_key(key))
+    crate::target::valid_key(key)
+        .then(|| crate::runner_names::RunnerName::from_key(key))
         .flatten()
 }
 

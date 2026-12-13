@@ -53,7 +53,7 @@ pub fn adopt_all(p: &Paths, out: &mut dyn crate::host::Out) {
         .flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| crate::names::valid_instance(n))
+        .filter(|n| crate::target::valid_instance(n))
         .collect();
     names.sort();
     for inst in names {
@@ -111,9 +111,9 @@ pub fn instance_dropin(inst: &str, runner_dir: &Path, start: listener::Start) ->
 /// writes it (an update changes how runners start). A unit without the drop-in is left alone.
 pub fn refresh_dropin(p: &Paths, unit: &str) -> Result<(), String> {
     let Some(inst) = unit
-        .strip_prefix(crate::runner_name::UNIT_PREFIX)
+        .strip_prefix(crate::runner_names::UNIT_PREFIX)
         .and_then(|r| r.strip_suffix(".service"))
-        .filter(|k| crate::names::valid_key(k))
+        .filter(|k| crate::target::valid_key(k))
     else {
         return Ok(());
     };
@@ -281,7 +281,7 @@ pub fn install_runner(
     let me = crate::host::clerk::hooks::user_name().ok_or("cannot determine the current user")?;
     let inst = crate::instance::instance_of_user(&me)
         .ok_or_else(|| format!("must run as a runner user of runyard (current: {me})"))?;
-    if crate::names::Target::from_url(url).is_none() {
+    if crate::target::Target::from_url(url).is_none() {
         return Err(format!(
             "--url must look like https://github.com/<owner>[/<repo>] (got: '{url}')"
         ));
@@ -348,7 +348,7 @@ pub fn install_runner(
     let all = match labels.filter(|l| !l.is_empty()) {
         Some(l) => format!("{base},{l}"),
         // a runner key names the repository already; before 0.10 the instance stood for it
-        None if crate::names::valid_key(&inst) => base.clone(),
+        None if crate::target::valid_key(&inst) => base.clone(),
         None => format!("{base},{inst}"),
     };
     println!(
@@ -360,8 +360,8 @@ pub fn install_runner(
         }
     );
     // an organization's runners go to runyard's runner group, which selects the repositories
-    let group: &[&str] = match crate::names::Target::from_url(url) {
-        Some(crate::names::Target::Org { .. }) => &["--runnergroup", crate::orggroup::GROUP],
+    let group: &[&str] = match crate::target::Target::from_url(url) {
+        Some(crate::target::Target::Org { .. }) => &["--runnergroup", crate::orggroup::GROUP],
         _ => &[],
     };
     let st = Command::new("./config.sh")

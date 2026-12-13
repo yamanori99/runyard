@@ -14,7 +14,7 @@
 //! Nothing is installed when the provenance cannot be checked (no read token for gh, no gh, no
 //! network): the host keeps what it runs, and `status` and `doctor` say why.
 
-use crate::dist::{self, Build};
+use crate::builds::{self, Build};
 use crate::host::Paths;
 use crate::sys;
 use std::fs;
@@ -101,12 +101,12 @@ pub fn decide(ch: Channel, cur: &Current, published: Result<&str, &str>) -> Deci
             }
         }
         Channel::Dev => {
-            if !dist::valid_commit(published) {
+            if !builds::valid_commit(published) {
                 Decision::Stay(format!("'{published}' is not a commit"))
             } else if published == cur.commit {
                 Decision::Stay(format!(
                     "up to date ({}, the newest development build)",
-                    dist::short(published)
+                    builds::short(published)
                 ))
             } else {
                 Decision::Take(Build::Dev(published.to_string()))
@@ -174,7 +174,7 @@ fn mark_done(p: &Paths, window: &str) {
 /// else any.
 fn gh_token() -> Result<String, String> {
     let d = crate::host::master::demand::tokens_dir();
-    let mine = dist::repo()
+    let mine = builds::repo()
         .split('/')
         .next()
         .unwrap_or_default()
@@ -206,8 +206,8 @@ fn published(ch: Channel) -> Result<String, String> {
         return Err("a test without RUNYARD_DOWNLOAD_BASE".into());
     }
     match ch {
-        Channel::Release => dist::latest_tag(),
-        Channel::Dev => dist::dev_commit(dist::HOST_TARGET),
+        Channel::Release => builds::latest_tag(),
+        Channel::Dev => builds::dev_commit(builds::HOST_TARGET),
         Channel::Off => Err("follow is off".into()),
     }
 }
@@ -339,7 +339,7 @@ pub fn run(
         ch.name(),
         build.token(),
         cur.version,
-        dist::short(&cur.commit)
+        builds::short(&cur.commit)
     ));
     match install(p, &build, &cur, job_wait, say) {
         Ok(()) => {
@@ -418,14 +418,14 @@ fn install(
 ) -> Result<(), Stop> {
     let token = gh_token()?;
     let lines = std::cell::RefCell::new(Vec::<String>::new());
-    let fetched = dist::fetch_build_with(build, dist::HOST_TARGET, Some(&token), &|s| {
+    let fetched = builds::fetch_build_with(build, builds::HOST_TARGET, Some(&token), &|s| {
         lines.borrow_mut().push(s.to_string())
     });
     for l in lines.take() {
         say(&format!("  {l}"));
     }
     let mut f = fetched?;
-    dist::check_runs(&mut f)?;
+    builds::check_runs(&mut f)?;
     not_older(&f.version, cur)?;
     // What install-cli.sh takes (and deletes): the archive, SHA256SUMS and the build's name.
     let inbox = dir(p).join(format!("incoming-{}", std::process::id()));
@@ -463,7 +463,7 @@ fn install(
         if let Err(b) = checkout(&Build::Dev(cur.commit.clone())) {
             say(&format!(
                 "  could not put the checkout back at {}: {b}",
-                dist::short(&cur.commit)
+                builds::short(&cur.commit)
             ));
         }
         return Err(e);

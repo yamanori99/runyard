@@ -1,7 +1,7 @@
 //! What each job did over time: runyard-master samples a running job's cgroup every
 //! [`EVERY`] seconds (its working set, swap, memory.high, memory pressure and CPU time) and, when
 //! the job ends, keeps the series in `/var/lib/runyard/series/<repository>/<job>/<end>.json`, the
-//! newest [`KEEP_RUNS`] runs of each job. The records of weights.rs keep only the most a job used;
+//! newest [`KEEP_RUNS`] runs of each job. The records of job_sizes.rs keep only the most a job used;
 //! a series shows when it used it and how long memory taken back took, which admission and
 //! borrowing can then be compared against (in the simulator) before they are loosened.
 
@@ -46,7 +46,7 @@ pub struct Series {
 /// What is kept of one run.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Run {
-    /// Repository and job name, as in weights.rs.
+    /// Repository and job name, as in job_sizes.rs.
     pub key: String,
     /// When the job ended (Unix time).
     pub ended: i64,

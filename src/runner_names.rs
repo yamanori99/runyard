@@ -20,7 +20,7 @@
 //! characters. GitHub's owner and repository names are case-insensitive, so lower case loses
 //! nothing.
 
-use crate::names::Target;
+use crate::target::Target;
 
 /// The prefix of runyard's runner users: short, because ps and btop show about 8 characters of a
 /// user name, and distinct from gha- (runyard before 0.9, and other tools) and runner (GitHub's

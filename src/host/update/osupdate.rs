@@ -19,7 +19,7 @@
 //! host's clock), os-update-days (daily or mon,tue,...), os-update-offset (auto or minutes).
 
 use super::steps::Ui;
-use crate::host::{Out, Paths, cmd, master::drain, retry, run, say, update::maint};
+use crate::host::{Out, Paths, cmd, master::drain, retry, run, say, update::timers};
 use crate::sys;
 use std::fs;
 
@@ -295,7 +295,7 @@ fn upgradable(out: &mut dyn Out) -> Result<Vec<String>, String> {
 /// An update or OS maintenance runs, or unattended-upgrades installs updates.
 pub fn busy(p: &Paths) -> bool {
     sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
-        || maint::lock_holder(p).is_some()
+        || timers::lock_holder(p).is_some()
         || crate::host::unattended_upgrade_running()
 }
 
@@ -353,7 +353,7 @@ pub fn main(o: Opts) -> i32 {
         )
     };
     if sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
-        || maint::lock_holder(&p).is_some()
+        || timers::lock_holder(&p).is_some()
     {
         say("runyard: an update or OS maintenance is running; trying again at the next check");
         return 0;
@@ -365,7 +365,7 @@ pub fn main(o: Opts) -> i32 {
         return 0;
     }
     crate::host::guard_signals();
-    let lock = match maint::take_lock(&p) {
+    let lock = match timers::take_lock(&p) {
         Ok(l) => l,
         Err(pid) => {
             say(&format!(

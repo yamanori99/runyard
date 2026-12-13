@@ -1,8 +1,8 @@
 //! Registration and removal tokens. A token is never put on a command line: it comes from a
 //! private file (which is deleted after reading), from gh, or from a hidden prompt.
 
-use crate::names::Target;
 use crate::sys;
+use crate::target::Target;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
