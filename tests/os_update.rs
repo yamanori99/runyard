@@ -286,3 +286,111 @@ fn the_resident_unattended_upgrades_helper_does_not_hold_maintenance_back() {
         last(&s)
     );
 }
+
+/// Setting follow: runyard's own new build is looked for first in the window (host/follow.rs).
+/// Here only what is published is laid out (RUNYARD_DOWNLOAD_BASE): a build that cannot be
+/// checked is not installed, and the OS updates go on.
+fn published(s: &Sandbox, latest: &str) -> String {
+    let d = s.p("rel");
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("latest"), format!("{latest}\n"));
+    format!("file://{}", d.display())
+}
+
+fn follow_last(s: &Sandbox) -> String {
+    s.get("var/follow/last")
+}
+
+#[test]
+fn follow_off_looks_for_nothing() {
+    let s = host("follow-off");
+    s.set(
+        "conf",
+        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_FOLLOW=off\n",
+    );
+    let base = published(&s, "v99.0.0");
+    let r = os(
+        &s,
+        T0,
+        &["--scheduled"],
+        &[("RUNYARD_DOWNLOAD_BASE", base.as_str())],
+    );
+    assert!(r.ok() && follow_last(&s).is_empty(), "{}", r.out);
+    assert!(last(&s).contains(" ok up to date"), "{}", last(&s));
+}
+
+#[test]
+fn follow_never_goes_back_to_an_older_release() {
+    let s = host("follow-older");
+    let base = published(&s, "v0.0.1");
+    let r = os(
+        &s,
+        T0,
+        &["--scheduled"],
+        &[("RUNYARD_DOWNLOAD_BASE", base.as_str())],
+    );
+    assert!(
+        r.ok()
+            && follow_last(&s).contains(" ok this host runs ")
+            && follow_last(&s).contains("newer than the latest release v0.0.1"),
+        "{}\n{}",
+        r.out,
+        follow_last(&s)
+    );
+    assert!(
+        last(&s).contains(" ok up to date"),
+        "the OS part ran: {}",
+        last(&s)
+    );
+}
+
+#[test]
+fn follow_installs_nothing_it_cannot_check_and_the_os_updates_go_on() {
+    let s = host("follow-unchecked");
+    let base = published(&s, "v99.0.0");
+    let tokens = s.p("tokens");
+    let _ = std::fs::create_dir_all(&tokens);
+    let tokens = tokens.display().to_string();
+    let env = [
+        ("RUNYARD_DOWNLOAD_BASE", base.as_str()),
+        ("RUNYARD_TOKENS", tokens.as_str()),
+    ];
+    s.set("upgradable", LIBFOO);
+    let r = os(&s, T0, &["--scheduled"], &env);
+    let f = follow_last(&s);
+    assert!(
+        r.ok()
+            && f.contains(" failed v99.0.0: no read token in ")
+            && f.contains("nothing was changed"),
+        "{}\n{f}",
+        r.out
+    );
+    assert!(
+        last(&s).contains(" ok 1 package(s) upgraded"),
+        "the OS updates ran in the same check: {}",
+        last(&s)
+    );
+    // once per window: the next check does not try again
+    let r = os(&s, T0 + 900, &["--scheduled"], &env);
+    assert!(r.ok() && follow_last(&s) == f, "{}", r.out);
+    // with a token, an archive that is not there is refused the same way
+    let _ = std::fs::write(
+        s.p("tokens/example"),
+        format!("github_pat_{}\n", "A".repeat(60)),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            s.p("tokens/example"),
+            std::fs::Permissions::from_mode(0o600),
+        );
+    }
+    let r = os(&s, T0 + 86400, &["--scheduled"], &env);
+    let f = follow_last(&s);
+    assert!(
+        r.ok() && f.contains(" failed v99.0.0: could not download ") && f.contains("SHA256SUMS"),
+        "{}\n{f}",
+        r.out
+    );
+}

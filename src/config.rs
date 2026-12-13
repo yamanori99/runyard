@@ -36,6 +36,8 @@ pub enum Kind {
     Services,
     /// none, or CIDR:reason,... (host/network.rs).
     Networks,
+    /// release, dev or off (host/follow.rs).
+    Follow,
 }
 
 pub const KEYS: &[Key] = &[
@@ -92,6 +94,15 @@ pub const KEYS: &[Key] = &[
         max: 0,
         kind: Kind::Labels,
         about: "labels of every runner added from now on, besides self-hosted, Linux, X64 and the repository's (runners added before keep theirs)",
+    },
+    Key {
+        name: "follow",
+        var: "RUNYARD_FOLLOW",
+        default: "release",
+        min: 0,
+        max: 0,
+        kind: Kind::Follow,
+        about: "which builds of runyard this host installs by itself, in the OS maintenance window, after the same checks as runyard update: release (the latest release), dev (the newest development build) or off. Never an older version than it runs",
     },
     Key {
         name: "os-update",
@@ -212,6 +223,13 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
         Kind::OnOff => match v {
             "on" | "off" => Ok(v.to_string()),
             _ => Err(format!("{} must be on or off, not '{value}'", k.name)),
+        },
+        Kind::Follow => match v {
+            "release" | "dev" | "off" => Ok(v.to_string()),
+            _ => Err(format!(
+                "{} must be release, dev or off, not '{value}'",
+                k.name
+            )),
         },
         Kind::Window => osupdate::parse_window(v)
             .map(|_| v.to_string())

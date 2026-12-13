@@ -1,0 +1,513 @@
+//! The host installs runyard's new builds by itself (setting `follow`: release, dev or off), in
+//! its OS maintenance window, before the OS updates: so that no one has to remember to run
+//! `runyard update --host` from their machine, nor to pick its flags right.
+//!
+//! What it does is what `runyard update --host` does from your machine: the archive is
+//! downloaded and checked (SHA-256 and build provenance, crate::dist), the checkout
+//! (/opt/runyard/src) is put at the build's commit, host/install-cli.sh checks the archive again
+//! and stages the program, and that program runs the update (`runyard host update --detach`: the
+//! transient unit runyard-update, which drains the runners, switches the release and starts them
+//! again, or goes back to the previous release when the new one does not start). It is never an
+//! older version than the host runs: a host on a development build of 0.21.0 that follows
+//! release waits for 0.21.0. To go back, run `runyard update --host` from your machine.
+//!
+//! Nothing is installed when the provenance cannot be checked (no read token for gh, no gh, no
+//! network): the host keeps what it runs, and `status` and `doctor` say why.
+
+use super::Paths;
+use crate::dist::{self, Build};
+use crate::sys;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The checkout the host's files come from (as in remote.rs).
+const SRC: &str = "/opt/runyard/src";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Release,
+    Dev,
+    Off,
+}
+
+impl Channel {
+    pub fn of(conf: &sys::Conf) -> Channel {
+        match conf.values.get("RUNYARD_FOLLOW").map(String::as_str) {
+            Some("dev") => Channel::Dev,
+            Some("off") => Channel::Off,
+            _ => Channel::Release,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Release => "release",
+            Channel::Dev => "dev",
+            Channel::Off => "off",
+        }
+    }
+}
+
+/// What this host runs.
+#[derive(Debug, Clone)]
+pub struct Current {
+    pub version: semver::Version,
+    /// The commit it was built from (40 hex digits).
+    pub commit: String,
+}
+
+impl Current {
+    pub fn this_program() -> Option<Current> {
+        Some(Current {
+            version: semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?,
+            commit: crate::update::BUILT_FROM.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Nothing to install, and why (for the record).
+    Stay(String),
+    /// Install this build.
+    Take(Build),
+}
+
+/// What to install, from what the host runs and what is published. `published` is the latest
+/// release's tag (Release) or the newest development build's commit (Dev).
+pub fn decide(ch: Channel, cur: &Current, published: Result<&str, &str>) -> Decision {
+    let published = match (ch, published) {
+        (Channel::Off, _) => return Decision::Stay("follow is off".into()),
+        (_, Err(e)) => return Decision::Stay(format!("cannot tell what is published: {e}")),
+        (_, Ok(p)) => p,
+    };
+    match ch {
+        Channel::Release => {
+            let Some(v) = published
+                .strip_prefix('v')
+                .and_then(|v| semver::Version::parse(v).ok())
+            else {
+                return Decision::Stay(format!("'{published}' is not a release tag"));
+            };
+            if v > cur.version {
+                Decision::Take(Build::Release(published.to_string()))
+            } else if v == cur.version {
+                Decision::Stay(format!("up to date ({published}, the latest release)"))
+            } else {
+                Decision::Stay(format!(
+                    "this host runs {}, newer than the latest release {published}; it takes the first release after it",
+                    cur.version
+                ))
+            }
+        }
+        Channel::Dev => {
+            if !dist::valid_commit(published) {
+                Decision::Stay(format!("'{published}' is not a commit"))
+            } else if published == cur.commit {
+                Decision::Stay(format!(
+                    "up to date ({}, the newest development build)",
+                    dist::short(published)
+                ))
+            } else {
+                Decision::Take(Build::Dev(published.to_string()))
+            }
+        }
+        Channel::Off => Decision::Stay("follow is off".into()),
+    }
+}
+
+/// The version a program reports (runyard 0.21.0-DEV (abc1234, dev build)).
+fn version_of(says: &str) -> Option<semver::Version> {
+    semver::Version::parse(says.trim().strip_prefix("runyard ")?.split(' ').next()?).ok()
+}
+
+/// A build may be installed only if it is not older than what runs (by version; a development
+/// build of the same version is newer than nothing it replaces, so equal versions pass).
+pub fn not_older(says: &str, cur: &Current) -> Result<(), String> {
+    match version_of(says) {
+        Some(v) if v >= cur.version => Ok(()),
+        Some(v) => Err(format!(
+            "the build says {v}, older than {} that this host runs; follow never goes back (run runyard update --host from your machine for that)",
+            cur.version
+        )),
+        None => Err(format!("cannot read the version of '{}'", says.trim())),
+    }
+}
+
+fn dir(p: &Paths) -> PathBuf {
+    p.var_lib.join("follow")
+}
+
+/// The record of the last look: "time result detail".
+pub fn record(p: &Paths, result: &str, detail: &str) {
+    let d = dir(p);
+    let _ = super::mkdir_mode(&d, 0o755);
+    let line = format!(
+        "{} {result} {detail}\n",
+        super::now_utc("%Y-%m-%dT%H:%M:%SZ")
+    );
+    let _ = super::write_atomic(&d.join("last"), line.as_bytes(), 0o644);
+    super::steps::append(&d.join("history"), line.trim_end());
+}
+
+/// (time, result, detail) of the last look.
+pub fn last(p: &Paths) -> Option<(String, String, String)> {
+    let t = fs::read_to_string(dir(p).join("last")).ok()?;
+    let mut w = t.trim().splitn(3, ' ');
+    Some((
+        w.next()?.to_string(),
+        w.next()?.to_string(),
+        w.next().unwrap_or("").to_string(),
+    ))
+}
+
+/// Has this window had its look? (A look that could not reach GitHub is tried again at the next
+/// check; one that decided is not.)
+pub fn done_in(p: &Paths, window: &str) -> bool {
+    fs::read_to_string(dir(p).join("done")).is_ok_and(|d| d.trim() == window)
+}
+
+fn mark_done(p: &Paths, window: &str) {
+    let d = dir(p);
+    let _ = super::mkdir_mode(&d, 0o755);
+    let _ = fs::write(d.join("done"), format!("{window}\n"));
+}
+
+/// The read token gh checks the provenance with: that of runyard's owner if the host has one,
+/// else any.
+fn gh_token() -> Result<String, String> {
+    let d = super::demand::tokens_dir();
+    let mine = dist::repo()
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let mut owners = super::demand::token_owners(&d);
+    owners.sort_by_key(|o| *o != mine);
+    let mut why = vec![];
+    for o in &owners {
+        match super::demand::read_token(&d, o) {
+            Ok(t) => return Ok(t),
+            Err(e) => why.push(e.to_string()),
+        }
+    }
+    Err(format!(
+        "no read token in {} to check the build provenance with (runyard token set OWNER --host <host>){}",
+        d.display(),
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", why.join("; "))
+        }
+    ))
+}
+
+/// What the channel offers now.
+fn published(ch: Channel) -> Result<String, String> {
+    // tests never ask GitHub: they lay out what is published (RUNYARD_DOWNLOAD_BASE)
+    if super::testing() && super::test_env("RUNYARD_DOWNLOAD_BASE").is_none() {
+        return Err("a test without RUNYARD_DOWNLOAD_BASE".into());
+    }
+    match ch {
+        Channel::Release => dist::latest_tag(),
+        Channel::Dev => dist::dev_commit(dist::HOST_TARGET),
+        Channel::Off => Err("follow is off".into()),
+    }
+}
+
+/// The user that owns the checkout, and their home: git runs as them, so that root creates no
+/// file of theirs.
+fn owner_of(src: &Path) -> Result<(String, String), String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = fs::metadata(src)
+        .map_err(|e| format!("{}: {e}", src.display()))?
+        .uid();
+    let o = sys::capture("getent", &["passwd", &uid.to_string()]);
+    let f: Vec<&str> = o.stdout.trim().split(':').collect();
+    match (f.first(), f.get(5)) {
+        (Some(n), Some(h)) if o.ok && !n.is_empty() => Ok((n.to_string(), h.to_string())),
+        _ => Err(format!("no user owns {} (uid {uid})", src.display())),
+    }
+}
+
+fn git_as(user: &str, home: &str, args: &[&str]) -> Result<(), String> {
+    let home = format!("HOME={home}");
+    let mut a = vec!["-u", user, "--", "env", home.as_str(), "git", "-C", SRC];
+    a.extend_from_slice(args);
+    let o = sys::capture("runuser", &a);
+    if o.ok {
+        Ok(())
+    } else {
+        Err(format!("git {}: {}", args.join(" "), o.stderr.trim()))
+    }
+}
+
+/// Put the checkout at the build's commit, as `runyard update --host` does.
+fn checkout(build: &Build) -> Result<(), String> {
+    let (user, home) = owner_of(Path::new(SRC))?;
+    match build {
+        Build::Release(t) => {
+            git_as(
+                &user,
+                &home,
+                &["fetch", "-q", "--prune", "--tags", "origin"],
+            )?;
+            git_as(
+                &user,
+                &home,
+                &[
+                    "checkout",
+                    "-q",
+                    "-f",
+                    "--detach",
+                    &format!("refs/tags/{t}"),
+                ],
+            )
+        }
+        Build::Dev(c) => {
+            git_as(&user, &home, &["fetch", "-q", "--prune", "origin"])?;
+            git_as(&user, &home, &["checkout", "-q", "-f", "--detach", c])
+        }
+    }
+}
+
+pub enum Outcome {
+    /// Nothing to do, or nothing could be done: go on with the OS updates.
+    Stay,
+    /// An update of runyard was started: the OS updates wait for the next check.
+    Started,
+}
+
+/// The look of the OS maintenance window `window` (once per window, unless GitHub could not be
+/// asked). `say` reports each line (the journal and the window's log).
+pub fn run(p: &Paths, conf: &sys::Conf, window: &str, say: &mut dyn FnMut(&str)) -> Outcome {
+    let ch = Channel::of(conf);
+    if ch == Channel::Off || done_in(p, window) {
+        return Outcome::Stay;
+    }
+    let Some(cur) = Current::this_program() else {
+        return Outcome::Stay;
+    };
+    let offer = published(ch);
+    let d = decide(ch, &cur, offer.as_deref().map_err(String::as_str));
+    let build = match d {
+        Decision::Stay(why) => {
+            say(&format!("follow {}: {why}", ch.name()));
+            if offer.is_ok() {
+                record(p, "ok", &why);
+                mark_done(p, window);
+            } else {
+                record(p, "failed", &why);
+            }
+            return Outcome::Stay;
+        }
+        Decision::Take(b) => b,
+    };
+    say(&format!(
+        "follow {}: {} is newer than {} ({}); installing it",
+        ch.name(),
+        build.token(),
+        cur.version,
+        dist::short(&cur.commit)
+    ));
+    match install(p, &build, &cur, say) {
+        Ok(()) => {
+            record(p, "started", &format!("installing {}", build.token()));
+            mark_done(p, window);
+            Outcome::Started
+        }
+        Err(e) => {
+            say(&format!("follow {}: {e}; nothing was changed", ch.name()));
+            record(
+                p,
+                "failed",
+                &format!("{}: {e}; nothing was changed", build.token()),
+            );
+            mark_done(p, window);
+            Outcome::Stay
+        }
+    }
+}
+
+fn install(
+    p: &Paths,
+    build: &Build,
+    cur: &Current,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let token = gh_token()?;
+    let lines = std::cell::RefCell::new(Vec::<String>::new());
+    let fetched = dist::fetch_build_with(build, dist::HOST_TARGET, Some(&token), &|s| {
+        lines.borrow_mut().push(s.to_string())
+    });
+    for l in lines.take() {
+        say(&format!("  {l}"));
+    }
+    let mut f = fetched?;
+    dist::check_runs(&mut f)?;
+    not_older(&f.version, cur)?;
+    // What install-cli.sh takes (and deletes): the archive, SHA256SUMS and the build's name.
+    let inbox = dir(p).join(format!("incoming-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&inbox);
+    super::mkdir_mode(&inbox, 0o700).map_err(|e| format!("{}: {e}", inbox.display()))?;
+    for n in [f.archive.as_str(), "SHA256SUMS"] {
+        fs::copy(f.dir.join(n), inbox.join(n)).map_err(|e| format!("cannot copy {n}: {e}"))?;
+    }
+    fs::write(inbox.join("tag"), format!("{}\n", build.token()))
+        .map_err(|e| format!("cannot write the tag file: {e}"))?;
+    let staged = (|| {
+        checkout(build)?;
+        let o = sys::capture(
+            "bash",
+            &[
+                &format!("{SRC}/host/install-cli.sh"),
+                "--prebuilt",
+                &inbox.to_string_lossy(),
+            ],
+        );
+        for l in o.stderr.lines() {
+            say(&format!("  {l}"));
+        }
+        let program = o.stdout.lines().last().unwrap_or("").trim().to_string();
+        if !o.ok || program.is_empty() {
+            return Err("install-cli.sh refused the build".to_string());
+        }
+        Ok(program)
+    })();
+    let _ = fs::remove_dir_all(&inbox);
+    let program = staged?;
+    let o = sys::capture(&program, &["host", "update", "--detach"]);
+    for l in o.stdout.lines().chain(o.stderr.lines()) {
+        say(&format!("  {l}"));
+    }
+    if o.ok {
+        say(&format!(
+            "  the update runs as runyard-update.service; its output: {}",
+            p.update_out.display()
+        ));
+        Ok(())
+    } else {
+        Err("could not start the update".into())
+    }
+}
+
+/// One line for status and doctor, and whether it needs a look.
+pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
+    let ch = Channel::of(conf);
+    if ch == Channel::Off {
+        return (
+            "off: this host installs new builds only from your machine (runyard update --host)"
+                .into(),
+            false,
+        );
+    }
+    let what = match ch {
+        Channel::Dev => "the newest development build",
+        _ => "the latest release",
+    };
+    if let Err(e) = gh_token() {
+        return (
+            format!(
+                "{what}, but it cannot check a build's provenance: {e}; it keeps the build it runs"
+            ),
+            true,
+        );
+    }
+    match last(p) {
+        None => (
+            format!("{what}, installed by this host in its OS maintenance window (not looked yet)"),
+            false,
+        ),
+        Some((t, r, d)) => (
+            format!(
+                "{what}, installed by this host in its OS maintenance window; last look {t}: {d}"
+            ),
+            r == "failed",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cur(v: &str) -> Current {
+        Current {
+            version: semver::Version::parse(v).unwrap_or_else(|_| semver::Version::new(0, 0, 0)),
+            commit: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn a_release_is_taken_only_when_newer() {
+        assert_eq!(
+            decide(Channel::Release, &cur("0.20.0"), Ok("v0.21.0")),
+            Decision::Take(Build::Release("v0.21.0".into()))
+        );
+        assert!(matches!(
+            decide(Channel::Release, &cur("0.20.0"), Ok("v0.20.0")),
+            Decision::Stay(w) if w.contains("up to date")
+        ));
+        // a development build of 0.21.0 waits for 0.21.0, and takes it
+        assert!(matches!(
+            decide(Channel::Release, &cur("0.21.0-DEV"), Ok("v0.20.0")),
+            Decision::Stay(w) if w.contains("newer than the latest release")
+        ));
+        assert_eq!(
+            decide(Channel::Release, &cur("0.21.0-DEV"), Ok("v0.21.0")),
+            Decision::Take(Build::Release("v0.21.0".into()))
+        );
+        assert!(matches!(
+            decide(Channel::Release, &cur("0.20.0"), Ok("latest")),
+            Decision::Stay(_)
+        ));
+    }
+
+    #[test]
+    fn a_development_build_is_taken_when_it_is_another_commit() {
+        let c = "b".repeat(40);
+        assert_eq!(
+            decide(Channel::Dev, &cur("0.21.0-DEV"), Ok(&c)),
+            Decision::Take(Build::Dev(c.clone()))
+        );
+        assert!(matches!(
+            decide(Channel::Dev, &cur("0.21.0-DEV"), Ok(&"a".repeat(40))),
+            Decision::Stay(w) if w.contains("up to date")
+        ));
+        assert!(matches!(
+            decide(Channel::Dev, &cur("0.21.0-DEV"), Ok("nope")),
+            Decision::Stay(_)
+        ));
+    }
+
+    #[test]
+    fn off_and_unknown_stay() {
+        assert!(matches!(
+            decide(Channel::Off, &cur("0.20.0"), Ok("v9.0.0")),
+            Decision::Stay(w) if w == "follow is off"
+        ));
+        assert!(matches!(
+            decide(Channel::Release, &cur("0.20.0"), Err("offline")),
+            Decision::Stay(w) if w.contains("cannot tell what is published: offline")
+        ));
+    }
+
+    #[test]
+    fn never_back() {
+        let c = cur("0.21.0-DEV");
+        assert!(not_older("runyard 0.21.0-DEV (abc1234, dev build)", &c).is_ok());
+        assert!(not_older("runyard 0.21.0 (abc1234)", &c).is_ok());
+        assert!(not_older("runyard 0.22.0-DEV (abc1234, dev build)", &c).is_ok());
+        let e = not_older("runyard 0.20.0 (abc1234)", &c).unwrap_err();
+        assert!(e.contains("follow never goes back"), "{e}");
+        assert!(not_older("garbage", &c).is_err());
+    }
+
+    #[test]
+    fn the_channel_comes_from_the_setting() {
+        let c = |t: &str| sys::Conf::parse(t);
+        assert_eq!(Channel::of(&c("")), Channel::Release);
+        assert_eq!(Channel::of(&c("RUNYARD_FOLLOW=dev\n")), Channel::Dev);
+        assert_eq!(Channel::of(&c("RUNYARD_FOLLOW=off\n")), Channel::Off);
+    }
+}

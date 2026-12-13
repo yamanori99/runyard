@@ -7,6 +7,7 @@ pub mod bootstrap;
 pub mod demand;
 pub mod drain;
 pub mod embedded;
+pub mod follow;
 pub mod hooks;
 pub mod instances;
 pub mod inventory;

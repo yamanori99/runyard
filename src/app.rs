@@ -177,6 +177,10 @@ enum HostCmd {
         follow: bool,
         #[arg(long)]
         cancel: bool,
+        /// Start the update and return (the host's own `follow`): its output is in
+        /// /var/log/runyard/update.out.
+        #[arg(long, conflicts_with_all = ["follow", "cancel"])]
+        detach: bool,
         #[arg(long)]
         color: bool,
         #[arg(long)]
@@ -747,12 +751,14 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::Update {
             follow,
             cancel,
+            detach,
             color,
             utf8,
             args,
         } => host::run_update::main(host::run_update::Opts {
             follow,
             cancel,
+            detach,
             color,
             utf8,
             args,

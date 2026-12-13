@@ -100,7 +100,7 @@ impl Build {
     }
 }
 
-fn short(c: &str) -> &str {
+pub fn short(c: &str) -> &str {
     c.get(..7).unwrap_or(c)
 }
 
@@ -304,6 +304,16 @@ pub fn fetch(tag: &str, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, Str
 
 /// Download the archive of `target` of `build` and check it. `say` reports progress.
 pub fn fetch_build(build: &Build, target: &str, say: &dyn Fn(&str)) -> Result<Fetched, String> {
+    fetch_build_with(build, target, None, say)
+}
+
+/// fetch_build, with `gh_token` for gh (on a host: its read token; gh is not signed in there).
+pub fn fetch_build_with(
+    build: &Build,
+    target: &str,
+    gh_token: Option<&str>,
+    say: &dyn Fn(&str),
+) -> Result<Fetched, String> {
     let dev_tag = match build {
         Build::Dev(c) => dev_release_tag(c),
         Build::Release(_) => String::new(),
@@ -376,7 +386,15 @@ pub fn fetch_build(build: &Build, target: &str, say: &dyn Fn(&str)) -> Result<Fe
             ]);
         }
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        let o = Captured::gh(&a)
+        let mut gh = Captured::gh(&a);
+        if let Some(t) = gh_token {
+            // a service has no HOME for gh's files and its Sigstore cache: the private directory
+            gh = gh
+                .env("GH_TOKEN", t)
+                .env("GH_CONFIG_DIR", &dir.join("gh").to_string_lossy())
+                .env("HOME", &dir.to_string_lossy());
+        }
+        let o = gh
             .output()
             .map_err(|e| format!("cannot run gh to verify the build provenance: {e}"))?;
         if !o.status.success() {
