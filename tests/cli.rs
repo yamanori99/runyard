@@ -1710,7 +1710,9 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     let f = Fake::new("sync-install");
     fake_sync(
         &f,
-        &sync_state().replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
+        &SYNC_STATE
+            .replace("runyard 0.8.0", "runyard 0.21.0-DEV.80")
+            .replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
     );
     f.published_dev();
     let c = head();
