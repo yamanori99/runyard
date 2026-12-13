@@ -80,11 +80,12 @@ struct SyncArgs {
     /// The declaration (default: $RUNYARD_FLEET, else ~/.config/runyard/fleet.toml).
     #[arg(long, value_name = "FILE")]
     file: Option<PathBuf>,
-    /// Make the changes (after one confirmation). Without it, nothing is changed.
+    /// Make the changes after one confirmation. On a terminal sync asks anyway (y/N) after the
+    /// plan; kept for scripts and habits.
     #[arg(long, conflicts_with_all = ["follow", "cancel"])]
     apply: bool,
-    /// With --apply: do not ask for confirmation.
-    #[arg(long, short = 'y', requires = "apply")]
+    /// Make the changes without asking.
+    #[arg(long, short = 'y', conflicts_with_all = ["follow", "cancel"])]
     yes: bool,
     /// Show the sync that is running on the hosts (or how the last one ended).
     #[arg(long, conflicts_with = "cancel")]
@@ -1047,6 +1048,13 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
             }
             if s.verbose {
                 args.push("--verbose".into());
+            }
+            if !s.json {
+                // beside the host's own `runyard:` line, so that a difference shows at a glance
+                println!(
+                    "this machine: runyard {}",
+                    env!("RUNYARD_VERSION_LONG")
+                );
             }
             remote::passthrough(host, args)
         }

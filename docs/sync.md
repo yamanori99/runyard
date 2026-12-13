@@ -4,8 +4,8 @@
 
 ```sh
 git clone <your private configuration repository> ~/.config/runyard
-runyard sync                 # shows the plan; changes nothing
-runyard sync --apply         # asks once, then changes the hosts
+runyard sync                 # shows the plan, asks once (y/N), then changes the hosts
+runyard sync --yes           # the same without asking (scripts)
 runyard sync --follow        # shows the sync running on the hosts (or how the last one ended)
 runyard sync --cancel        # stops it after the step it is in
 ```
@@ -82,7 +82,9 @@ A host must not be made to match a declaration that is out of date, or that only
 
 Commits that are not pushed yet are only noted. `--no-fetch` goes on without fetching, with the checks against what was fetched before. runyard only fetches: it never pulls, merges, commits or pushes the repository, and each message says what to run. A file outside a git repository with an `origin` is used with a warning that nothing was checked.
 
-## What --apply does
+Every run ends with one line that says where things stand, so that it can be acted on without reading what is above it: `✓ everything is as declared`, `✓ the changes were made ...`, or `✗ <what is wrong>. Next: <what to type>`. The exit code agrees with it (0 for ✓, 1 for ✗). Without a terminal to ask (a script, a pipe), the plan is only shown and the last line says `Next: runyard sync --yes`. `--apply` (before 0.21: needed to change anything) still works and asks the same way.
+
+## What the changes are
 
 For each host the file names, in one SSH session (sudo asks for the password once per host):
 
