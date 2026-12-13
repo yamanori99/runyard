@@ -20,12 +20,26 @@ fn running() -> bool {
 
 /// Is a (transient) unit still there?
 pub fn unit_running(unit: &str) -> bool {
-    matches!(
-        sys::capture("systemctl", &["is-active", unit])
-            .stdout
-            .trim(),
-        "active" | "activating" | "deactivating" | "reloading"
-    )
+    // systemd answers with a state; no answer (systemd re-executing itself, as a package upgrade
+    // or needrestart makes it do in the middle of apt) is no reason to think the unit ended
+    for _ in 0..40 {
+        if let Some(running) =
+            unit_state_running(&sys::capture("systemctl", &["is-active", unit]).stdout)
+        {
+            return running;
+        }
+        crate::host::nap(0.5);
+    }
+    false
+}
+
+/// What `systemctl is-active` printed says: running, ended, or no answer (None).
+fn unit_state_running(said: &str) -> Option<bool> {
+    match said.trim() {
+        "active" | "activating" | "deactivating" | "reloading" | "refreshing" => Some(true),
+        "inactive" | "failed" | "maintenance" => Some(false),
+        _ => None,
+    }
 }
 
 fn read_result(p: &Paths) -> Option<(i32, String)> {
@@ -445,7 +459,16 @@ pub fn run_logged(out: &str, cmd: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::View;
+    use super::{View, unit_state_running};
+
+    #[test]
+    fn no_answer_from_systemd_is_not_the_end_of_a_unit() {
+        assert_eq!(unit_state_running("active\n"), Some(true));
+        assert_eq!(unit_state_running("inactive\n"), Some(false));
+        assert_eq!(unit_state_running("failed"), Some(false));
+        assert_eq!(unit_state_running(""), None);
+        assert_eq!(unit_state_running("unknown"), None);
+    }
 
     #[test]
     fn on_a_terminal_a_step_that_ends_replaces_its_running_line() {

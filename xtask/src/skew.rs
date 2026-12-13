@@ -96,6 +96,17 @@ fn scenario(
     let (_, out) = cli(work, &old.program, &["init", "--host", HOST], false)?;
     print!("{out}");
     let old_version = version_of(&old.program)?;
+    // The setup goes on as a unit if the view of it ended early: an older release took systemd
+    // re-executing itself in the middle of apt (needrestart) for the end of the update.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(900);
+    while std::time::Instant::now() < end
+        && matches!(
+            sh("systemctl is-active runyard-update.service")?.1.trim(),
+            "active" | "activating" | "deactivating" | ""
+        )
+    {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
     let (_, on_host) = sh("runyard --version")?;
     if on_host.trim() != old_version {
         // what the host's own records say about the failed setup
