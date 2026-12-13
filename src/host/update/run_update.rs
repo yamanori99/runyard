@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const UNIT: &str = "runyard-update.service";
 
@@ -111,11 +112,15 @@ fn follow(p: &Paths, host: &str, from: u64) -> Result<(), i32> {
     )
 }
 
+/// How long a unit must be seen ended before the view takes it as the end.
+const SETTLE: Duration = Duration::from_secs(10);
+
 /// Show `out` from byte `from` on while `unit` runs; on a signal print `closed` and return
 /// Err(130) (the unit goes on).
 pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Result<(), i32> {
     crate::host::guard_signals();
     let mut view = View::new(std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    let mut gone_since: Option<Instant> = None;
     loop {
         let alive = unit_running(unit);
         if let Ok(mut f) = fs::File::open(out) {
@@ -135,7 +140,11 @@ pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Resul
             say(closed);
             return Err(130);
         }
-        if !alive {
+        // While systemd re-executes itself (a package's postinst during apt), it can say for a
+        // moment that a running unit is inactive: the end counts once it has held for a while.
+        if alive {
+            gone_since = None;
+        } else if gone_since.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
             print!("{}", view.end());
             return Ok(());
         }

@@ -98,13 +98,20 @@ fn scenario(
     let old_version = version_of(&old.program)?;
     // The setup goes on as a unit if the view of it ended early: an older release took systemd
     // re-executing itself in the middle of apt (needrestart) for the end of the update.
+    // While systemd re-executes, a running unit can read as inactive for a moment: the setup
+    // counts as ended once it has read so for 10 s.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(900);
-    while std::time::Instant::now() < end
-        && matches!(
-            sh("systemctl is-active runyard-update.service")?.1.trim(),
-            "active" | "activating" | "deactivating" | ""
-        )
-    {
+    let mut gone = 0;
+    while gone < 5 && std::time::Instant::now() < end {
+        let (_, said) = sh("systemctl is-active runyard-update.service")?;
+        if matches!(
+            said.trim(),
+            "active" | "activating" | "deactivating" | "reloading" | ""
+        ) {
+            gone = 0;
+        } else {
+            gone += 1;
+        }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
     let (_, on_host) = sh("runyard --version")?;
