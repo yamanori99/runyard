@@ -668,10 +668,14 @@ exit 0"#,
     assert!(calls.contains("api.github.com/meta"), "{calls}");
     let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
     assert!(
-        last.contains("ssh -t -- host-a sudo bash /opt/runyard/src/host/run-update.sh"),
+        last.contains("ssh -t -- host-a sudo sh -c \"bash /opt/runyard/src/host/run-update.sh"),
         "{calls}"
     );
-    assert!(last.contains("sudo runyard doctor"), "{calls}");
+    // doctor runs in the same sudo: the password is asked once, however long the update waits
+    assert!(
+        last.contains("; echo; runyard doctor || exit 91\"") && last.matches("sudo").count() == 1,
+        "{calls}"
+    );
     assert!(
         !last.contains(" -A "),
         "agent forwarding must be limited to the git step: {last}"
@@ -984,7 +988,7 @@ fn update_host_drains_through_bootstrap_when_changed() {
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
     assert!(
-        last.contains("run-update.sh") && last.contains(" --force --drain-timeout 600 && "),
+        last.contains("run-update.sh") && last.contains(" --force --drain-timeout 600 || exit 90"),
         "{calls}"
     );
     // --full runs bootstrap even when the host is current
