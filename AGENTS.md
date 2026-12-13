@@ -11,6 +11,7 @@ For coding agents and people changing runyard. Short on purpose: the design is i
 
 ## Rules
 
+- **Linux and macOS.** The program uses Unix-only APIs. On Windows, develop in WSL2 (Ubuntu). The repository keeps LF line endings (`.gitattributes`).
 - **English** in everything in the repository.
 - **Rust, not shell.** Shell is only for the entry points that run before the program exists (`install.sh`, `host/bootstrap.sh`, `host/install-cli.sh`, `host/run-update.sh`) and one-line wrappers where a file must be a script.
 - **No panics in the program.** `unwrap`, `expect`, `panic!` and indexing are denied (`src/lib.rs`). Failures are `Result` values that say what went wrong and why. Settings are read strictly, and unknown keys are refused.

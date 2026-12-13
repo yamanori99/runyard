@@ -167,7 +167,7 @@ GitHub announced a per-minute charge for self-hosted runners in private reposito
 
 ## Development
 
-runyard is a Rust workspace; `cargo test` drives the built program against stand-ins of `systemctl`, `gh` and the like ([docs/testing.md](docs/testing.md)).
+runyard is a Rust workspace; `cargo test` drives the built program against stand-ins of `systemctl`, `gh` and the like ([docs/testing.md](docs/testing.md)). It builds on Linux and macOS. On Windows, work in WSL2: the program uses Unix-only APIs, and the hosts it manages are Linux.
 
 ```sh
 cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings
