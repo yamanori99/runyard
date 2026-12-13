@@ -1,7 +1,7 @@
 //! Demand: which repositories have jobs queued for this host's runners, so that seats go where
 //! work waits (runyard-master, master.rs, and the seat queue, seats.rs).
 //!
-//! Every POLL seconds (15) runyard-master asks GitHub, for each repository with runners here, for
+//! Every POLL seconds (15) runyard-scout asks GitHub, for each repository with runners here, for
 //! its queued and in-progress workflow runs and their queued jobs, and counts the jobs that this
 //! host's runners of that repository could take (their labels are all among the runners'). The
 //! answer goes to /run/runyard-seats/demand.json, which the seat queue and `status` read.
@@ -17,6 +17,7 @@
 //! standard input (`--config -`).
 
 use crate::sys::Conf;
+use runyard_scheduler::fresh::Fresh;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -160,7 +161,7 @@ pub fn read_token(dir: &Path, owner: &str) -> Result<String, ApiError> {
 pub struct Curl {
     pub dir: PathBuf,
     /// No request is started after this: the rest of a look waits for the next one (each request
-    /// takes at most 10 s, so a look ends by the deadline plus 10 s; runyard-master's watchdog).
+    /// takes at most 10 s, so a look ends by the deadline plus 10 s; runyard-scout's watchdog).
     pub until: Option<std::time::Instant>,
 }
 
@@ -492,7 +493,7 @@ pub fn need_of(api: &dyn Api, s: &Served, now: i64) -> Result<Need, ApiError> {
     Ok(need)
 }
 
-/// What runyard-master last learned, for the seat queue and status.
+/// What runyard-scout last learned, for the seat queue and status.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     /// Unix time of the look.
@@ -533,10 +534,15 @@ pub struct State {
 pub const FRESH_SECS: i64 = 90;
 
 impl State {
-    /// The demand per group, if it is known and fresh.
-    pub fn fresh(&self, now: i64) -> Option<&BTreeMap<String, Need>> {
-        (self.fallback.is_none() && now - self.at <= FRESH_SECS && now >= self.at - 5)
-            .then_some(&self.groups)
+    /// The demand per group, if it is known and fresh: the only way the seats get a demand to
+    /// decide on (runyard_scheduler::fresh::Fresh).
+    pub fn fresh(&self, now: i64) -> Option<Fresh<BTreeMap<String, Need>>> {
+        if self.fallback.is_some() || now < self.at - 5 {
+            return None;
+        }
+        let age = u64::try_from(now - self.at).unwrap_or(0);
+        runyard_scheduler::fresh::classify(Some((self.groups.clone(), age)), FRESH_SECS as u64)
+            .fresh()
     }
 }
 
@@ -833,10 +839,10 @@ pub fn interval(poll: f64, repos: usize) -> f64 {
     poll.max((repos as f64 * 2.4).min((FRESH_SECS - 10) as f64))
 }
 
-/// Where runyard-master writes the time (Unix seconds) it started: a look older than that is
-/// from before it, and is not a sign of a stuck runyard-master while its first look runs.
+/// Where runyard-scout writes the time (Unix seconds) it started: a look older than that is
+/// from before it, and is not a sign of a stuck runyard-scout while its first look runs.
 pub fn started_path() -> PathBuf {
-    super::seats::dir().join("master.started")
+    super::seats::dir().join("scout.started")
 }
 
 pub fn mark_started(path: &Path, epoch: i64) {
@@ -849,12 +855,12 @@ pub fn load_started(path: &Path) -> Option<i64> {
 
 /// How seats are given, in one line, and whether that needs a look (a token GitHub refuses, or
 /// no look for a while). A missing token is not a problem: turns are the default. `started`:
-/// when runyard-master started (started_path); right after a start, its first look at GitHub
+/// when runyard-scout started (started_path); right after a start, its first look at GitHub
 /// may still run (the network check comes first), and an older look is no problem then.
 pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, bool) {
     let Some(st) = st else {
         return (
-            "by turns: an idle runner gives its seat up after 30 s (runyard-master has not asked GitHub for queued jobs yet)".into(),
+            "by turns: an idle runner gives its seat up after 30 s (runyard-scout has not asked GitHub for queued jobs yet)".into(),
             false,
         );
     };
@@ -872,7 +878,7 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
         if let Some(s) = started.filter(|s| st.at < *s && now >= *s && now - s <= FRESH_SECS) {
             return (
                 format!(
-                    "by turns until runyard-master's first look at queued jobs (it started {} s ago; the last look, {age} s old, is from before)",
+                    "by turns until runyard-scout's first look at queued jobs (it started {} s ago; the last look, {age} s old, is from before)",
                     now - s
                 ),
                 false,
@@ -880,7 +886,7 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
         }
         return (
             format!(
-                "by turns: the last look at queued jobs is {age} s old (is runyard-master.service running?)"
+                "by turns: the last look at queued jobs is {age} s old (is runyard-scout.service running?)"
             ),
             true,
         );
@@ -1290,13 +1296,10 @@ mod tests {
             at: 100,
             ..State::default()
         };
-        // stale, and runyard-master has not started since: something is wrong
+        // stale, and runyard-scout has not started since: something is wrong
         let (line, problem) = summary(Some(&st), 100 + FRESH_SECS + 1000, None);
         assert!(problem, "{line}");
-        assert!(
-            line.contains("is runyard-master.service running?"),
-            "{line}"
-        );
+        assert!(line.contains("is runyard-scout.service running?"), "{line}");
         let (_, problem) = summary(Some(&st), 1200, Some(50));
         assert!(problem);
         // it started 10 s ago, after that look: its first look may still run
@@ -1309,7 +1312,7 @@ mod tests {
         // a load of what mark_started wrote
         let d = std::env::temp_dir().join(format!("runyard-started-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&d);
-        let f = d.join("master.started");
+        let f = d.join("scout.started");
         mark_started(&f, 1190);
         assert_eq!(load_started(&f), Some(1190));
         assert_eq!(load_started(&d.join("none")), None);

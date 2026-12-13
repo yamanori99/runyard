@@ -1,7 +1,7 @@
 //! `cargo xtask systemd-test`: runyard against the real systemd of the runner hosts (Ubuntu
 //! 26.04, systemd 259) in a Docker container with systemd as PID 1. Stand-in runner units
 //! (`sleep infinity` as their own users) take the place of GitHub's runner, and a stand-in GitHub
-//! API served from here answers runyard-master. What this covers and what it does not is listed in
+//! API served from here answers runyard-scout. What this covers and what it does not is listed in
 //! docs/testing.md.
 //!
 //! Needs Docker with privileged containers. The image is built from tests/systemd/Dockerfile.
@@ -520,27 +520,40 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     } else {
         return Err(format!("the network check did not pass:\n{out}\n{lists}"));
     }
-    // a failure left by an older release (as after an update): runyard-master, once started, must
+    // a failure left by an older release (as after an update): runyard-scout, once started, must
     // not keep it for its 10 minutes
     if c.enforced {
         must("echo 'fail left by an older release' > /run/runyard-seats/network")?;
     }
-    // runyard-master, from the test build so that it may talk to the stand-in GitHub
+    // runyard-master and runyard-scout, from the test build so that scout may talk to the
+    // stand-in GitHub; scout asks GitHub and checks the network, master reads what scout wrote
+    let unit = |exec: &str, env: &str| {
+        format!(
+            "[Service]\\nType=notify\\nNotifyAccess=main\\nWatchdogSec=15s\\nRestart=always\\nRestartSec=1\\nExecStart=/root/runyard host {exec}\\nEnvironment=RUNYARD_TESTING=1 {env}\\n"
+        )
+    };
     must(&format!(
-        "printf '[Service]\\nType=notify\\nNotifyAccess=main\\nWatchdogSec=15s\\nRestart=always\\nRestartSec=1\\nExecStart=/root/runyard host master\\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_SEAT_DWELL=5 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}\\n' > /etc/systemd/system/runyard-master.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-master.service",
-        // where the lists do not hold, the state was set by hand above: keep runyard-master
-        // from checking again during the test
-        if c.enforced {
-            ""
-        } else {
-            " RUNYARD_NETWORK_POLL=86400"
-        }
+        "printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-scout.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-scout.service runyard-master.service",
+        unit("master", "RUNYARD_SEAT_DWELL=5"),
+        unit(
+            "scout",
+            &format!(
+                "RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}",
+                // where the lists do not hold, the state was set by hand above: keep scout from
+                // checking again during the test
+                if c.enforced {
+                    ""
+                } else {
+                    " RUNYARD_NETWORK_POLL=86400"
+                }
+            )
+        ),
     ))?;
     if c.enforced {
-        wait_for("runyard-master checks the network again", 20, &mut || {
+        wait_for("runyard-scout checks the network again", 20, &mut || {
             Ok(must("cat /run/runyard-seats/network")?.starts_with("ok"))
         })?;
-        c.ok("runyard-master checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
+        c.ok("runyard-scout checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
     }
     // Type=notify and the watchdog: it said it is ready and pings; stuck (SIGSTOP), it is
     // stopped and started again by systemd without anyone looking
@@ -782,10 +795,10 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         return Err(format!("status does not show the share of a job:\n{st}"));
     }
     c.ok("a runner that takes a seat gets (memory - reserve) / seats as its protected share (MemoryLow), may grow to memory - reserve (MemoryMax, MemoryHigh between the two), a quarter of the share in swap, the same I/O weight and task limit as every runner; status shows it");
-    wait_for("runyard-master asked the stand-in GitHub", 20, &mut || {
+    wait_for("runyard-scout asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
-    c.ok("runyard-master asks GitHub with the owner's read token from /etc/runyard/tokens");
+    c.ok("runyard-scout asks GitHub with the owner's read token from /etc/runyard/tokens");
     wait_for("status shows seats by demand", 30, &mut || {
         Ok(must("runyard status")?.contains("seats: to the repositories whose jobs are queued"))
     })?;
@@ -859,9 +872,9 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if running()? != held {
         return Err("seats moved for a repository with no runner here".into());
     }
-    let log = must("journalctl -u runyard-master.service -o cat --no-pager")?;
+    let log = must("journalctl -u runyard-scout.service -o cat --no-pager")?;
     if !log.contains(&format!("jobs of {UNSERVED} wait for runners like these")) {
-        return Err(format!("runyard-master did not log {UNSERVED}:\n{log}"));
+        return Err(format!("runyard-scout did not log {UNSERVED}:\n{log}"));
     }
     if must("runyard status")?.contains("acme/archived") {
         return Err("an archived repository was looked at".into());
@@ -1528,7 +1541,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
     }
     wait_for(
         "status counts the organization's queued job",
-        // after the missing token, runyard-master asks again after 60 s
+        // after the missing token, runyard-scout asks again after 60 s
         90,
         &mut || Ok(must("runyard status")?.contains(&format!("{ORG} (organization) 1 queued"))),
     )

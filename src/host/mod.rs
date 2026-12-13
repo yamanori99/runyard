@@ -8,6 +8,7 @@ pub mod embedded;
 pub mod master;
 pub mod observe;
 pub mod runner;
+pub mod scout;
 pub mod sync_job;
 pub mod update;
 

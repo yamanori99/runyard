@@ -2,9 +2,15 @@
 //! simulated runs over arbitrary workloads.
 
 use proptest::prelude::*;
+use runyard_scheduler::fresh::{Fresh, classify};
 use runyard_scheduler::seats::{self, Decision, Look, Need, Seat};
 use runyard_scheduler::sim;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The demand as runyard-master gets it: fresh, as scout wrote it a moment ago.
+fn fresh(d: &Option<BTreeMap<String, Need>>) -> Option<Fresh<BTreeMap<String, Need>>> {
+    d.clone().and_then(|d| classify(Some((d, 0)), 0).fresh())
+}
 
 /// A host: runners of up to 4 repositories, each holding a seat or waiting, some started, some
 /// busy; a limit; and maybe a demand.
@@ -116,7 +122,7 @@ proptest! {
     /// up: a job is never cut.
     #[test]
     fn only_an_idle_holder_gives_its_seat_up(h in host()) {
-        if let Some(d) = seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell) {
+        if let Some(d) = seats::decide(&h.look(), h.limit, fresh(&h.demand).as_ref(), h.dwell) {
             let u = d.unit();
             prop_assert!(h.holders.iter().any(|s| s.unit == u), "{u} holds no seat");
             prop_assert!(h.started.contains(u), "{u} is not online yet");
@@ -128,7 +134,7 @@ proptest! {
     /// when every seat is taken and someone waits.
     #[test]
     fn a_seat_moves_only_for_a_reason(h in host()) {
-        match seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell) {
+        match seats::decide(&h.look(), h.limit, fresh(&h.demand).as_ref(), h.dwell) {
             Some(Decision::Shed { held, limit, .. }) => {
                 prop_assert!(held > limit);
                 prop_assert_eq!(held, h.holders.len());
@@ -171,7 +177,7 @@ proptest! {
         for (w, o) in h.waiters.iter().zip(off) {
             h.offline.insert(w.unit.clone(), o);
         }
-        if let Some(d) = seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell) {
+        if let Some(d) = seats::decide(&h.look(), h.limit, fresh(&h.demand).as_ref(), h.dwell) {
             let u = d.unit();
             prop_assert!(h.started.contains(u) && !h.busy.contains(u), "{u} is not idle");
             if let Decision::Keepalive { to, .. } = &d {
@@ -187,7 +193,7 @@ proptest! {
                 }
             } else {
                 prop_assert!(h.offline.values().all(|o| *o < seats::KEEPALIVE) || h.holders.len() > h.limit
-                    || seats::keepalive(&h.look(), h.demand.as_ref(), h.dwell).is_none());
+                    || seats::keepalive(&h.look(), fresh(&h.demand).as_ref(), h.dwell).is_none());
             }
         }
     }
@@ -198,22 +204,34 @@ proptest! {
     fn nothing_queued_moves_nothing(mut h in host()) {
         let quiet: BTreeMap<String, Need> = (0..4).map(|r| (group(r), Need::default())).collect();
         h.demand = Some(quiet);
-        let d = seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell);
+        let d = seats::decide(&h.look(), h.limit, fresh(&h.demand).as_ref(), h.dwell);
         prop_assert!(d.is_none() || matches!(d, Some(Decision::Shed { .. })), "{d:?}");
+    }
+
+    /// A demand too old to act on is no demand: the decision is the one without it (seats by
+    /// turns), never one that moves a seat because of what was queued back then.
+    #[test]
+    fn a_stale_demand_decides_nothing(h in host(), late in 1u64..100_000) {
+        let stale = h.demand.clone().and_then(|d| classify(Some((d, 90 + late)), 90).fresh());
+        prop_assert!(stale.is_none());
+        prop_assert_eq!(
+            seats::decide(&h.look(), h.limit, stale.as_ref(), h.dwell),
+            seats::decide(&h.look(), h.limit, None, h.dwell)
+        );
     }
 
     /// The ranking is an order of exactly the waiters, and the same host gives the same answer.
     #[test]
     fn ranking_is_a_permutation_and_decisions_repeat(h in host()) {
-        let order = seats::ranked(&h.waiters, &h.holders, h.demand.as_ref());
+        let order = seats::ranked(&h.waiters, &h.holders, fresh(&h.demand).as_ref());
         let mut a: Vec<&str> = order.iter().map(String::as_str).collect();
         let mut b: Vec<&str> = h.waiters.iter().map(|s| s.unit.as_str()).collect();
         a.sort_unstable();
         b.sort_unstable();
         prop_assert_eq!(a, b);
         prop_assert_eq!(
-            seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell),
-            seats::decide(&h.look(), h.limit, h.demand.as_ref(), h.dwell)
+            seats::decide(&h.look(), h.limit, fresh(&h.demand).as_ref(), h.dwell),
+            seats::decide(&h.look(), h.limit, fresh(&h.demand).as_ref(), h.dwell)
         );
     }
 }

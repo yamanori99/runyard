@@ -25,6 +25,10 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-master.service"),
     ),
     (
+        "runyard-scout.service",
+        include_str!("../../host/systemd/runyard-scout.service"),
+    ),
+    (
         "runyard-cleanup.service",
         include_str!("../../host/systemd/runyard-cleanup.service"),
     ),
@@ -78,6 +82,7 @@ pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-os-update.timer", "runyard-os-update.sh"),
     ("runyard-runner-update.timer", "runyard-runner-update.sh"),
     ("runyard-master.service", "runyard-master.sh"),
+    ("runyard-scout.service", "runyard-scout.sh"),
 ];
 
 /// The units 0.21 renamed (runyard-runner-follow became runyard-runner-update): (file name,

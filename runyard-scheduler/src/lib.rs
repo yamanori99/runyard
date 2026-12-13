@@ -23,6 +23,7 @@
 //! - [`memory`]: what a job may use of the host's memory.
 //! - [`disk`]: whether the disk has room for another job.
 //! - [`cpu`]: whether the jobs wait so much for CPU that no other job should start.
+//! - [`fresh`]: how old an input from another process may be before it is not acted on.
 //! - [`inventory`]: what runs on a host, against what is expected there, and over time.
 //! - [`threads`]: how many threads a job's tools use by default.
 //! - [`sim`]: a simulator of one host, to compare policies on the same workload and to check
@@ -30,6 +31,7 @@
 
 pub mod cpu;
 pub mod disk;
+pub mod fresh;
 pub mod inventory;
 pub mod memory;
 pub mod seats;

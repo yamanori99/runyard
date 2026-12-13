@@ -79,21 +79,16 @@ pub fn enabled(conf: &sys::Conf) -> Option<u32> {
 }
 
 /// What the loop remembers between looks: when each online runner was last seen busy, and the
-/// demand (demand.rs) with when to ask GitHub again.
+/// demand runyard-scout last wrote (demand.rs; read again at every look).
 #[derive(Default)]
 pub struct Turns {
     last_busy: BTreeMap<String, f64>,
-    next_look: f64,
     demand: Option<demand::State>,
-    /// The repositories of organizations' runner groups.
-    groups: demand::GroupCache,
     /// The jobs' memory (M2-M4).
     memory: self::share::Watch,
     /// Why no runner was started for a free seat at the last look, and when that was said: said
     /// again when the kind of reason changes (memory, disk, network), or after 10 minutes.
     held_back: Option<(String, f64)>,
-    /// When to try the network access lists again (uptime).
-    next_network: f64,
     /// The cgroup directories of the runner units seen running (job_cgroup.rs).
     cgroups: BTreeMap<String, PathBuf>,
     /// CPU admission (runyard_scheduler::cpu).
@@ -102,174 +97,6 @@ pub struct Turns {
     running: BTreeMap<String, self::job_sizes::Running>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
     leftover_since: BTreeMap<String, f64>,
-    /// The running jobs not yet confirmed on GitHub (job_link.rs): when to ask again, how often
-    /// asked.
-    unconfirmed: BTreeMap<String, (f64, u32)>,
-    /// Queued jobs already named in the journal as waiting too long (their URLs).
-    stuck_said: BTreeSet<String>,
-}
-
-/// A queued job that has waited this long while a runner of its repository is online here is
-/// named in the journal (seconds).
-const STUCK_SECS: u64 = 600;
-
-/// Name in the journal, once each, the queued jobs that wait too long: with a runner of their
-/// repository online and idle here (GitHub handed the job to another runner, one that is gone or
-/// offline, and waits for it), or with none online (and why not).
-fn stuck_jobs(t: &mut Turns, out: &mut dyn Out) {
-    let Some(st) = t.demand.as_ref().filter(|s| s.fallback.is_none()) else {
-        return;
-    };
-    let d = seats::dir();
-    let states = seats::unit_states();
-    let holders = seats::holders(&d, &states);
-    let held_back = fs::read_to_string(d.join("held-back")).unwrap_or_default();
-    let mut queued_now = BTreeSet::new();
-    for (group, need) in &st.groups {
-        let repo = st
-            .repos
-            .get(group)
-            .cloned()
-            .unwrap_or_else(|| group.clone());
-        let online: Vec<&String> = holders
-            .iter()
-            .map(|(u, _)| u)
-            .filter(|u| seats::group(u) == *group)
-            .collect();
-        for j in &need.jobs {
-            queued_now.insert(j.url.clone());
-            if j.waited < STUCK_SECS || t.stuck_said.contains(&j.url) {
-                continue;
-            }
-            let idle: Vec<&&String> = online.iter().filter(|u| !drain::busy_now(u)).collect();
-            let m = j.waited / 60;
-            out.line(&match (idle.first(), online.is_empty()) {
-                (Some(u), _) => format!(
-                    "{repo}: job {} has waited {m} min while {u} is online and idle: GitHub handed it to a runner that went offline or ended, and waits for that one",
-                    j.url
-                ),
-                (None, true) => format!(
-                    "{repo}: job {} has waited {m} min with no runner of it online here: {}",
-                    j.url,
-                    held_back.split_once(' ').map(|x| x.1.trim()).filter(|w| !w.is_empty()).unwrap_or("its runners wait for a seat")
-                ),
-                (None, false) => format!(
-                    "{repo}: job {} has waited {m} min; the runners of it here are busy",
-                    j.url
-                ),
-            });
-            t.stuck_said.insert(j.url.clone());
-        }
-    }
-    t.stuck_said.retain(|u| queued_now.contains(u));
-}
-
-/// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
-/// rate limit is used up, after 10 minutes; after another error, after a minute). Not while an
-/// update or OS maintenance runs.
-pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
-    let now = crate::host::uptime();
-    // also during an update: only a read, and status should not show a stale queue
-    if now < t.next_look {
-        return;
-    }
-    let poll = crate::host::secs_or("RUNYARD_DEMAND_POLL", 15.0);
-    let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-    let served = demand::served(&p.records, &conf);
-    let api = demand::Curl {
-        dir: demand::tokens_dir(),
-        // a look at GitHub holds up the seats; it is cut at a minute (the watchdog)
-        until: Some(std::time::Instant::now() + std::time::Duration::from_secs(50)),
-    };
-    let epoch = demand::now_epoch();
-    let group_secs = crate::host::secs_or("RUNYARD_GROUP_POLL", demand::GROUP_SECS as f64) as i64;
-    t.groups
-        .0
-        .retain(|_, (at, _, _)| epoch - *at < group_secs && epoch >= *at);
-    let mut st = demand::look(&api, &served, &mut t.groups, epoch);
-    // repositories with queued jobs and no runner here: looked for less often, kept in between
-    let prev = t
-        .demand
-        .clone()
-        .or_else(|| demand::load(&demand::state_path()));
-    let unserved_every =
-        crate::host::secs_or("RUNYARD_UNSERVED_POLL", demand::UNSERVED_SECS as f64) as i64;
-    let limited = st
-        .fallback
-        .as_deref()
-        .is_some_and(|f| f.contains("rate limit"));
-    match prev {
-        Some(p)
-            if limited || (epoch - p.unserved_at < unserved_every && epoch >= p.unserved_at) =>
-        {
-            st.unserved = p.unserved;
-            st.unserved_at = p.unserved_at;
-            st.unserved_error = p.unserved_error;
-        }
-        _ => {
-            let owners = demand::token_owners(&api.dir);
-            let (u, err) = demand::look_unserved(
-                &api,
-                &owners,
-                &demand::served_repos(&served, &t.groups),
-                &demand::base_labels(&conf),
-                epoch,
-            );
-            let before: Vec<&String> = t
-                .demand
-                .as_ref()
-                .map(|d| d.unserved.keys().collect())
-                .unwrap_or_default();
-            for r in u.keys().filter(|r| !before.contains(r)) {
-                out.line(&format!(
-                    "jobs of {r} wait for runners like these, but it has none here: run `runyard sync` on your machine"
-                ));
-            }
-            st.unserved = u;
-            st.unserved_at = epoch;
-            st.unserved_error = err;
-        }
-    }
-    // repositories made public after their runners were registered: no seat for them
-    let prev_public = t.demand.as_ref().map(|d| (d.public.clone(), d.public_at));
-    match prev_public {
-        Some((p, at)) if limited || (epoch - at < demand::PUBLIC_SECS && epoch >= at) => {
-            st.public = p;
-            st.public_at = at;
-        }
-        before => {
-            let before = before.map(|b| b.0).unwrap_or_default();
-            st.public = demand::look_public(&api, &served, &before);
-            st.public_at = epoch;
-            for r in st
-                .public
-                .values()
-                .filter(|r| !before.values().any(|b| b == *r))
-            {
-                out.line(&format!(
-                    "{r} is public: its runners get no seat. Run `runyard sync` on your machine to remove them"
-                ));
-            }
-        }
-    }
-    t.next_look = now
-        + match st.fallback.as_deref() {
-            None => demand::interval(poll, demand::repos_asked(&served, &t.groups)),
-            Some(f) if f.contains("rate limit") => 600.0,
-            Some(_) => poll.max(60.0),
-        };
-    let before = t.demand.as_ref().and_then(|d| d.fallback.clone());
-    if before != st.fallback {
-        match &st.fallback {
-            Some(f) => out.line(&format!(
-                "seats go by turns (an idle runner gives its seat up after 30 s): {f}"
-            )),
-            None => out.line("seats go to the repositories whose jobs are queued (asked GitHub)"),
-        }
-    }
-    demand::save(&demand::state_path(), &st);
-    t.demand = Some(st);
-    stuck_jobs(t, out);
 }
 
 /// One look at the host: give a turn to a waiting runner if every seat is taken.
@@ -328,11 +155,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         &active,
         demand::now_epoch(),
     );
-    let known = t
-        .demand
-        .as_ref()
-        .and_then(|s| s.fresh(demand::now_epoch()))
-        .cloned();
+    let known = t.demand.as_ref().and_then(|s| s.fresh(demand::now_epoch()));
     // runners of a repository that is public now: an idle one goes on standby, none goes online
     let public: BTreeSet<String> = t
         .demand
@@ -500,38 +323,6 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
 }
 
-/// Try what jobs may reach after boot and every 10 minutes (subnets change with DHCP and Wi-Fi);
-/// runners go online only after a check passed. Not while an update or OS maintenance runs.
-fn network(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
-    let now = crate::host::uptime();
-    let before = self::network::state();
-    if before == self::network::State::Ok && t.next_network == 0.0 {
-        // a check since boot passed (the state is under /run): the next one in its time. One that
-        // failed, perhaps by an older release before an update restarted this, is tried again now
-        t.next_network = now + crate::host::secs_or("RUNYARD_NETWORK_POLL", 600.0);
-        return;
-    }
-    if (before != self::network::State::Unknown && now < t.next_network) || maintenance(p) {
-        return;
-    }
-    let after = self::network::check(p, out);
-    if before != after {
-        match &after {
-            self::network::State::Ok => {
-                out.line("network: jobs reach the internet, not the LAN (checked)")
-            }
-            self::network::State::Fail(e) => out.line(&format!("network: {e}")),
-            self::network::State::Unknown => {}
-        }
-    }
-    // after a failure sooner: a network that comes up late (Wi-Fi) should not keep CI off long
-    let wait = match after {
-        self::network::State::Ok => crate::host::secs_or("RUNYARD_NETWORK_POLL", 600.0),
-        _ => 60.0,
-    };
-    t.next_network = now + wait;
-}
-
 /// Every running runner's job apart from its listener (job_cgroup.rs), seats or not. Also during an
 /// update or OS maintenance: the jobs a drain waits for still run (a unit it stopped is no longer
 /// active and is left alone).
@@ -579,7 +370,12 @@ struct QueuePlan<'a> {
 }
 
 impl<'a> QueuePlan<'a> {
-    fn new(p: &Paths, conf: &sys::Conf, known: Option<&'a BTreeMap<String, demand::Need>>) -> Self {
+    fn new(
+        p: &Paths,
+        conf: &sys::Conf,
+        known: Option<&'a runyard_scheduler::fresh::Fresh<BTreeMap<String, demand::Need>>>,
+    ) -> Self {
+        let known = known.map(|k| &**k);
         let q = match (known, self::share::of_host(conf).budget) {
             (Some(k), Some(budget)) if k.values().any(|n| !n.names.is_empty()) => Some(
                 self::job_sizes::Queue::new(self::job_sizes::load(&p.var_lib), budget, k),
@@ -688,7 +484,6 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
             {
                 r.series.add(now, l);
             }
-            identify(t, u, out);
         }
     }
     let ended: Vec<String> = t
@@ -703,7 +498,6 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
     for u in ended {
         let _ = fs::remove_file(job_sizes::expect_file(&u));
         crate::host::clerk::job_link::forget(&u);
-        t.unconfirmed.remove(&u);
         t.leftover_since.insert(u.clone(), crate::host::uptime());
         if let Some(r) = t.running.remove(&u)
             && let Some(k) = r.key
@@ -726,52 +520,6 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
     }
     if changed && let Some(b) = &book {
         job_sizes::save(&p.var_lib, b);
-    }
-}
-
-/// Find which GitHub job `u` runs (job_link.rs), for status and the journal: the run as soon as the
-/// job-started hook noted it, the job once GitHub confirms it. Asked again every 30 s, at most 10
-/// times; a job that stays unconfirmed is shown with its run's address.
-fn identify(t: &mut Turns, u: &str, out: &mut dyn Out) {
-    use crate::host::clerk::job_link::{self, Found};
-    if !t.unconfirmed.contains_key(u) && job_link::load(u).is_some() {
-        return;
-    }
-    let now = crate::host::uptime();
-    let (next, tries) = t.unconfirmed.get(u).copied().unwrap_or((now, 0));
-    if now < next || tries >= 10 {
-        return;
-    }
-    let api = demand::Curl {
-        dir: demand::tokens_dir(),
-        // one request (10 s at most), well within the watchdog
-        until: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
-    };
-    let name = self::job_sizes::running_job(u);
-    match job_link::resolve(u, &api, &crate::host::hostname(), name) {
-        Found::Job(j) => {
-            t.unconfirmed.remove(u);
-            out.line(&format!(
-                "{u}: runs \"{}\": {}",
-                j.name.as_deref().unwrap_or("?"),
-                j.url()
-            ));
-            job_link::save(u, &j);
-        }
-        Found::Run(j, why) => {
-            if tries == 0 {
-                out.line(&format!(
-                    "{u}: runs a job of {}; which job is not confirmed yet ({why})",
-                    j.run_url()
-                ));
-            }
-            job_link::save(u, &j);
-            t.unconfirmed.insert(u.to_string(), (now + 30.0, tries + 1));
-        }
-        // the hook may not have run yet: soon again
-        Found::NoHint => {
-            t.unconfirmed.insert(u.to_string(), (now + 5.0, tries + 1));
-        }
     }
 }
 
@@ -868,7 +616,6 @@ pub fn main(once: bool) -> i32 {
     let mut out = crate::host::update::timers::Prefixed("runyard-master: ");
     let mut turns = Turns::default();
     crate::host::clerk::job_link::forget_all();
-    demand::mark_started(&demand::started_path(), demand::now_epoch());
     // Type=notify: systemd counts the service started once this is said, and restarts it when
     // the pings stop (WatchdogSec): a loop stuck anywhere, not only one that ended. Outside
     // systemd (no NOTIFY_SOCKET) these do nothing.
@@ -883,12 +630,9 @@ pub fn main(once: bool) -> i32 {
             }
             guarded_at = Some(crate::host::uptime());
         }
-        // a ping after every stage: each is bounded (the network check, GitHub) well below
-        // WatchdogSec, so a missing ping means a stage that hangs
-        network(&p, &mut turns, &mut out);
-        alive();
-        refresh_demand(&p, &mut turns, &mut out);
-        alive();
+        // what runyard-scout found out: a look too old counts as none (State::fresh)
+        turns.demand = demand::load(&demand::state_path());
+        // a ping after every stage: a missing ping means a stage that hangs
         step(&p, &mut turns, &mut out);
         alive();
         split(&p, &mut turns);
@@ -911,37 +655,42 @@ fn alive() {
 /// - runyard-master is the only one that starts runners on standby. If it is not running (it
 ///   failed past its restarts, or was stopped and the host is not in maintenance), runners on
 ///   standby would stay offline: it is started again, and the journal says so.
-/// - Paused runners of before 0.8.0 while it is not running would stay offline: start them.
+/// - runyard-scout: without it the demand and the network check grow old, and runyard-master
+///   falls back to turns and, later, keeps runners offline. It is started again too.
 pub fn revive(p: &Paths, out: &mut dyn Out) {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-    let installed = sys::capture("systemctl", &["is-enabled", "runyard-master.service"]).ok;
-    if installed
-        && enabled(&conf).is_some()
-        && !maintenance(p)
-        && !sys::capture("systemctl", &["is-active", "-q", "runyard-master.service"]).ok
-    {
-        let state = sys::capture(
-            "systemctl",
-            &[
-                "show",
-                "-p",
-                "ActiveState",
-                "--value",
-                "runyard-master.service",
-            ],
-        )
-        .stdout
-        .trim()
-        .to_string();
-        let _ = sys::capture("systemctl", &["reset-failed", "runyard-master.service"]);
-        let started = sys::capture(
-            "systemctl",
-            &["--no-block", "start", "runyard-master.service"],
-        )
-        .ok;
+    if maintenance(p) {
+        return;
+    }
+    for (unit, needed, why) in [
+        (
+            "runyard-master.service",
+            enabled(&conf).is_some(),
+            "runners on standby go online only through it",
+        ),
+        (
+            "runyard-scout.service",
+            true,
+            "without it runyard-master knows no queued jobs and, after 15 minutes, no network check",
+        ),
+    ] {
+        let installed = sys::capture("systemctl", &["is-enabled", unit]).ok;
+        if !installed || !needed || sys::capture("systemctl", &["is-active", "-q", unit]).ok {
+            continue;
+        }
+        let state = sys::capture("systemctl", &["show", "-p", "ActiveState", "--value", unit])
+            .stdout
+            .trim()
+            .to_string();
+        let _ = sys::capture("systemctl", &["reset-failed", unit]);
+        let started = sys::capture("systemctl", &["--no-block", "start", unit]).ok;
         out.line(&format!(
-            "runyard-master.service was not running ({state}); {}: runners on standby go online only through it",
-            if started { "started it" } else { "could not start it" }
+            "{unit} was not running ({state}); {}: {why}",
+            if started {
+                "started it"
+            } else {
+                "could not start it"
+            }
         ));
     }
 }

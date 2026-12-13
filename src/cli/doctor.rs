@@ -678,7 +678,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
         let (how, problem) = crate::host::master::demand::summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
-            crate::host::master::demand::load_started(&host.p("/run/runyard-seats/master.started")),
+            crate::host::master::demand::load_started(&host.p("/run/runyard-seats/scout.started")),
         );
         chk.detail = format!(
             "at most {limit} runners online (one per job that may run); runyard-master.service active; seats go {how}"
