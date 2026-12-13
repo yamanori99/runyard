@@ -107,12 +107,12 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     t.groups
         .0
         .retain(|_, (at, _, _)| epoch - *at < group_secs && epoch >= *at);
-    let mut st = demand::look(&api, &served, &mut t.groups, epoch);
-    // repositories with queued jobs and no runner here: looked for less often, kept in between
     let prev = t
         .demand
         .clone()
         .or_else(|| demand::load(&demand::state_path()));
+    let mut st = demand::look(&api, &served, &mut t.groups, epoch, prev.as_ref());
+    // repositories with queued jobs and no runner here: looked for less often, kept in between
     let unserved_every =
         crate::host::secs_or("RUNYARD_UNSERVED_POLL", demand::UNSERVED_SECS as f64) as i64;
     let limited = st
