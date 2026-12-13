@@ -302,6 +302,25 @@ enum HostCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Install a build of runyard on this host: from GitHub (the newest of its channel, or the
+    /// one named) or from a directory your machine delivered it to; checked, then switched with
+    /// the runners drained and the version in use watching the new one.
+    Install {
+        /// vX.Y.Z or dev@<commit> (default: the newest build of the host's channel).
+        build: Option<String>,
+        /// Take the build from this directory instead of GitHub.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Install it even when it is older than what runs.
+        #[arg(long)]
+        allow_older: bool,
+        /// How long the update waits for running jobs, in seconds.
+        #[arg(long)]
+        job_wait: Option<u64>,
+        /// Run as the unit runyard-install and show its output.
+        #[arg(long)]
+        detach: bool,
+    },
     /// Stop the running sync after its current step.
     SyncCancel,
     /// As the runner user: copy bin/runsvc.sh to where the runner unit runs it.
@@ -893,6 +912,19 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
         HostCmd::FollowNow => host::update::follow::now(),
+        HostCmd::Install {
+            build,
+            from,
+            allow_older,
+            job_wait,
+            detach,
+        } => host::update::follow::install_main(host::update::follow::InstallOpts {
+            build,
+            from,
+            allow_older,
+            job_wait,
+            detach,
+        }),
         HostCmd::Supervise { new, token, args } => {
             host::update::supervise::main(&new, &token, &args)
         }

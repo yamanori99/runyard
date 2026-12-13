@@ -84,6 +84,13 @@ pub enum Build {
 }
 
 impl Build {
+    /// The build a token names (vX.Y.Z, or dev@<commit>), if it is one.
+    pub fn parse(token: &str) -> Option<Build> {
+        if let Some(c) = token.strip_prefix(&format!("{DEV_TAG}@")) {
+            return valid_commit(c).then(|| Build::Dev(c.to_string()));
+        }
+        valid_tag(token).then(|| Build::Release(token.to_string()))
+    }
     /// How install-cli.sh is told which build was delivered: vX.Y.Z, or dev@<commit>.
     pub fn token(&self) -> String {
         match self {
