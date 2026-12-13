@@ -1227,6 +1227,15 @@ fn wants_changes(o: &Opts) -> bool {
     o.apply || o.yes || std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
+/// How a host's part of a sync ended, as the last lines show it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    /// The view was closed; it goes on on the host.
+    Running,
+    Failed,
+}
+
 struct Live<'a> {
     spec: &'a HostSpec,
     state: HostState,
@@ -1454,6 +1463,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
 
     let mut code = 0;
     let mut live: Vec<Live> = vec![];
+    let mut unreached: Vec<String> = vec![];
     let mut newest = Newest::default();
     for h in chosen(&fleet, o) {
         println!();
@@ -1474,6 +1484,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Err(e) => {
                 println!("{}", st.bold(&h.name));
                 st.fail(&format!("{e}; this host is skipped"));
+                unreached.push(h.name.clone());
                 code = 1;
             }
         }
@@ -1702,6 +1713,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
 
     // Start a job on every host first, then show them: closing the view stops nothing.
     let mut started = vec![];
+    let mut results: Vec<(String, Outcome, String)> = vec![];
     for l in &live {
         let mut forget = vec![];
         for p in &l.state.pending {
@@ -1720,6 +1732,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             }
         }
         if l.plan.steps.is_empty() && forget.is_empty() {
+            results.push((l.spec.name.clone(), Outcome::Done, "as declared".into()));
             continue;
         }
         println!();
@@ -1731,7 +1744,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Ok(()) => started.push(l),
             Err(e) => {
                 st.fail(&format!("{}: {e}", l.spec.name));
-                code = 1;
+                results.push((l.spec.name.clone(), Outcome::Failed, e));
             }
         }
     }
@@ -1740,28 +1753,82 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         println!("{}", st.bold(&format!("{}: sync", l.spec.name)));
         let cmd = format!("{} host sync-follow", l.state.program());
         let s = Interactive::ssh(&l.spec.name, &cmd).status()?;
-        match s.code() {
-            Some(0) => {}
+        let n = l.plan.steps.len();
+        let runyard = l.plan.steps.iter().find_map(|x| match x {
+            Step::Update { to, .. } => Some(format!("runyard {}, ", to.token())),
+            _ => None,
+        });
+        let made = format!("{}{n} change(s)", runyard.unwrap_or_default());
+        results.push(match s.code() {
+            Some(0) => (l.spec.name.clone(), Outcome::Done, format!("{made} made")),
             // the view was closed; the sync goes on
-            Some(130) => {}
-            _ => code = 1,
-        }
+            Some(130) => (
+                l.spec.name.clone(),
+                Outcome::Running,
+                format!(
+                    "{made} under way on the host (runyard sync --host {} --follow)",
+                    l.spec.name
+                ),
+            ),
+            _ => (
+                l.spec.name.clone(),
+                Outcome::Failed,
+                "a step failed (above)".into(),
+            ),
+        });
     }
+    for h in unreached {
+        results.push((
+            h,
+            Outcome::Failed,
+            "not reached; nothing was changed there".into(),
+        ));
+    }
+    // One line a host, then the verdict.
     println!();
-    println!("The sync runs on the host to its end, also if you close this terminal.");
-    Ok(if code == 0 {
+    for (h, o, what) in &results {
+        let mark = match o {
+            Outcome::Done => st.green(if st.unicode { "✓" } else { "ok" }),
+            Outcome::Running => st.yellow(if st.unicode { "…" } else { ".." }),
+            Outcome::Failed => st.red(if st.unicode { "✗" } else { "XX" }),
+        };
+        println!("  {mark} {h}: {what}");
+    }
+    let not = |w: Outcome| {
+        results
+            .iter()
+            .filter(|(_, o, _)| *o == w)
+            .map(|(h, _, _)| h.as_str())
+            .collect::<Vec<_>>()
+    };
+    let (failed, running) = (not(Outcome::Failed), not(Outcome::Running));
+    Ok(if !failed.is_empty() || code != 0 {
         verdict(
             st,
-            true,
-            "the changes were made; runyard sync again shows anything left",
-            None,
+            false,
+            &format!(
+                "not as declared: {}",
+                if failed.is_empty() {
+                    "see above".to_string()
+                } else {
+                    failed.join(", ")
+                }
+            ),
+            Some("runyard sync again: it plans only what is left"),
+        )
+    } else if !running.is_empty() {
+        verdict(
+            st,
+            false,
+            &format!("still running on {}", running.join(", ")),
+            Some("runyard sync --follow"),
         )
     } else {
         verdict(
             st,
-            false,
-            "some changes failed (above)",
-            Some("runyard sync again: it plans only what is left"),
+            true,
+            &format!("{} host(s) as declared", results.len()),
+            None,
         )
     })
 }
