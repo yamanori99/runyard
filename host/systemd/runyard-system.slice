@@ -2,3 +2,8 @@
 [Unit]
 Description=runyard maintenance (runyard-master, runyard-wreck, timers)
 Before=slices.target
+
+[Slice]
+# runyard-master and its timers' services keep this much when the runners fill runyard.slice: the
+# kernel reclaims from the jobs first.
+MemoryMin=256M

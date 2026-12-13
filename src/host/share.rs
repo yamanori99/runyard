@@ -55,6 +55,47 @@ pub fn of_host(conf: &Conf) -> Share {
     compute(setting(conf), memory_total(), super::master::enabled(conf))
 }
 
+/// Keep the host up whatever the jobs do (runyard_sched::memory::slice_limits): runyard.slice, the
+/// parent of every runner and of runyard's own services, gets its limits when they are not
+/// already in force. Returned: what changed, for the journal (None: nothing to do, or it could
+/// not be changed; a failure is said).
+pub fn guard_host() -> Option<String> {
+    let want = rule::slice_properties(memory_total());
+    let shown = sys::capture(
+        "systemctl",
+        &[
+            "show",
+            "-p",
+            "MemoryMax",
+            "-p",
+            "MemorySwapMax",
+            "runyard.slice",
+        ],
+    );
+    if shown.ok && want.iter().all(|w| shown.stdout.lines().any(|l| l == w)) {
+        return None;
+    }
+    let mut args = vec!["set-property", "--runtime", "runyard.slice"];
+    args.extend(want.iter().map(String::as_str));
+    let r = sys::capture("systemctl", &args);
+    Some(if r.ok {
+        match rule::slice_limits(memory_total()) {
+            Some((max, swap)) => format!(
+                "runyard.slice (every runner and runyard's services) may use {:.1} GiB of the host's {:.1} GiB, {:.1} GiB of swap; the rest stays for the OS, whatever the jobs do",
+                max as f64 / GIB as f64,
+                memory_total() as f64 / GIB as f64,
+                swap as f64 / GIB as f64
+            ),
+            None => "runyard.slice: the host's memory is not known; no limit".into(),
+        }
+    } else {
+        format!(
+            "runyard.slice could not be limited, the host is not protected from its jobs: systemctl set-property: {}",
+            r.stderr.trim()
+        )
+    })
+}
+
 /// MemAvailable of this host in bytes (None if it cannot be read).
 pub fn memory_available() -> Option<u64> {
     let f = super::test_env("RUNYARD_MEMINFO").unwrap_or_else(|| "/proc/meminfo".into());

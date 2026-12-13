@@ -3,3 +3,9 @@
 [Unit]
 Description=runyard: runners and maintenance
 Before=slices.target
+
+[Slice]
+# The host stays up whatever the jobs do: runyard-master sets the exact limit when it starts (the
+# jobs' budget and room for runyard's services; at least 512 MiB stays outside for the OS, sshd and
+# systemd; src/host/share.rs guard_host). This is the limit until then, after a boot.
+MemoryMax=90%
