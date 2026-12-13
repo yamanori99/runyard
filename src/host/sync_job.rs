@@ -187,7 +187,7 @@ fn set_state(sp: &SyncPaths, text: &str) {
 }
 
 fn running() -> bool {
-    super::run_update::unit_running(UNIT)
+    crate::host::update::run_update::unit_running(UNIT)
 }
 
 /// One line about the sync of this host for `status`: what runs now, or how the last one ended.
@@ -213,7 +213,7 @@ pub fn summary() -> Option<String> {
 
 /// Registrations removed here that sync still has to delete on GitHub: (instance, url, name).
 pub fn deregister_pending() -> Vec<(String, String, String)> {
-    let dir = crate::admin::deregister_dir();
+    let dir = crate::cli::admin::deregister_dir();
     let mut v = vec![];
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -355,7 +355,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
 
 fn follow_here(host: &str) -> i32 {
     let sp = paths();
-    match super::run_update::follow_unit(
+    match crate::host::update::run_update::follow_unit(
         UNIT,
         &sp.out,
         0,
@@ -436,7 +436,7 @@ fn run_step(args: &[&str]) -> Option<i32> {
 
 fn instance_exists(p: &Paths, inst: &str) -> bool {
     p.records.join(format!("{inst}.json")).exists()
-        || super::instances::runner_root(p).is_ok_and(|r| r.join(inst).exists())
+        || crate::host::runner::instances::runner_root(p).is_ok_and(|r| r.join(inst).exists())
 }
 
 /// `host sync-run FILE`: the unit.
@@ -533,7 +533,7 @@ pub fn run(file: &Path) -> i32 {
                 }
             },
             JobStep::Forget { instance } => {
-                let f = crate::admin::deregister_dir().join(format!("{instance}.json"));
+                let f = crate::cli::admin::deregister_dir().join(format!("{instance}.json"));
                 let _ = fs::remove_file(&f);
                 say(&format!("forgot {}", crate::instance::display_of(instance)));
                 true
@@ -608,7 +608,7 @@ fn remove(
         }
         match run_step(&a) {
             Some(0) => return Ok(()),
-            Some(crate::admin::KEPT_BUSY) => {
+            Some(crate::cli::admin::KEPT_BUSY) => {
                 if !said {
                     say(&format!(
                         "{inst} is running a job; it is removed when the job has ended (waiting at most {} min)",

@@ -1,7 +1,8 @@
 //! The command line: arguments and what each command runs.
 
 use crate::{
-    admin, config, doctor, host, names, readtoken, remote, scratch, status, sync, sys, ui, update,
+    cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::sync, cli::update,
+    config, host, names, readtoken, sys, ui,
 };
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -690,7 +691,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             if host.is_fake() {
                 return Err("os-update cannot be used with --root".into());
             }
-            Ok(host::osupdate::main(host::osupdate::Opts {
+            Ok(host::update::osupdate::main(host::update::osupdate::Opts {
                 scheduled: false,
                 drain_timeout: Some(a.drain_timeout),
             }))
@@ -743,8 +744,8 @@ fn run(cli: Cli) -> Result<i32, String> {
 
 fn run_hook(what: HookCmd) -> i32 {
     match what {
-        HookCmd::JobStarted => host::hooks::job_started(),
-        HookCmd::JobCompleted => host::hooks::job_completed(),
+        HookCmd::JobStarted => host::clerk::hooks::job_started(),
+        HookCmd::JobCompleted => host::clerk::hooks::job_completed(),
         HookCmd::SeatTest => {
             if !host::testing() {
                 eprintln!("runyard: hook seat-test is for tests only");
@@ -752,7 +753,7 @@ fn run_hook(what: HookCmd) -> i32 {
             }
             let p = host::Paths::get();
             let conf = sys::Conf::parse(&std::fs::read_to_string(&p.conf).unwrap_or_default());
-            let r = host::hooks::seat_held(&conf);
+            let r = host::clerk::hooks::seat_held(&conf);
             match r {
                 Ok(()) => 0,
                 Err(e) => {
@@ -765,7 +766,7 @@ fn run_hook(what: HookCmd) -> i32 {
 }
 
 fn run_host(what: HostCmd) -> Result<i32, String> {
-    use host::{Out, Paths, Stdout, drain, release};
+    use host::{Out, Paths, Stdout, master::drain, update::release};
     if !host::testing() {
         // Host commands run as root: the programs they start are looked up in the system
         // directories only, whatever PATH the caller had.
@@ -778,7 +779,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             verbose,
             force,
             drain_timeout,
-        } => host::bootstrap::main(host::bootstrap::Opts {
+        } => host::update::bootstrap::main(host::update::bootstrap::Opts {
             verbose,
             force,
             drain_timeout,
@@ -792,7 +793,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             color,
             utf8,
             args,
-        } => host::run_update::main(host::run_update::Opts {
+        } => host::update::run_update::main(host::update::run_update::Opts {
             follow,
             cancel,
             detach,
@@ -801,7 +802,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             utf8,
             args,
         }),
-        HostCmd::RunLogged { out, cmd } => host::run_update::run_logged(&out, &cmd),
+        HostCmd::RunLogged { out, cmd } => host::update::run_update::run_logged(&out, &cmd),
         HostCmd::Drain { timeout, force } => {
             host::guard_signals();
             match drain::drain_all(&p, timeout, force, "", &mut Stdout) {
@@ -813,15 +814,15 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             Ok(()) => 0,
             Err(_) => 1,
         },
-        HostCmd::Wreck => host::maint::wreck(),
+        HostCmd::Wreck => host::update::maint::wreck(),
         HostCmd::Master { once } => host::master::main(once),
-        HostCmd::Rollback { drain_timeout } => host::bootstrap::rollback(drain_timeout),
-        HostCmd::Clock => host::maint::clock(),
-        HostCmd::Cleanup => host::maint::cleanup(),
+        HostCmd::Rollback { drain_timeout } => host::update::bootstrap::rollback(drain_timeout),
+        HostCmd::Clock => host::update::maint::clock(),
+        HostCmd::Cleanup => host::update::maint::cleanup(),
         HostCmd::OsUpdate {
             scheduled,
             drain_timeout,
-        } => host::osupdate::main(host::osupdate::Opts {
+        } => host::update::osupdate::main(host::update::osupdate::Opts {
             scheduled,
             drain_timeout,
         }),
@@ -857,9 +858,9 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             }
         }
         HostCmd::Unit { action, instance } => {
-            let root = host::instances::runner_root(&p)?;
+            let root = host::runner::instances::runner_root(&p)?;
             match action.as_str() {
-                "of" => match host::instances::unit(&p, &root, &instance) {
+                "of" => match host::runner::instances::unit(&p, &root, &instance) {
                     Some(u) => {
                         println!("{u}");
                         0
@@ -867,26 +868,31 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                     None => 1,
                 },
                 "install" => {
-                    println!("{}", host::instances::install_unit(&p, &root, &instance)?);
+                    println!(
+                        "{}",
+                        host::runner::instances::install_unit(&p, &root, &instance)?
+                    );
                     0
                 }
                 "uninstall" => {
-                    host::instances::uninstall_unit(&p, &root, &instance, &mut Stdout);
+                    host::runner::instances::uninstall_unit(&p, &root, &instance, &mut Stdout);
                     0
                 }
                 a => return Err(format!("unknown action {a}")),
             }
         }
         HostCmd::SyncStart { file, no_follow } => host::sync_job::start(&file, !no_follow),
-        HostCmd::SeatCheck { unit } => host::seats::check(&unit),
+        HostCmd::SeatCheck { unit } => host::master::seats::check(&unit),
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
-        HostCmd::FollowNow => host::follow::now(),
-        HostCmd::Supervise { new, token, args } => host::supervise::main(&new, &token, &args),
-        HostCmd::CheckUpgrade { from, json } => host::upgrade::main(from, json),
+        HostCmd::FollowNow => host::update::follow::now(),
+        HostCmd::Supervise { new, token, args } => {
+            host::update::supervise::main(&new, &token, &args)
+        }
+        HostCmd::CheckUpgrade { from, json } => host::update::upgrade::main(from, json),
         HostCmd::SyncCancel => host::sync_job::cancel(),
-        HostCmd::PrepareRunner => host::instances::prepare_runner()?,
-        HostCmd::ForgetService => host::instances::forget_service()?,
+        HostCmd::PrepareRunner => host::runner::instances::prepare_runner()?,
+        HostCmd::ForgetService => host::runner::instances::forget_service()?,
         HostCmd::Names { target, n, org } => {
             let r = crate::runner_name::RunnerName::new(names::Target::parse(&target, org)?, n);
             println!("display {}", r.display());
@@ -905,34 +911,39 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             sha256,
         } => {
             let direct = version.as_deref().zip(sha256.as_deref());
-            host::instances::install_runner(&url, labels.as_deref(), name.as_deref(), direct)?
+            host::runner::instances::install_runner(
+                &url,
+                labels.as_deref(),
+                name.as_deref(),
+                direct,
+            )?
         }
         HostCmd::SwapRunner {
             version,
             sha256,
             back,
         } => match (back, version, sha256) {
-            (true, _, _) => host::listener::swap_back()?,
-            (false, Some(v), Some(s)) => host::listener::swap(&v, &s)?,
+            (true, _, _) => host::runner::listener::swap_back()?,
+            (false, Some(v), Some(s)) => host::runner::listener::swap(&v, &s)?,
             _ => return Err("--version and --sha256, or --back".into()),
         },
-        HostCmd::NetworkCheck => match host::network::check(&p, &mut Stdout) {
-            host::network::State::Ok => {
+        HostCmd::NetworkCheck => match host::master::network::check(&p, &mut Stdout) {
+            host::master::network::State::Ok => {
                 println!("network: jobs reach the internet, not the LAN (checked)");
                 0
             }
-            host::network::State::Fail(e) => {
+            host::master::network::State::Fail(e) => {
                 eprintln!("network: {e}");
                 1
             }
-            host::network::State::Unknown => 1,
+            host::master::network::State::Unknown => 1,
         },
-        HostCmd::NetProbe { denied, allowed } => host::network::probe(&denied, &allowed),
+        HostCmd::NetProbe { denied, allowed } => host::master::network::probe(&denied, &allowed),
         HostCmd::StopJob { unit } => {
             if !crate::instance::valid_unit(&unit) {
                 return Err(format!("not a runner unit: {unit}"));
             }
-            match host::jobcg::kill_job(&unit) {
+            match host::master::jobcg::kill_job(&unit) {
                 Some(n) => {
                     println!(
                         "runyard: ended the job of {unit} ({n} process(es)); the runner stays online"
@@ -948,7 +959,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             }
         }
         HostCmd::RunnerFollow { release } => {
-            host::listener::follow(&host::listener::FollowOpts { release })
+            host::runner::listener::follow(&host::runner::listener::FollowOpts { release })
         }
         HostCmd::Preflight { disk, network } => {
             let d: Vec<&str> = disk.iter().map(String::as_str).collect();
@@ -956,10 +967,10 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             let mut out = Stdout;
             let r = (|| {
                 if !d.is_empty() {
-                    host::preflight::disk(&d, &mut out)?;
+                    host::update::preflight::disk(&d, &mut out)?;
                 }
                 if !n.is_empty() {
-                    host::preflight::network(&n, &mut out)?;
+                    host::update::preflight::network(&n, &mut out)?;
                 }
                 Ok::<(), String>(())
             })();
@@ -1047,7 +1058,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                 if token_file.is_some() {
                     return Err("--token-file is for the runner host; with --host you are asked for the token here".into());
                 }
-                if !host::demand::valid_owner(&owner) {
+                if !host::master::demand::valid_owner(&owner) {
                     return Err(format!("not a GitHub user or organization name: {owner}"));
                 }
                 let tok = readtoken::prompt(&owner)?;
@@ -1182,10 +1193,10 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
             .exec();
         return Err(format!("cannot run {}: {err}", exe.display()));
     }
-    let Some((from, hosts)) = crate::sync::declared_hosts()? else {
+    let Some((from, hosts)) = crate::cli::sync::declared_hosts()? else {
         return Err(format!(
             "cannot tell which hosts to update: no declaration file ({})",
-            crate::sync::default_file()
+            crate::cli::sync::default_file()
                 .map(|f| f.display().to_string())
                 .unwrap_or_else(|| "~/.config/runyard/fleet.toml".into())
         ));
@@ -1234,7 +1245,7 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
             "syncing the hosts with {} (runners added and removed as declared; skip with --no-sync)",
             from.display()
         );
-        let c = crate::sync::run(&crate::sync::Opts {
+        let c = crate::cli::sync::run(&crate::cli::sync::Opts {
             file: Some(from.clone()),
             only_host: None,
             apply: true,

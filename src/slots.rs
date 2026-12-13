@@ -36,12 +36,12 @@ pub fn seats(host: &Host) -> Vec<String> {
 }
 
 pub struct Report {
-    pub level: crate::doctor::Level,
+    pub level: crate::cli::doctor::Level,
     pub detail: String,
 }
 
 pub fn doctor(host: &Host, conf: &Conf) -> Report {
-    use crate::doctor::Level;
+    use crate::cli::doctor::Level;
     let max = match limit(conf) {
         Ok(m) => m,
         Err(e) => {

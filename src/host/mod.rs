@@ -3,34 +3,13 @@
 //! were bash scripts under host/ until 0.7.0; host/ now keeps only the data they install and the
 //! stage-0 builder (host/install-cli.sh), which cannot be Rust because it builds this program.
 
-pub mod bootstrap;
-pub mod demand;
-pub mod drain;
+pub mod clerk;
 pub mod embedded;
-pub mod follow;
-pub mod hooks;
-pub mod instances;
-pub mod inventory;
-pub mod jobcg;
-pub mod jobref;
-pub mod keepalive;
-pub mod listener;
-pub mod maint;
 pub mod master;
-pub mod network;
-pub mod osupdate;
-pub mod preflight;
-pub mod release;
-pub mod run_update;
-pub mod seats;
-pub mod series;
-pub mod share;
-pub mod slices;
-pub mod steps;
-pub mod supervise;
+pub mod observe;
+pub mod runner;
 pub mod sync_job;
-pub mod upgrade;
-pub mod weights;
+pub mod update;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

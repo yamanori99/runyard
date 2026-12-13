@@ -1,4 +1,4 @@
-//! Seats and runyard-master (src/host/seats.rs, src/host/master.rs): a runner is online only
+//! Seats and runyard-master (src/host/master/seats.rs, src/host/master/mod.rs): a runner is online only
 //! while it holds one of `max-concurrent-jobs` seats. `host seat-check` (the runner unit's
 //! ExecCondition) takes a seat at once or leaves the runner on standby (exit 1: systemd skips the
 //! start); nothing waits in it. runyard-master starts a runner on standby when a seat is free for it
