@@ -10,7 +10,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 - Breaking: the declaration is `runyard.toml` (was `fleet.toml`) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`); the old names are read until 0.23, with a note. `sync --follow` is `sync --watch`, and `sync --apply` is gone (`sync` asks after the plan; `--yes` does not ask).
 - A new resident process, runyard-scout, asks GitHub and checks the network; runyard-master no longer reads a token and uses scout's answers only while they are fresh (demand 90 s, network 15 minutes), else seats by turns and runners offline.
-- runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
+- A new resident process, runyard-observe, looks at the runners' jobs, memory, CPU and disk and keeps what each job used; runyard-master gives a seat only on a look at most 10 s old (else none, and status says why), and no longer reads the jobs itself to decide.
+- runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for (not reached, or its own error) keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
 - Release notes end with a link to the commits since the previous release.
 
 ### Fixed

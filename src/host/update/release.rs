@@ -45,6 +45,7 @@ pub const ENTRY_POINTS: &[(&str, &str, &str, &str)] = &[
     ),
     ("maintenance", "runyard-master.sh", "runyard-master", ""),
     ("maintenance", "runyard-scout.sh", "runyard-scout", ""),
+    ("maintenance", "runyard-observe.sh", "runyard-observe", ""),
     (
         "maintenance",
         "runyard-runner-update.sh",
@@ -78,10 +79,10 @@ pub fn entry_point(p: &Paths, name: &str, args: &str) -> String {
 pub fn check_links(release: &Path) -> Result<(), String> {
     for name in role_links() {
         let l = release.join("bin").join(name);
-        // runyard-scout came in 0.21: a release from before has neither the link nor its unit's
-        // entry point
-        if name == "runyard-scout"
-            && !release.join("maintenance/runyard-scout.sh").exists()
+        // runyard-scout and runyard-observe came in 0.22: a release from before has neither the
+        // link nor its unit's entry point
+        if matches!(name, "runyard-scout" | "runyard-observe")
+            && !release.join(format!("maintenance/{name}.sh")).exists()
             && fs::symlink_metadata(&l).is_err()
         {
             continue;

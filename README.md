@@ -114,6 +114,8 @@ systemd
 │  ┊                                   a seat; runyard-master starts one when a seat frees
 ├─ runyard-scout                       resident (runyard-scout.service): asks GitHub which jobs
 │                                      wait, checks that jobs cannot reach the LAN
+├─ runyard-observe                     resident (runyard-observe.service): looks at the jobs,
+│                                      memory, CPU and disk; keeps what each job used
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
 ├─ Runner.Listener                     one per runner holding a seat, resident while it holds it
@@ -126,7 +128,7 @@ systemd
                                        (runyard-runner@owner.repo.2.service)
 ```
 
-`runyard-master`, `runyard-scout`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
+`runyard-master`, `runyard-scout`, `runyard-observe`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
 
 ### Resources per job
 

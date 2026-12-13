@@ -337,7 +337,9 @@ pub fn check(unit: &str) -> i32 {
                 .filter(|u| u != unit)
                 .collect();
             let next = super::job_sizes::read_queue(unit);
-            super::share::admission_for(&conf, &online, &[], next).map_err(|e| {
+            crate::host::observe::look::seen()
+                .and_then(|seen| super::share::admission_for(&conf, &seen, &online, &[], next))
+                .map_err(|e| {
                 format!("{e}; runyard-master starts this runner again first when there is room")
             })
         }
@@ -355,7 +357,8 @@ pub fn check(unit: &str) -> i32 {
                     .map(|x| x.0.clone())
                     .filter(|u| u != unit)
                     .collect();
-                super::share::admission(&conf, &online)
+                crate::host::observe::look::seen()
+                    .and_then(|seen| super::share::admission(&conf, &seen, &online))
                     .map_err(|e| format!("{e}; runyard-master starts this runner when it is"))
             } else {
                 let mut taken: Vec<&str> = h.iter().map(|x| x.0.as_str()).collect();

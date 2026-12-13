@@ -476,6 +476,7 @@ version = "0.22.0-DEV"
 dependencies = [
  "clap",
  "libc",
+ "proptest",
  "rpassword",
  "runyard-scheduler",
  "sd-notify",
