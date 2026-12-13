@@ -18,28 +18,19 @@
 //! on a host it is the runner hooks, the update, the timers and the admin commands. The program is
 //! installed as `runyard`.
 
-mod admin;
 pub mod app;
+mod cli;
 mod clock;
 mod config;
-mod confrepo;
-mod discover;
 mod dist;
-mod doctor;
 mod host;
 mod instance;
 mod names;
 mod orggroup;
 mod readtoken;
-mod remote;
 mod run;
 pub(crate) mod runner_name;
-mod scratch;
 mod slots;
-mod status;
-mod sync;
 mod sys;
 mod token;
 mod ui;
-mod update;
-mod visibility;

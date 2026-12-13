@@ -7,7 +7,7 @@
 //! Every change to the group is an organization setting, so sync lists it first in its plan and
 //! makes it only after `--apply` and the confirmation.
 
-use crate::discover::{Found, Gh};
+use crate::cli::discover::{Found, Gh};
 
 /// The name of the runner group runyard keeps in an organization.
 pub const GROUP: &str = "runyard";
@@ -302,7 +302,7 @@ mod tests {
             "orgs/lab/actions/runner-groups/7/repositories?per_page=100".to_string(),
             r#"{"repositories":[{"id":2,"full_name":"lab/b"}]}"#.to_string(),
         );
-        let g = read(&crate::discover::tests::Fake(m), "lab").unwrap_or_default();
+        let g = read(&crate::cli::discover::tests::Fake(m), "lab").unwrap_or_default();
         assert_eq!(
             g,
             Some(group("selected", false, &[("lab/b", 2)])).map(|mut g| {

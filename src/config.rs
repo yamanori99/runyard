@@ -116,7 +116,7 @@ pub const KEYS: &[Key] = &[
     Key {
         name: "os-update-window",
         var: "RUNYARD_OS_UPDATE_WINDOW",
-        default: crate::host::osupdate::DEFAULT_WINDOW,
+        default: crate::host::update::osupdate::DEFAULT_WINDOW,
         min: 0,
         max: 0,
         kind: Kind::Window,
@@ -205,7 +205,7 @@ pub fn without(text: &str, var: &str) -> String {
 
 /// The value to write, checked (and normalized).
 pub fn check(k: &Key, value: &str) -> Result<String, String> {
-    use crate::host::osupdate;
+    use crate::host::update::osupdate;
     let v = value.trim();
     match k.kind {
         Kind::Number => {
@@ -257,7 +257,7 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                 ))
             }
         }
-        Kind::Memory => crate::host::share::parse_memory(v)
+        Kind::Memory => crate::host::master::share::parse_memory(v)
             .map(|_| v.to_string())
             .ok_or_else(|| {
                 format!(
@@ -265,7 +265,7 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                     k.name
                 )
             }),
-        Kind::Services => crate::host::inventory::parse_expected(v)
+        Kind::Services => crate::host::observe::inventory::parse_expected(v)
             .map(|a| {
                 if a.is_empty() {
                     "none".to_string()
@@ -277,7 +277,7 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                 }
             })
             .map_err(|e| format!("{}: {e}", k.name)),
-        Kind::Networks => crate::host::network::parse_allow(v)
+        Kind::Networks => crate::host::master::network::parse_allow(v)
             .map(|a| {
                 if a.is_empty() {
                     "none".to_string()
@@ -442,18 +442,18 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
         // reach is tried out now, and runners stay offline if it does not hold
         let p = crate::host::Paths::get();
         return Ok(
-            match crate::host::network::check(&p, &mut crate::host::Stdout) {
-                crate::host::network::State::Ok => {
+            match crate::host::master::network::check(&p, &mut crate::host::Stdout) {
+                crate::host::master::network::State::Ok => {
                     println!(
                         "runyard: checked; runners online get the new lists when they next go online (systemctl restart applies them at once)"
                     );
                     0
                 }
-                crate::host::network::State::Fail(e) => {
+                crate::host::master::network::State::Fail(e) => {
                     eprintln!("runyard: network: {e}");
                     1
                 }
-                crate::host::network::State::Unknown => 1,
+                crate::host::master::network::State::Unknown => 1,
             },
         );
     } else if k.name == "max-concurrent-jobs" {
