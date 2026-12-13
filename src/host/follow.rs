@@ -427,6 +427,45 @@ pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
     }
 }
 
+/// `runyard host follow-now` (what `runyard sync --now` runs): the look of the OS maintenance
+/// window, now. Exit 0 when the host runs the build it follows or has started installing it.
+pub fn now() -> i32 {
+    let p = Paths::get();
+    if !super::testing() && !sys::is_root() {
+        eprintln!("runyard: host follow-now must run as root (sudo)");
+        return 1;
+    }
+    let conf = match fs::read_to_string(&p.conf) {
+        Ok(t) => sys::Conf::parse(&t),
+        Err(e) => {
+            eprintln!("runyard: cannot read {}: {e}", p.conf.display());
+            return 1;
+        }
+    };
+    let ch = Channel::of(&conf);
+    if ch == Channel::Off {
+        println!(
+            "follow is off on this host: it installs new builds only from your machine (runyard update --host)"
+        );
+        return 1;
+    }
+    if super::osupdate::busy(&p) {
+        println!("an update or OS maintenance runs now; this host looks again in its next window");
+        return 1;
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match run(&p, &conf, &format!("now-{secs}"), &mut |l| println!("{l}")) {
+        Outcome::Started => 0,
+        Outcome::Stay => match last(&p) {
+            Some((_, r, _)) if r == "failed" => 1,
+            _ => 0,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

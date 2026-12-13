@@ -1725,6 +1725,44 @@ fn sync_refuses_an_old_host_and_a_public_repository() {
     assert!(!calls.contains("ssh"), "{calls}");
 }
 
+#[test]
+fn sync_now_has_each_host_look_for_its_build_and_names_one_too_old_to() {
+    let f = Fake::new("sync-now");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("fleet.toml");
+    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap(), "--now"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.trim_end().ends_with("each host has looked for a new build (an update it started runs on the host to its end)"),
+        "{out}"
+    );
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(calls.contains("sudo runyard host follow-now"), "{calls}");
+    assert!(
+        !calls.contains("variable") && !calls.contains("token"),
+        "{calls}"
+    );
+
+    let g = Fake::new("sync-now-old");
+    fake_sync(&g, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
+    let file = g.root().join("fleet.toml");
+    let (code, out, _) = g.run(&["sync", "--file", file.to_str().unwrap(), "--now"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "host-a cannot update itself (runyard 0.20.0 (abcdef1)); runyard sync updates it"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.trim_end()
+            .ends_with("✗ not done on host-a. Next: runyard sync"),
+        "{out}"
+    );
+    let calls = fs::read_to_string(g.dir.join("calls.log")).unwrap();
+    assert!(!calls.contains("follow-now"), "{calls}");
+}
+
 /// A misspelt or invalid line in the settings file is a failure that names it, not silently ignored.
 #[test]
 fn doctor_refuses_unknown_and_invalid_settings() {
