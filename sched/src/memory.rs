@@ -512,8 +512,15 @@ mod tests {
         );
         assert!(admit_one(14 * GIB, budget, &jobs, share, GIB).is_err());
         // beside src alone: a queued job of 4 GiB fits, one of 12 GiB does not, and says so
-        assert!(admit_one(14 * GIB, budget, &[src.clone()], share, 4 * GIB).is_ok());
-        let e = admit_one(14 * GIB, budget, &[src.clone()], share, 12 * GIB).err();
+        assert!(admit_one(14 * GIB, budget, std::slice::from_ref(&src), share, 4 * GIB).is_ok());
+        let e = admit_one(
+            14 * GIB,
+            budget,
+            std::slice::from_ref(&src),
+            share,
+            12 * GIB,
+        )
+        .err();
         assert!(e.is_some_and(|e| e.contains("another job 12.0 GiB")));
         // an idle runner standing for a queued 7 GiB job holds that room
         let idle7 = Job {
