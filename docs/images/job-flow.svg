@@ -18,6 +18,7 @@
     .gh   { fill: var(--gh-bg);   stroke: var(--gh);   stroke-width: 2; }
     .host { fill: var(--host-bg); stroke: var(--host); stroke-width: 2; }
     .card { fill: var(--card); stroke: var(--line); stroke-width: 1; }
+    .dim { opacity: 0.4; }
     .standby { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 4 4; }
     .flow { fill: none; stroke-width: 2.6; stroke-dasharray: 9 7; animation: march 1.4s linear infinite; }
     .f-you { stroke: var(--you); } .f-gh { stroke: var(--gh); } .f-host { stroke: var(--host); }
@@ -33,71 +34,70 @@
   </defs>
   <rect class="bg" x="0" y="0" width="1040" height="470" rx="12"/>
 
-  <!-- you -->
-  <rect class="you" x="24" y="40" width="208" height="380" rx="12"/>
-  <text class="h" x="44" y="74">You</text>
-  <text class="s" x="44" y="96">on your workstation</text>
-  <rect class="card" x="44" y="112" width="168" height="56" rx="8"/>
+  <!-- your workstation (as in the overview) -->
+  <rect class="you" x="24" y="40" width="280" height="380" rx="12"/>
+  <text class="h" x="44" y="74">Your workstation</text>
+  <text class="s" x="44" y="96">where you work (Linux, macOS)</text>
+  <rect class="card" x="44" y="112" width="240" height="56" rx="8"/>
   <text class="m" x="58" y="136">git push</text>
-  <text class="s" x="58" y="156">or a pull request</text>
-  <text class="s" x="44" y="194">never from a fork:</text>
-  <text class="s" x="44" y="213">those run on GitHub's</text>
-  <text class="s" x="44" y="232">own runners</text>
+  <text class="s" x="58" y="156">your code, or a pull request</text>
+  <text class="s" x="44" y="196">A pull request from a fork never</text>
+  <text class="s" x="44" y="215">runs here: GitHub's own runners</text>
+  <text class="s" x="44" y="234">take it.</text>
 
-  <!-- GitHub -->
-  <rect class="gh" x="300" y="40" width="264" height="380" rx="12"/>
-  <text class="h" x="320" y="74">GitHub</text>
-  <text class="s" x="320" y="96">github.com</text>
-  <rect class="card" x="320" y="112" width="224" height="56" rx="8"/>
-  <text class="b" x="334" y="136">workflow run</text>
-  <text class="s" x="334" y="156">a job waits for CI_RUNS_ON</text>
-  <rect class="card" x="320" y="336" width="224" height="56" rx="8"/>
-  <text class="b" x="334" y="360">log and result</text>
-  <text class="s" x="334" y="380">as for any runner</text>
+  <!-- GitHub (as in the overview; the cards this flow does not use are dimmed) -->
+  <rect class="gh" x="400" y="40" width="280" height="380" rx="12"/>
+  <text class="h" x="420" y="74">GitHub</text>
+  <text class="s" x="420" y="96">github.com</text>
+  <g class="dim">
+    <rect class="card" x="420" y="112" width="240" height="56" rx="8"/>
+    <text class="b" x="434" y="136">runyard releases</text>
+    <rect class="card" x="420" y="180" width="240" height="56" rx="8"/>
+    <text class="b" x="434" y="204">configuration repository</text>
+  </g>
+  <rect class="card" x="420" y="248" width="240" height="56" rx="8"/>
+  <text class="b" x="434" y="272">your private repositories</text>
+  <text class="s" x="434" y="292">the job waits; its log comes back</text>
 
-  <!-- runner host -->
-  <rect class="host" x="636" y="40" width="380" height="380" rx="12"/>
-  <text class="h" x="656" y="74">Runner host</text>
-  <text class="s" x="656" y="96">one of 1 … n</text>
-  <rect class="card" x="656" y="112" width="316" height="56" rx="8"/>
-  <text class="m" x="670" y="136">runyard-master</text>
-  <text class="s" x="670" y="156">gets the queue, gives a free seat</text>
-  <text class="s" x="656" y="201">seats</text>
-  <rect class="card" x="808" y="186" width="34" height="20" rx="4" style="fill:var(--host)"/>
-  <rect class="card" x="850" y="186" width="34" height="20" rx="4" style="fill:var(--host)"/>
-  <rect class="card" x="892" y="186" width="34" height="20" rx="4" style="fill:var(--host)"/>
-  <rect class="card" x="934" y="186" width="34" height="20" rx="4"/>
-  <rect class="standby" x="656" y="224" width="316" height="40" rx="8"/>
-  <text class="s" x="670" y="249">runners on standby: offline, no process</text>
-  <rect class="card" x="656" y="280" width="316" height="124" rx="8"/>
-  <text class="b" x="670" y="304">runner (online)</text>
-  <text class="s" x="800" y="304">one job at a time</text>
-  <rect class="you" x="670" y="316" width="288" height="24" rx="5" style="stroke-width:1"/>
-  <text class="m" x="680" y="333">runyard-clerk</text><text class="s" x="800" y="333">checks the job</text>
-  <rect class="card" x="670" y="344" width="288" height="24" rx="5"/>
-  <text class="s" x="680" y="361">the job's steps</text>
-  <rect class="you" x="670" y="372" width="288" height="24" rx="5" style="stroke-width:1"/>
-  <text class="m" x="680" y="389">runyard-clerk</text><text class="s" x="800" y="389">cleans up</text>
+  <!-- runner host (as in the overview) -->
+  <rect class="host" x="756" y="40" width="240" height="380" rx="12"/>
+  <text class="h" x="776" y="74">Runner host 1 … n</text>
+  <text class="s" x="776" y="96">Ubuntu, like ubuntu-latest</text>
+  <rect class="card" x="776" y="112" width="200" height="56" rx="8"/>
+  <text class="m" x="790" y="136">runyard-master</text>
+  <text class="s" x="790" y="156">gives a free seat</text>
+  <rect class="standby" x="776" y="180" width="166" height="56" rx="8"/>
+  <text class="b" x="790" y="204" style="fill:var(--muted)">runners on</text>
+  <text class="b" x="790" y="224" style="fill:var(--muted)">standby</text>
+  <rect class="card" x="776" y="248" width="200" height="156" rx="8"/>
+  <text class="b" x="790" y="272">runner (online)</text>
+  <text class="s" x="790" y="292">one job at a time</text>
+  <rect class="you" x="788" y="304" width="176" height="26" rx="5" style="stroke-width:1"/>
+  <text class="m" x="798" y="322">runyard-clerk</text>
+  <rect class="card" x="788" y="336" width="176" height="26" rx="5"/>
+  <text class="s" x="798" y="354">the job's steps</text>
+  <rect class="you" x="788" y="368" width="176" height="26" rx="5" style="stroke-width:1"/>
+  <text class="m" x="798" y="386">runyard-clerk</text>
 
   <!-- 1: push -->
-  <path class="flow f-you" d="M212,140 L314,140" marker-end="url(#a-you)"/>
-  <circle class="dot-you" cx="262" cy="140" r="12"/><text class="num" x="262" y="145" text-anchor="middle">1</text><text class="s" x="262" y="122" text-anchor="middle">push</text>
+  <path class="flow f-you" d="M284,140 L350,140 L350,280 L414,280" marker-end="url(#a-you)"/>
+  <circle class="dot-you" cx="350" cy="210" r="12"/><text class="num" x="350" y="215" text-anchor="middle">1</text><text class="s" x="368" y="215">push</text>
 
-  <!-- 2: the queue goes to runyard-master -->
-  <path class="flow f-host" d="M544,140 L650,140" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="590" cy="140" r="12"/><text class="num" x="590" y="145" text-anchor="middle">2</text><text class="s" x="590" y="122" text-anchor="middle">queue</text>
+  <!-- 2: the queue goes to runyard-master (as "queue" in the overview) -->
+  <path class="flow f-host" d="M660,256 L690,256 L690,156 L770,156" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="690" cy="206" r="12"/><text class="num" x="690" y="211" text-anchor="middle">2</text><text class="s" x="708" y="211">queue</text>
 
   <!-- 3: a seat for a runner -->
-  <path class="flow f-host" d="M972,140 L996,140 L996,300 L978,300" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="996" cy="222" r="12"/><text class="num" x="996" y="227" text-anchor="middle">3</text>
+  <path class="flow f-host" d="M959,168 L959,242" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="959" cy="206" r="12"/><text class="num" x="959" y="211" text-anchor="middle">3</text>
 
-  <!-- 4: the job goes to the runner -->
-  <path class="flow f-host" d="M544,160 L612,160 L612,300 L650,300" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="612" cy="236" r="12"/><text class="num" x="612" y="241" text-anchor="middle">4</text><text class="s" x="596" y="241" text-anchor="end">job</text>
+  <!-- 4: the job goes to the runner (as "jobs" in the overview) -->
+  <path class="flow f-host" d="M660,280 L770,280" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="730" cy="280" r="12"/><text class="num" x="730" y="285" text-anchor="middle">4</text><text class="s" x="730" y="266" text-anchor="middle">job</text>
 
   <!-- 5: the log goes back -->
-  <path class="flow f-host" d="M656,380 L550,380" marker-end="url(#a-host)"/>
-  <circle class="dot-host" cx="596" cy="380" r="12"/><text class="num" x="596" y="385" text-anchor="middle">5</text><text class="s" x="596" y="410" text-anchor="middle">log</text>
+  <path class="flow f-host" d="M776,298 L666,298" marker-end="url(#a-host)"/>
+  <circle class="dot-host" cx="702" cy="298" r="12"/><text class="num" x="702" y="303" text-anchor="middle">5</text><text class="s" x="702" y="326" text-anchor="middle">log</text>
 
-  <text class="s" x="24" y="452" style="fill:var(--muted)">Arrows point where things go. The runner host opens every connection itself, out to GitHub: it needs no open port.</text>
+  <text class="s" x="24" y="452" style="fill:var(--muted)">The same three places as in the figure above. Arrows point where things go; the runner host opens every connection itself.</text>
 </svg>
