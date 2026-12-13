@@ -727,6 +727,13 @@ pub fn parse_state(text: &str) -> HostState {
         }
     }
     st.conf = Conf::parse(&conf);
+    // a host from before a setting was renamed reports it under its old name; its update renames
+    // it (migrate_conf), so the plan compares it under the new one
+    for (_, old_var, _, var, _) in config::RENAMED {
+        if let Some(v) = st.conf.values.remove(*old_var) {
+            st.conf.values.entry(var.to_string()).or_insert(v);
+        }
+    }
     st
 }
 
@@ -1820,10 +1827,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         );
         match start_host(&fleet, l, &forget, o.wait_timeout) {
             Ok(()) => started.push(l),
-            Err(e) => {
-                st.fail(&format!("{}: {e}", l.spec.name));
-                results.push((l.spec.name.clone(), Outcome::Failed, e));
-            }
+            // said once, with the other hosts' results below
+            Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
         }
     }
     for l in &started {
@@ -2583,6 +2588,24 @@ name = "other/old"
             "RUNYARD-VERSION runyard 0.18.0 (abc)\nRUNYARD-RECORD acme.paper-2026.1\n{\"url\": \"https://github.com/acme/paper-2026\", \"start\": \"direct\"}\nRUNYARD-CONF\n",
         );
         assert!(st.records[0].direct);
+    }
+
+    #[test]
+    fn a_setting_under_its_old_name_on_the_host_counts_under_the_new_one() {
+        let f = parse("[hosts.a]\nchannel = \"dev\"\n").unwrap();
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.21.0-DEV.74 (abc1234, dev build)\nRUNYARD-CONF\nRUNYARD_FOLLOW=dev\n",
+        );
+        assert_eq!(
+            st.conf.values.get("RUNYARD_CHANNEL").map(String::as_str),
+            Some("dev")
+        );
+        let p = plan_host(&f, &f.hosts[0], &st, None);
+        assert!(
+            !p.steps.iter().any(|s| matches!(s, Step::Config { .. })),
+            "{:?}",
+            p.steps
+        );
     }
 
     #[test]

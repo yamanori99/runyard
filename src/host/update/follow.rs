@@ -738,16 +738,10 @@ pub fn install_main(o: InstallOpts) -> i32 {
 
 /// Start `host install` (without --detach) as the unit runyard-install, show its output, then
 /// the update's, so that the view can end at any time and nothing stops with it.
-fn detach(p: &Paths, o: &InstallOpts) -> i32 {
-    let exe = match std::env::current_exe() {
-        Ok(e) => e.to_string_lossy().to_string(),
-        Err(e) => {
-            eprintln!("runyard: cannot find this program: {e}");
-            return 1;
-        }
-    };
-    let out = p.log_dir.join("install.out");
-    let mut args: Vec<String> = vec![exe.clone(), "host".into(), "install".into()];
+/// The command the detached unit runs, the program first: `host run-logged OUT CMD...` runs CMD
+/// as it is (without the program, it ran the system's `host`, a DNS lookup tool).
+fn install_args(exe: &str, o: &InstallOpts) -> Vec<String> {
+    let mut args: Vec<String> = vec![exe.to_string(), "host".into(), "install".into()];
     if let Some(b) = &o.build {
         args.push(b.clone());
     }
@@ -760,6 +754,19 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     if let Some(w) = o.job_wait {
         args.extend(["--job-wait".into(), w.to_string()]);
     }
+    args
+}
+
+fn detach(p: &Paths, o: &InstallOpts) -> i32 {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e.to_string_lossy().to_string(),
+        Err(e) => {
+            eprintln!("runyard: cannot find this program: {e}");
+            return 1;
+        }
+    };
+    let out = p.log_dir.join("install.out");
+    let args = install_args(&exe, o);
     let out_s = out.to_string_lossy().to_string();
     if args
         .iter()
@@ -783,7 +790,7 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
         ])
         .arg(&exe)
         .args(["host", "run-logged", &out_s])
-        .args(args.iter().skip(1))
+        .args(&args)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
@@ -962,6 +969,29 @@ mod tests {
         let e = not_older("runyard 0.20.0 (abc1234)", &c).unwrap_err();
         assert!(e.contains("a channel never goes back"), "{e}");
         assert!(not_older("garbage", &c).is_err());
+    }
+
+    #[test]
+    fn the_detached_install_runs_this_program() {
+        let o = InstallOpts {
+            build: Some("dev@0123".into()),
+            from: Some(PathBuf::from("/home/ops/.runyard-incoming")),
+            allow_older: true,
+            job_wait: None,
+            detach: true,
+        };
+        assert_eq!(
+            install_args("/usr/local/bin/runyard", &o),
+            [
+                "/usr/local/bin/runyard",
+                "host",
+                "install",
+                "dev@0123",
+                "--from",
+                "/home/ops/.runyard-incoming",
+                "--allow-older"
+            ]
+        );
     }
 
     #[test]
