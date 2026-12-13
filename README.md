@@ -20,6 +20,8 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 
 ## Why
 
+runyard started in a small research group. A few office desktops had fallen out of use, and we wondered whether, with Linux on them, they could run the CI of our private repositories. What began as a few shell scripts on one machine grew into this tool.
+
 GitHub-hosted runners are convenient, but the minutes of private repositories are limited, and the machines are small. If you have a few Linux machines to spare, runyard turns them into runners that behave as much as possible like `ubuntu-latest`:
 
 - **Your workflows stay as they are.** Only `runs-on` changes, and it reads a repository variable: delete the variable and your jobs go back to GitHub-hosted runners.
