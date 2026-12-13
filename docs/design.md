@@ -23,7 +23,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 
 **The runners' version.** Runners are registered with `--disableupdate` and started with `--once`, one job per start. runyard installs new actions/runner versions itself, one runner first as a canary.
 
-**Distribution and updates.** Releases and development builds are built by CI and installed only after the SHA-256, the build provenance and `--version` check out; no host builds runyard. A host follows its channel (`follow`: release, dev or off) in its maintenance window. The new version first decides whether it can take the host over (`host check-upgrade`); a copy of the version in use runs the switch (`runyard-update`) and rolls back a version that does not work. Updates drain runners and never cut a job.
+**Distribution and updates.** Releases and development builds are built by CI and installed only after the SHA-256, the build provenance and `--version` check out; no host builds runyard. `runyard sync` installs on each host the build the declaration names (`channel`, or a pinned `version`); between syncs a host follows its channel in its maintenance window. `runyard update` changes only the workstation: one way to change a host. The new version first decides whether it can take the host over (`host check-upgrade`); a copy of the version in use runs the switch (`runyard-update`) and rolls back a version that does not work. Updates drain runners and never cut a job.
 
 **Tokens.** Registration and admin tokens stay on the workstation, in `gh`, and never appear on a command line. A host holds only a read token per owner (Actions: read).
 

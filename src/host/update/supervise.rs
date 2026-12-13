@@ -251,7 +251,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
                 )
             };
             super::follow::record(&p, "rolled-back", &detail);
-            // what `runyard update --host <host> --follow` and status read
+            // what `runyard sync --follow` and status read
             let _ = crate::host::write_atomic(
                 &p.update_result,
                 format!("1 {}\n", crate::host::now_utc("%Y-%m-%dT%H:%M:%SZ")).as_bytes(),

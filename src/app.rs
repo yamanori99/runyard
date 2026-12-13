@@ -30,16 +30,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Make the hosts match your declaration file (~/.config/runyard/fleet.toml, kept in a private
-    /// repository of its own): shows the plan, asks once (y/N), then makes the changes as a job on
+    /// repository of its own), runyard's own version included: shows the plan, asks once (y/N), then makes the changes as a job on
     /// each host that goes on to its end when you close the terminal. With --host: that host only.
     Sync(SyncArgs),
     /// Prepare a freshly installed Ubuntu host from your machine (--host): SSH key, runyard's
     /// source, the host bootstrap, doctor.
     Init(InitArgs),
-    /// Bring things up to date. Without --host: install the latest release (or --dev build) over
-    /// this command, after checking it. With --host: that host (its runners are drained first, so
-    /// no job is cut). With --all: this machine, then every host of your declaration file, then
-    /// sync.
+    /// Install the latest release of runyard (or --dev, --release) on this machine, after checking
+    /// it. The hosts run the build your declaration names: runyard sync.
     Update(UpdateArgs),
     /// Register runners for a repository on the host and start them (run again to scale).
     Add(AddArgs),
@@ -95,9 +93,8 @@ struct SyncArgs {
     /// Stop the sync that is running on the hosts, after the step it is in.
     #[arg(long)]
     cancel: bool,
-    /// Have each host look for a new build of runyard now, as it does in its OS maintenance
-    /// window (setting follow), and install it if there is one.
-    #[arg(long, conflicts_with_all = ["follow", "cancel", "apply", "yes"])]
+    /// Removed: sync itself installs the build of runyard the declaration names.
+    #[arg(long, hide = true)]
     now: bool,
     /// How long a host waits for a runner's job before it gives up its removal (until the next
     /// sync): 90, 90s, 30m, 6h, 1h30m.
@@ -279,8 +276,6 @@ enum HostCmd {
     SyncRun { file: PathBuf },
     /// Show the running sync, or how the last one ended.
     SyncFollow,
-    /// `sync --now`: look for a new build of runyard now (setting follow) and install it.
-    FollowNow,
     /// runyard-update.service when the host updates itself (follow): run as a copy of the
     /// version in use, it runs the new program's bootstrap, checks the host after the switch, and
     /// goes back to the previous release if it does not work.
@@ -454,36 +449,29 @@ struct InitArgs {
 
 #[derive(Args)]
 struct UpdateArgs {
-    #[command(flatten)]
-    run: HostRunArgs,
-    /// After this machine, update every host of your declaration file (~/.config/runyard/fleet.toml)
-    /// to the same release.
-    #[arg(long, conflicts_with = "full")]
-    all: bool,
-    /// Without --host: install this release (vX.Y.Z) instead of the latest, also an older one.
-    /// The hosts always get the build this machine runs.
+    /// Install this release (vX.Y.Z) instead of the latest, also an older one.
     #[arg(long, value_name = "vX.Y.Z", conflicts_with = "dev")]
     release: Option<String>,
-    /// Without --host: install the development build of the default branch (built and checked
-    /// like a release after each successful CI of main) instead of the latest release; without
-    /// --dev, `runyard update` goes back to the latest release. The hosts always get the build
-    /// this machine runs.
+    /// Install the development build of the default branch (built and checked like a release
+    /// after each successful CI of main) instead of the latest release; without --dev,
+    /// `runyard update` goes back to the latest release.
     #[arg(long)]
     dev: bool,
-    /// With --all: do not bring the hosts in line with the declaration file afterwards (by default
-    /// `runyard sync --apply` follows: it shows its plan and asks before it changes anything).
-    #[arg(long, requires = "all")]
+    /// Removed: the hosts are updated by runyard sync.
+    #[arg(long, hide = true)]
+    all: bool,
+    #[arg(long, hide = true)]
     no_sync: bool,
-    /// With --host: run bootstrap.sh even if the host has already applied the current commit.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     full: bool,
-    /// With --host: show the update that is running on the host (or the result of the last one).
-    #[arg(long, conflicts_with_all = ["all", "full", "cancel"])]
+    #[arg(long, hide = true)]
     follow: bool,
-    /// With --host: stop the update that is running on the host; it starts the runners again first.
-    #[arg(long, conflicts_with_all = ["all", "full"])]
+    #[arg(long, hide = true)]
     cancel: bool,
 }
+
+/// What `update --host`, `update --all` and `sync --now` say since 0.21 (for one release).
+const HOSTS_BY_SYNC: &str = "runyard update installs runyard on this machine only. A host runs the build your declaration names (channel = \"release\" or \"dev\", or version = \"X.Y.Z\" in [hosts.<name>]), and runyard sync installs it: runyard sync (--follow shows it, --cancel stops it)";
 
 #[derive(Args)]
 struct StartArgs {
@@ -652,6 +640,16 @@ fn run(cli: Cli) -> Result<i32, String> {
     if let Cmd::Host { what } = cli.cmd {
         return run_host(what);
     }
+    if let Cmd::Sync(a) = &cli.cmd
+        && a.now
+    {
+        return Err(format!("--now was removed in 0.21. {HOSTS_BY_SYNC}"));
+    }
+    if let Cmd::Update(u) = &cli.cmd
+        && (cli.host.is_some() || u.all || u.no_sync || u.full || u.follow || u.cancel)
+    {
+        return Err(HOSTS_BY_SYNC.into());
+    }
     if let Cmd::Sync(a) = cli.cmd {
         return sync::run(&sync::Opts {
             file: a.file,
@@ -660,7 +658,6 @@ fn run(cli: Cli) -> Result<i32, String> {
             yes: a.yes,
             follow: a.follow,
             cancel: a.cancel,
-            now: a.now,
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,
         });
@@ -911,7 +908,6 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SeatCheck { unit } => host::master::seats::check(&unit),
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
-        HostCmd::FollowNow => host::update::follow::now(),
         HostCmd::Install {
             build,
             from,
@@ -1051,30 +1047,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
             )
         }
         Cmd::Init(a) => remote::prepare(host, &prepare_opts("init", &a.run, false)?),
-        Cmd::Update(u) => {
-            if u.all {
-                return Err(
-                    "--all updates every host of your declaration file; leave out --host".into(),
-                );
-            }
-            if u.release.is_some() {
-                return Err(
-                    "--release is for this machine; a host gets the release this machine runs (update this machine first: runyard update --release vX.Y.Z)".into(),
-                );
-            }
-            if u.dev {
-                return Err(
-                    "--dev is for this machine; a host gets the build this machine runs (take the development build here first: runyard update --dev)".into(),
-                );
-            }
-            if u.follow {
-                return remote::update_control(host, "--follow");
-            }
-            if u.cancel {
-                return remote::update_control(host, "--cancel");
-            }
-            remote::prepare(host, &prepare_opts("update", &u.run, !u.full)?)
-        }
+        Cmd::Update(_) => Err(HOSTS_BY_SYNC.into()),
         Cmd::Hook { .. } | Cmd::Host { .. } => {
             Err("this command runs on the runner host itself".into())
         }
@@ -1203,102 +1176,14 @@ fn prepare_opts<'a>(
     })
 }
 
-/// `runyard update` without --host (also on macOS): this machine, then with --all every host.
+/// `runyard update`: this machine only (also on macOS).
 fn update_here(u: UpdateArgs) -> Result<i32, String> {
-    if u.full || u.follow || u.cancel {
-        return Err(
-            "--full, --follow and --cancel are for a host: runyard update --host <name> ...".into(),
-        );
-    }
     let st = ui::Style::detect();
-    let (mut code, replaced) = if u.dev {
+    let (code, _) = if u.dev {
         update::dev(st)?
     } else {
         update::release(u.release.as_deref(), st)?
     };
-    if !u.all {
-        return Ok(code);
-    }
-    // The hosts must be updated by the command just installed, not by this older process: run it.
-    if let Some(exe) = replaced
-        && code == 0
-        && std::env::var_os(update::REEXEC_ENV).is_none()
-    {
-        use std::os::unix::process::CommandExt;
-        println!("  continuing with the new runyard ({})", exe.display());
-        let err = std::process::Command::new(&exe)
-            .args(std::env::args_os().skip(1))
-            .env(update::REEXEC_ENV, "1")
-            .exec();
-        return Err(format!("cannot run {}: {err}", exe.display()));
-    }
-    let Some((from, hosts)) = crate::cli::sync::declared_hosts()? else {
-        return Err(format!(
-            "cannot tell which hosts to update: no declaration file ({})",
-            crate::cli::sync::default_file()
-                .map(|f| f.display().to_string())
-                .unwrap_or_else(|| "~/.config/runyard/fleet.toml".into())
-        ));
-    };
-    let declared = true;
-    if hosts.is_empty() {
-        println!("no hosts in {}", from.display());
-        return Ok(code);
-    }
-    let mut failed = vec![];
-    for h in &hosts {
-        let c = prepare_opts("update", &u.run, true)
-            .and_then(|o| remote::prepare(h, &o))
-            .unwrap_or_else(|e| {
-                st.fail(&e);
-                2
-            });
-        if c != 0 {
-            failed.push(h.as_str());
-            code = 1;
-        }
-    }
-    println!();
-    if failed.is_empty() {
-        st.ok(&format!(
-            "all {} host(s) up to date: {}",
-            hosts.len(),
-            hosts.join(", ")
-        ));
-    } else {
-        st.fail(&format!(
-            "not up to date: {} (see above)",
-            failed.join(", ")
-        ));
-    }
-    if declared && !u.no_sync {
-        println!();
-        if !failed.is_empty() {
-            st.warn(&format!(
-                "not syncing with {}: a host is not up to date; run runyard sync --apply when it is",
-                from.display()
-            ));
-            return Ok(code);
-        }
-        println!(
-            "syncing the hosts with {} (runners added and removed as declared; skip with --no-sync)",
-            from.display()
-        );
-        let c = crate::cli::sync::run(&crate::cli::sync::Opts {
-            file: Some(from.clone()),
-            only_host: None,
-            apply: true,
-            yes: false,
-            follow: false,
-            cancel: false,
-            now: false,
-            wait_timeout: 6 * 3600,
-            no_fetch: false,
-        })?;
-        if c != 0 {
-            code = c;
-        }
-    }
     Ok(code)
 }
 

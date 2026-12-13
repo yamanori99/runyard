@@ -1,15 +1,15 @@
 //! The host installs runyard's new builds by itself (setting `follow`: release, dev or off), in
-//! its OS maintenance window, before the OS updates: so that no one has to remember to run
-//! `runyard update --host` from their machine, nor to pick its flags right.
+//! its OS maintenance window, before the OS updates: so that a host keeps up between two runs of
+//! `runyard sync`, which installs the build the declaration names at once.
 //!
-//! What it does is what `runyard update --host` does from your machine: the archive is
+//! Both install with `runyard host install`: the archive is
 //! downloaded and checked (SHA-256 and build provenance, crate::dist), the checkout
 //! (/opt/runyard/src) is put at the build's commit, host/install-cli.sh checks the archive again
 //! and stages the program, and that program runs the update (`runyard host update --detach`: the
 //! transient unit runyard-update, which drains the runners, switches the release and starts them
 //! again, or goes back to the previous release when the new one does not start). It is never an
 //! older version than the host runs: a host on a development build of 0.21.0 that follows
-//! release waits for 0.21.0. To go back, run `runyard update --host` from your machine.
+//! release waits for 0.21.0. To go back, pin a version in the declaration and run `runyard sync`.
 //!
 //! Nothing is installed when the provenance cannot be checked (no read token for gh, no gh, no
 //! network): the host keeps what it runs, and `status` and `doctor` say why.
@@ -124,7 +124,7 @@ pub fn not_older(says: &str, cur: &Current) -> Result<(), String> {
     match version_of(says) {
         Some(v) if v >= cur.version => Ok(()),
         Some(v) => Err(format!(
-            "the build says {v}, older than {} that this host runs; follow never goes back (run runyard update --host from your machine for that)",
+            "the build says {v}, older than {} that this host runs; follow never goes back (version = \"X.Y.Z\" in your declaration, then runyard sync, does)",
             cur.version
         )),
         None => Err(format!("cannot read the version of '{}'", says.trim())),
@@ -239,7 +239,7 @@ fn git_as(user: &str, home: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Put the checkout at the build's commit, as `runyard update --host` does.
+/// Put the checkout at the build's commit, as init does.
 fn checkout(build: &Build) -> Result<(), String> {
     let (user, home) = owner_of(Path::new(SRC))?;
     match build {
@@ -384,7 +384,7 @@ impl From<String> for Stop {
 /// The record of an install the new version refused: what to change, and when it is tried again.
 pub fn blocked_detail(build: &Build, cur: &Current, why: &str) -> String {
     format!(
-        "{} needs a change before it replaces {}: {why}; this host keeps {} until then, and the next window tries again (now: runyard sync --now)",
+        "{} needs a change before it replaces {}: {why}; this host keeps {} until then, and the next window tries again (or runyard sync, after the change)",
         build.token(),
         cur.version,
         cur.version
@@ -573,8 +573,7 @@ pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
     let ch = Channel::of(conf);
     if ch == Channel::Off {
         return (
-            "off: this host installs new builds only from your machine (runyard update --host)"
-                .into(),
+            "off: this host installs the build your declaration pins, with runyard sync".into(),
             false,
         );
     }
@@ -813,15 +812,34 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     }
 }
 
-/// `runyard host follow-now` (what `runyard sync --now` runs): `host install` of the newest
-/// build of the host's channel, as a unit.
-pub fn now() -> i32 {
-    install_main(InstallOpts {
-        build: None,
-        from: None,
-        allow_older: false,
-        job_wait: None,
-        detach: true,
+/// What `runyard sync --follow` shows before the sync: an install that runs on this host, then
+/// the update it started. None when neither runs.
+pub fn follow_running() -> Option<i32> {
+    let p = Paths::get();
+    let install = super::run_update::unit_running(INSTALL_UNIT);
+    let update = "runyard-update.service";
+    if !install && !super::run_update::unit_running(update) {
+        return None;
+    }
+    let from = fs::metadata(&p.update_out).map(|m| m.len()).unwrap_or(0);
+    if install {
+        let closed = "view closed; the install goes on on this host (its output: /var/log/runyard/install.out)";
+        if let Err(c) =
+            super::run_update::follow_unit(INSTALL_UNIT, &p.log_dir.join("install.out"), 0, closed)
+        {
+            return Some(c);
+        }
+    }
+    if super::run_update::unit_running(update) {
+        println!("the update of runyard runs (its output from here on):");
+        let closed = "view closed; the update goes on on this host (its output: /var/log/runyard/update.out)";
+        if let Err(c) = super::run_update::follow_unit(update, &p.update_out, from, closed) {
+            return Some(c);
+        }
+    }
+    Some(match last(&p) {
+        Some((_, r, _)) if r == "ok" || r == "started" => 0,
+        _ => 1,
     })
 }
 

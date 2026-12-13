@@ -942,64 +942,6 @@ esac"#,
     assert_eq!(v["instances"][0]["service"], "stopped for update");
 }
 
-/// ssh that answers the fetch script with the given RUNYARD-STATE line and logs every call.
-fn fake_host_ssh(f: &Fake, head: &str, applied: &str) {
-    f.published_dev();
-    f.tool("ssh-add", "exit 0");
-    f.tool(
-        "ssh",
-        &format!(
-            r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
-case "$*" in
-  *"set -eu"*) echo "RUNYARD-FETCH already at abc1234 Some commit"; echo "RUNYARD-STATE {head} {applied}" ;;
-  *"cat > "*) cat > /dev/null ;;
-esac
-exit 0"#
-        ),
-    );
-}
-
-#[test]
-fn update_host_skips_bootstrap_when_nothing_changed() {
-    let f = Fake::new("update-same");
-    fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let (code, out, err) = f.run_dev(&["--host", "host-a", "update"]);
-    assert_eq!(code, 0, "{out}{err}");
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    assert!(!calls.contains("run-update.sh"), "{calls}");
-    assert!(calls.contains("sudo runyard doctor"), "{calls}");
-    assert!(out.contains("bootstrap skipped"), "{out}");
-    assert!(out.contains("host-a is up to date"), "{out}");
-}
-
-#[test]
-fn update_host_drains_through_bootstrap_when_changed() {
-    let f = Fake::new("update-new");
-    fake_host_ssh(&f, "bbbbbbbbbb", "aaaaaaaaaa");
-    let (code, out, err) = f.run_dev(&[
-        "--host",
-        "host-a",
-        "update",
-        "--force",
-        "--drain-timeout",
-        "600",
-    ]);
-    assert_eq!(code, 0, "{out}{err}");
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
-    assert!(
-        last.contains("run-update.sh") && last.contains(" --force --drain-timeout 600 || exit 90"),
-        "{calls}"
-    );
-    // --full runs bootstrap even when the host is current
-    let f = Fake::new("update-full");
-    fake_host_ssh(&f, "abc1234def", "abc1234def");
-    let (code, _, _) = f.run_dev(&["--host", "host-a", "update", "--full"]);
-    assert_eq!(code, 0);
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    assert!(calls.contains("run-update.sh"), "{calls}");
-}
-
 #[test]
 fn update_builds_nothing_here() {
     // runyard 0.20 built a development build from a checkout here (--dev --repo-dir)
@@ -1008,9 +950,6 @@ fn update_builds_nothing_here() {
     let (code, _, err) = f.run(&["update", "--dev", "--repo-dir", &missing]);
     assert_eq!(code, 2);
     assert!(err.contains("unexpected argument '--repo-dir'"), "{err}");
-    let (code, _, err) = f.run(&["--host", "host-a", "update", "--all"]);
-    assert_eq!(code, 2);
-    assert!(err.contains("leave out --host"), "{err}");
 }
 
 #[test]
@@ -1134,28 +1073,6 @@ esac"#,
         let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
         assert!(out.contains("runyard-wreck.timer starts them"), "{out}");
     }
-}
-
-#[test]
-fn update_follow_and_cancel_go_to_the_host_unit() {
-    let f = Fake::new("update-control");
-    f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
-    let (code, _, err) = f.run(&["--host", "host-a", "update", "--follow"]);
-    assert_eq!(code, 0, "{err}");
-    let (code, _, _) = f.run(&["--host", "host-a", "update", "--cancel"]);
-    assert_eq!(code, 0);
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    assert!(
-        calls.contains("sudo bash /opt/runyard/src/host/run-update.sh --follow"),
-        "{calls}"
-    );
-    assert!(
-        calls.contains("sudo bash /opt/runyard/src/host/run-update.sh --cancel"),
-        "{calls}"
-    );
-    let (code, _, err) = f.run(&["update", "--cancel"]);
-    assert_eq!(code, 2);
-    assert!(err.contains("are for a host"), "{err}");
 }
 
 #[test]
@@ -1587,6 +1504,7 @@ case "$*" in
   *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
   *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
   *RUNYARD-FETCH*|*"set -eu"*) echo "RUNYARD-FETCH already at abc"; echo "RUNYARD-STATE a b" ;;
+  *"cat > "*) cat > /dev/null ;;
 esac
 exit 0"#,
     );
@@ -1637,7 +1555,7 @@ fn sync_without_apply_only_shows_the_plan() {
     let f = Fake::new("sync-plan");
     fake_sync(&f, &sync_state());
     let file = f.root().join("fleet.toml");
-    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap()]);
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
     // not as declared, and no terminal to ask: the plan, and a last line that says what to do
     assert_eq!(code, 1, "{out}{err}");
     assert!(
@@ -1669,11 +1587,36 @@ fn sync_without_apply_only_shows_the_plan() {
 }
 
 #[test]
+fn sync_plans_the_latest_release_for_a_host_and_names_a_missing_answer() {
+    let f = Fake::new("sync-version");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("fleet.toml");
+    // no answer about the latest release: said, and runyard is left as it is
+    let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
+    assert!(
+        out.contains("host-a: cannot") && out.contains("its runyard is left as it is"),
+        "{out}"
+    );
+    assert!(!out.contains("update    runyard"), "{out}");
+    fs::create_dir_all(f.dir.join("rel")).unwrap();
+    fs::write(f.dir.join("rel/latest"), "v99.0.0\n").unwrap();
+    let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
+    assert!(
+        out.contains(&format!(
+            "update    runyard {} (abcdef1) -> v99.0.0 (runners drained first)",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{out}"
+    );
+}
+
+#[test]
 fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
     let f = Fake::new("sync-apply");
     fake_sync(&f, &sync_state());
     let file = f.root().join("fleet.toml");
-    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let (code, out, err) =
+        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
@@ -1725,10 +1668,10 @@ fn sync_refuses_an_old_host_and_a_public_repository() {
     let f = Fake::new("sync-refuse");
     fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.7.2"));
     let file = f.root().join("fleet.toml");
-    let (code, out, _) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let (code, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 1);
     assert!(
-        out.contains("Update it first: runyard update --host host-a"),
+        out.contains("Install it again first: runyard init --host host-a"),
         "{out}"
     );
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
@@ -1746,49 +1689,103 @@ fn sync_refuses_an_old_host_and_a_public_repository() {
         r#"echo "gh $*" >> "$FAKE_DIR/calls.log"; echo public"#,
     );
     let file = g.root().join("fleet.toml");
-    let (code, out, _) = g.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let (code, out, _) = g.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 1);
     assert!(out.contains("acme/BetaRun-dev is public"), "{out}");
     let calls = fs::read_to_string(g.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("ssh"), "{calls}");
 }
 
+/// The commit of this checkout, whose development build `published_dev` lays out.
+fn head() -> String {
+    let o = Command::new("git")
+        .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
 #[test]
-fn sync_now_has_each_host_look_for_its_build_and_names_one_too_old_to() {
-    let f = Fake::new("sync-now");
-    fake_sync(&f, &sync_state());
+fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
+    let f = Fake::new("sync-install");
+    fake_sync(
+        &f,
+        &sync_state().replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
+    );
+    f.published_dev();
+    let c = head();
+    f.write(
+        "fleet.toml",
+        &format!(
+            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
+        ),
+    );
     let file = f.root().join("fleet.toml");
-    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap(), "--now"]);
+    let (code, out, err) =
+        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        out.trim_end().ends_with("each host has looked for a new build (an update it started runs on the host to its end)"),
+        out.contains(&format!("-> dev@{c} (runners drained first)")),
         "{out}"
     );
+    assert!(out.contains("config  follow: release -> off"), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    assert!(calls.contains("sudo runyard host follow-now"), "{calls}");
     assert!(
-        !calls.contains("variable") && !calls.contains("token"),
+        calls.contains("cat > \"$HOME/.runyard-incoming\"/SHA256SUMS"),
         "{calls}"
     );
+    assert!(
+        calls.contains(&format!(
+            "sudo sh -c \"runyard host install dev@{c} --from '$HOME/.runyard-incoming' --detach || exit 90; runyard host sync-start "
+        )),
+        "{calls}"
+    );
+    assert_eq!(calls.matches("sudo").count(), 1, "one sudo: {calls}");
+}
 
-    let g = Fake::new("sync-now-old");
-    fake_sync(&g, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
-    let file = g.root().join("fleet.toml");
-    let (code, out, _) = g.run(&["sync", "--file", file.to_str().unwrap(), "--now"]);
-    assert_eq!(code, 1, "{out}");
-    assert!(
-        out.contains(
-            "host-a cannot update itself (runyard 0.20.0 (abcdef1)); runyard sync updates it"
+#[test]
+fn sync_updates_a_host_before_host_install_the_way_it_was() {
+    let f = Fake::new("sync-old-update");
+    fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
+    f.published_dev();
+    let c = head();
+    f.write(
+        "fleet.toml",
+        &format!(
+            "[hosts.host-a]\nversion = \"dev@{c}\"\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
         ),
-        "{out}"
     );
-    assert!(
-        out.trim_end()
-            .ends_with("✗ not done on host-a. Next: runyard sync"),
-        "{out}"
-    );
-    let calls = fs::read_to_string(g.dir.join("calls.log")).unwrap();
-    assert!(!calls.contains("follow-now"), "{calls}");
+    let file = f.root().join("fleet.toml");
+    let (code, out, err) =
+        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let update = calls.find("run-update.sh --prebuilt").expect(&calls);
+    let start = calls.find("sudo runyard host sync-start").expect(&calls);
+    assert!(update < start, "{calls}");
+    assert!(!calls.contains("host install dev@"), "{calls}");
+}
+
+#[test]
+fn the_hosts_are_updated_by_sync_alone_and_the_old_ways_say_so() {
+    let f = Fake::new("hosts-by-sync");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("fleet.toml");
+    for args in [
+        vec!["update", "--host", "host-a"],
+        vec!["update", "--all"],
+        vec!["update", "--host", "host-a", "--follow"],
+        vec!["sync", "--file", file.to_str().unwrap(), "--now"],
+    ] {
+        let (code, out, err) = f.run_dev(&args);
+        assert_ne!(code, 0, "{args:?}: {out}{err}");
+        assert!(
+            err.contains("runyard update installs runyard on this machine only")
+                && err.contains("runyard sync installs it"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(!f.dir.join("calls.log").exists(), "nothing was reached");
 }
 
 /// A misspelt or invalid line in the settings file is a failure that names it, not silently ignored.
@@ -1937,7 +1934,7 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     fake_sync(&f, &sync_state());
     let (mine, other) = config_repo(&f);
     let file = mine.join("fleet.toml");
-    let sync = || f.run(&["sync", "--file", file.to_str().unwrap()]);
+    let sync = || f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
 
     // up to date: the plan is shown (not applied: no terminal to ask)
     let (code, out, err) = sync();

@@ -684,7 +684,7 @@ pub fn recovery_hint() -> String {
         "runyard-wreck.timer starts them within 2 minutes; to do it now: sudo runyard start".into()
     } else {
         "nothing starts them automatically here (runyard-wreck.timer is not active on this host). \
-         Update the host, which starts every enabled runner when it ends (runyard update --host <host>), \
+         Repair the host, which starts every enabled runner when it ends (runyard init --host <host>), \
          or start them now: sudo runyard start"
             .into()
     }

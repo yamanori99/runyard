@@ -602,7 +602,7 @@ pub fn main(o: Opts) -> i32 {
         Ok(l) => l,
         Err(pid) => {
             say(&format!(
-                "runyard: another update or OS maintenance is running (PID {pid}); watch it with: runyard update --host {} --follow",
+                "runyard: another update or OS maintenance is running (PID {pid}); watch it with: runyard sync --host {} --follow",
                 crate::host::hostname()
             ));
             return 1;
@@ -683,7 +683,7 @@ fn run_steps(p: &Paths, ui: &mut Ui, o: &Opts) -> Result<(), i32> {
                     o.drain_timeout,
                     o.force,
                     &format!(
-                        "closing this view (Ctrl-C) leaves the update running; to stop it and start the runners again: runyard update --host {host} --cancel"
+                        "closing this view (Ctrl-C) leaves the update running; to stop it and start the runners again: runyard sync --host {host} --cancel"
                     ),
                     s,
                 )

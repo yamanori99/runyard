@@ -273,11 +273,11 @@ fn without_a_published_development_build_dev_changes_nothing() {
 }
 
 #[test]
-fn a_development_build_gives_a_host_only_the_published_one() {
+fn a_development_build_gives_a_new_host_only_the_published_one() {
     let Some(t) = T::new("devhost") else { return };
     // this program is a development build of its own commit, not of the published one
     t.dev(C, "runyard 9.9.0-DEV (0123456, dev build)");
-    let o = t.run(&["update", "--host", "host-a"]);
+    let o = t.run(&["init", "--host", "host-a"]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("is a development build"), "{out}");
@@ -286,16 +286,16 @@ fn a_development_build_gives_a_host_only_the_published_one() {
         "{out}"
     );
     assert!(out.contains("runyard update --dev"), "{out}");
-    let o = t.run(&["update", "--host", "host-a", "--dev"]);
-    assert!(
-        text(&o).contains("--dev is for this machine"),
-        "{}",
-        text(&o)
-    );
-    let o = t.run(&["update", "--host", "host-a", "--release", "v9.8.7"]);
-    assert!(
-        text(&o).contains("--release is for this machine"),
-        "{}",
-        text(&o)
-    );
+    // a running host gets the build its declaration names, from runyard sync
+    for args in [
+        vec!["update", "--host", "host-a", "--dev"],
+        vec!["update", "--host", "host-a", "--release", "v9.8.7"],
+    ] {
+        let o = t.run(&args);
+        assert!(
+            text(&o).contains("runyard sync installs it"),
+            "{}",
+            text(&o)
+        );
+    }
 }

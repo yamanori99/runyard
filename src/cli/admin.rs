@@ -116,7 +116,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     let maint = crate::cli::status::maintenance(host);
     if maint.present() && maint.live {
         return Err(format!(
-            "an update is running ({}); add the runners when it has ended (runyard update --host <host> --follow)",
+            "an update is running ({}); add the runners when it has ended (runyard sync --host <host> --follow)",
             maint.text.as_deref().unwrap_or("state unknown")
         ));
     }
@@ -589,7 +589,7 @@ pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
     if maint.present() && maint.live {
         return Err(format!(
             "an update is running ({}); it starts the runners again when it ends. \
-             Watch it with: runyard update --host <host> --follow, or stop it with: update --cancel",
+             Watch it with: runyard sync --host <host> --follow, or stop it with: runyard sync --host <host> --cancel",
             maint.text.as_deref().unwrap_or("state unknown")
         ));
     }

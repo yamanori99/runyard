@@ -13,9 +13,6 @@ fn short(c: &str) -> &str {
     c.get(..7).unwrap_or(c)
 }
 
-/// Set in the environment when `update --all` has re-run itself with the newly installed command.
-pub const REEXEC_ENV: &str = "RUNYARD_UPDATE_REEXEC";
-
 fn this_host() -> String {
     Command::new("hostname")
         .arg("-s")
