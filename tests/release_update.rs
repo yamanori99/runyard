@@ -242,7 +242,9 @@ fn the_development_build_is_installed_with_dev() {
 #[test]
 fn the_development_build_of_a_release_commit_is_installed_with_dev() {
     // main at a release pull request, before its tag: the version has no pre-release
-    let Some(t) = T::new("devrelcommit") else { return };
+    let Some(t) = T::new("devrelcommit") else {
+        return;
+    };
     t.dev(C, "runyard 9.9.0 (0123456, dev build)");
     let o = t.run(&["update", "--dev"]);
     let out = text(&o);

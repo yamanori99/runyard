@@ -545,7 +545,10 @@ mod tests {
         assert!(!is_dev_of("runyard 0.21.0-DEV (0123457, dev build)", c));
         // the commit of a release pull request, built before its tag
         assert!(is_dev_of("runyard 0.21.0 (0123456, dev build)", c));
-        assert!(!is_dev_of("runyard 0.21 (0123456, dev build)", c), "not a version");
+        assert!(
+            !is_dev_of("runyard 0.21 (0123456, dev build)", c),
+            "not a version"
+        );
         assert!(
             !is_dev_of("runyard 0.21.0-DEV (0123456)", c),
             "a release build"
