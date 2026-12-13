@@ -19,6 +19,16 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 3. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
 4. **Each host works on its own.** `runyard-master` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
 
+Once that is done, this is what happens each time you push:
+
+<p align="center"><a href="docs/images/job-flow.svg"><img src="docs/images/job-flow.svg" width="100%" alt="How a job reaches a host, in the five steps listed below"></a></p>
+
+1. You push (a pull request from a fork always runs on GitHub-hosted runners).
+2. GitHub queues the job for the labels in `CI_RUNS_ON`. `runyard-master` gets the queue with a read-only token; without one, the runners take turns.
+3. It gives a free seat to a runner of that repository, which comes online.
+4. The runner gets the job from GitHub and runs it; `runyard-clerk` checks it first and cleans up after.
+5. The log and the result appear on GitHub, as for a GitHub-hosted runner.
+
 ## Background
 
 runyard started in a small research group. A few office desktops had fallen out of use, and the question was whether, with Linux installed, they could run the CI of the group's private repositories. GitHub-hosted runners are convenient, but private repositories have a limited number of minutes, and the machines are small. What began as a few shell scripts on one machine became this tool.
@@ -103,15 +113,7 @@ Side by side:
 
 ## Architecture
 
-Each repository gets a few runners on each host, each with its own Unix user. A host lets only a limited number of jobs run at once (`max-concurrent-jobs`): that many runners are online on GitHub, and the others wait offline. A resident process, `runyard-master`, decides which runners are online, giving the seats to the repositories whose jobs are waiting, and shares memory between the running jobs.
-
-<p align="center"><a href="docs/images/job-flow.svg"><img src="docs/images/job-flow.svg" width="100%" alt="How a job reaches a host, in the five steps listed below"></a></p>
-
-1. You push (a pull request from a fork always runs on GitHub-hosted runners).
-2. GitHub queues the job for the labels in `CI_RUNS_ON`. `runyard-master` gets the queue with a read-only token; without one, the runners take turns.
-3. It gives a free seat to a runner of that repository, which comes online.
-4. The runner gets the job from GitHub and runs it; `runyard-clerk` checks it first and cleans up after.
-5. The log and the result appear on GitHub, as for a GitHub-hosted runner.
+Each repository gets a few runners on each host, each with its own Unix user. A host lets only a limited number of jobs run at once (`max-concurrent-jobs`): that many runners are online on GitHub, and the others wait offline. A resident process, `runyard-master`, decides which runners are online, giving the seats to the repositories whose jobs are waiting, and shares memory between the running jobs. How a job reaches a host is shown at the top of this page.
 
 On a host with two seats and n runners of one repository, two of them online (one running a job, one waiting for one), this is what runs. There is one `Runner.Listener` for each runner that holds a seat, so at most as many as the host has seats (`max-concurrent-jobs`). Lines drawn with `┊` are not processes: a runner on standby has none, so a process viewer (`ps -ef --forest`, `top`, `systemd-cgls`) does not show it; `runyard status` does.
 
