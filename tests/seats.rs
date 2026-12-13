@@ -566,7 +566,8 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
     let _ = worker.kill();
     let _ = worker.wait();
     assert!(
-        r.out.contains("heavy - 1.13 is counted as 10.3 GiB (its last 1 run(s))")
+        r.out
+            .contains("heavy - 1.13 is counted as 10.3 GiB (its last 1 run(s))")
             && r.out
                 .contains(&format!("{} gave its seat up while idle", u("d-1"))),
         "{}",
@@ -642,7 +643,8 @@ fn memory_is_still_shared_while_an_update_drains_the_runners() {
     let _ = worker.kill();
     let _ = worker.wait();
     assert!(
-        r.out.contains("heavy - 1.13 is counted as 17.2 GiB (its last 1 run(s))"),
+        r.out
+            .contains("heavy - 1.13 is counted as 17.2 GiB (its last 1 run(s))"),
         "the running job is still watched: {}",
         r.out
     );
