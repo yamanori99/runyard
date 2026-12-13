@@ -400,7 +400,12 @@ pub fn job_started() -> i32 {
         println!("{}", crate::keep_private::warning());
     }
     // which run this is, for runyard-master to find the job on GitHub (job_link.rs)
-    let hint = me.home.join("actions-runner").join(super::job_link::HINT);
+    // _diag: the one place in the runner's directory a job may write (listener.rs)
+    let _ = fs::create_dir_all(me.home.join("actions-runner/_diag"));
+    let hint = me
+        .home
+        .join("actions-runner/_diag")
+        .join(super::job_link::HINT);
     let _ = fs::remove_file(&hint);
     if let Some(t) = super::job_link::hint_text(
         &env("GITHUB_REPOSITORY"),
@@ -485,7 +490,7 @@ pub fn job_started() -> i32 {
 /// Where job-started notes how many processes of the unit had been killed for memory.
 /// In the runner's own directory, which the cleanup keeps (only this user reads it).
 fn oom_file(me: &Me) -> PathBuf {
-    me.home.join("actions-runner").join(".runyard-oom")
+    me.home.join("actions-runner/_diag").join(".runyard-oom")
 }
 
 /// Say so when the kernel killed a process of this job for exceeding its memory limit: the job's
@@ -569,7 +574,11 @@ pub fn job_completed() -> i32 {
     let me = identity(&conf);
     report_stopped();
     report_oom(&me);
-    let _ = fs::remove_file(me.home.join("actions-runner").join(super::job_link::HINT));
+    let _ = fs::remove_file(
+        me.home
+            .join("actions-runner/_diag")
+            .join(super::job_link::HINT),
+    );
     let work = me.home.join("work");
     let wr = match fs::canonicalize(&work) {
         Ok(w) if w.starts_with(&me.home) && w != me.home => w,

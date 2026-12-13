@@ -789,3 +789,31 @@ fn what_a_finished_job_left_behind_is_ended() {
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(ended.and_then(|e| e.signal()), Some(9), "{out}");
 }
+
+/// A runner whose .env holds more than registration wrote there gets no seat: the listener
+/// passes it to every job (listener.rs, env_intact), so it is not started until registered again.
+#[test]
+fn a_runner_whose_env_was_changed_gets_no_seat() {
+    let s = S::new("env");
+    let root = s.s.s("srv");
+    s.conf(&format!(
+        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_ROOT={root}\nRUNYARD_MIN_FREE_GIB=1\n"
+    ));
+    let good = "LANG=C.UTF-8\nACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\n";
+    s.s.set("srv/o.a.1/actions-runner/.env", good);
+    s.s.set(
+        "srv/o.b.1/actions-runner/.env",
+        &format!("{good}LD_PRELOAD=/tmp/x.so\n"),
+    );
+    let r = s.gate("a-1");
+    assert!(r.ok(), "{}", r.out);
+    let r = s.gate("b-1");
+    assert!(!r.ok(), "{}", r.out);
+    assert!(
+        r.out
+            .contains("its .env sets LD_PRELOAD, which runyard does not set there"),
+        "{}",
+        r.out
+    );
+    assert_eq!(s.seated(), "a-1");
+}
