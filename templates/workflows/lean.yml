@@ -1,0 +1,20 @@
+# runs-on: your hosts while the variable CI_RUNS_ON is set, GitHub-hosted otherwise; forks always GitHub.
+# Not yet run on a runyard host (checked with actionlint).
+name: Lean
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Installs elan and the toolchain of lean-toolchain into the job's home, builds and tests with
+      # lake, and fetches Mathlib's cache when the project depends on it.
+      - uses: leanprover/lean-action@v1
