@@ -24,7 +24,7 @@ GitHub-hosted runners are convenient, but the minutes of private repositories ar
 
 - **Your workflows stay as they are.** Only `runs-on` changes, and it reads a repository variable: delete the variable and your jobs go back to GitHub-hosted runners.
 - **Every job starts clean**, as on GitHub. Nothing a job leaves behind (caches, toolchains, files, processes) reaches the next one.
-- **The host protects itself, not your workflow.** Jobs share CPU and memory without your having to size them; what may not run (public repositories, pull requests from forks, a job when the disk is full) is refused with the reason in the job's log.
+- **The host protects itself, not your workflow.** Jobs share CPU and memory without your having to size them ([What a job gets](#what-a-job-gets)); what may not run (public repositories, pull requests from forks, a job when the disk is full) is refused with the reason in the job's log.
 - **One file describes everything.** Hosts, repositories and limits are declared in a file in a private repository of your own, and `runyard sync` makes the hosts match it. runyard itself holds no site's settings.
 - **Maintenance never cuts a job.** Updates and the nightly OS updates wait until running jobs are done, and run to their end on the host even if your terminal closes.
 
@@ -94,7 +94,7 @@ Side by side:
 | Preinstalled tools | many (toolchains, Docker, browsers, ...) | basic tools and `gh` only; toolchains come from `setup-*` actions |
 | Caches | the tool cache holds some toolchains; language caches are restored from workflow caches | empty at the start of every job; workflow caches work the same way |
 | Concurrency | practically unlimited | at most `max-concurrent-jobs` jobs per host; further jobs wait on GitHub (or go to another host), not on the host |
-| CPU and memory | a fixed size per job, set by GitHub's runner type | the host's own, shared by the jobs that run at once ([docs/cli.md](docs/cli.md), "Memory") |
+| CPU and memory | a fixed size per job, set by GitHub's runner type | the host's own, shared by the jobs that run at once ([What a job gets](#what-a-job-gets)) |
 | Forks and public repositories | run | never run on your hosts |
 
 ## How it works
@@ -127,11 +127,24 @@ systemd
       └─ runyard-clerk job-completed   for a moment: cleans
 ```
 
-How a host shares itself between the jobs that run at once: seats limit how many run, memory is shared with a share each job keeps, CPU and disk I/O are shared by weight, and a nearly full disk takes no new job. Details are in [docs/cli.md](docs/cli.md) ("What a job gets").
-
-<p align="center"><a href="docs/images/sharing.svg"><img src="docs/images/sharing.svg" width="100%" alt="Seats, memory shares with the four rules (admission, borrowing, giving back, stopping), CPU and disk I/O by weight, and the free disk space a host keeps"></a></p>
-
 `runyard-master`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
+
+### What a job gets
+
+The host decides what each job may use; a workflow asks for nothing and cannot take more. The drawing shows a host with four seats, two of them running jobs.
+
+<p align="center"><a href="docs/images/sharing.svg"><img src="docs/images/sharing.svg" width="100%" alt="Seats held by runners of three repositories, memory shares with one job borrowing from an idle runner's share, CPU and disk I/O shared by weight, and the free disk space a host keeps"></a></p>
+
+- **Seats.** At most `max-concurrent-jobs` jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online on GitHub; the others are on standby, with no process. `runyard-master` gives a free seat to a repository whose jobs are waiting (with a read-only token; without one, the runners take turns). A runner with a job keeps its seat until the job ends.
+- **Memory.** The host keeps a reserve for the OS, the runners' listeners and runyard, and divides the rest into one share per seat. `runyard-master` keeps to four rules:
+  1. *Admission.* A runner goes online only if what the running jobs are known to need (from their past runs) and one more share fit, and enough memory is free.
+  2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares; a runner without a job holds only what it uses.
+  3. *Giving back.* When another job needs its share, a job beyond its share is slowed until it is back within it. It is not stopped.
+  4. *Stopping.* Only if memory is nearly used up and a job within its share keeps waiting for it, the job furthest beyond its share is stopped, with the reason in its log. A job within its share is never stopped.
+- **CPU and disk I/O** are shared by equal weight, with no cap: a job alone may use the whole host. Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs; a value set in the workflow wins.
+- **Disk space.** Below `min-free-gib` free, no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
+
+Details, with the numbers runyard uses, are in [docs/cli.md](docs/cli.md) ("What a job gets").
 
 ## Day-to-day
 
