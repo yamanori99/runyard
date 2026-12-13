@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- Building runyard takes Rust 1.100 or later (was declared 1.88, never checked). CI now builds with the declared version.
 - Breaking: an update takes over hosts of 0.20.0 and later. A host on an older version must be installed again (its runners removed, the old installation deleted); `runyard sync` stops before it changes anything there and says so. Support for releases before 0.19 (`runyard-balance`, `runyard-recover`) and for an installation under the old name lab-runner is gone.
 
 ### Fixed

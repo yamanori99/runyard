@@ -2,7 +2,7 @@
 name = "testkit"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version.workspace = true
 publish = false
 description = "Test support of runyard: stand-ins for systemctl, curl and the like, and helpers for the integration tests"
 
