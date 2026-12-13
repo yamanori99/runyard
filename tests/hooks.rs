@@ -461,7 +461,7 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
         "{}",
         r.out
     );
-    assert!(!h.home.join("actions-runner/.runyard-oom").exists());
+    assert!(!h.home.join("actions-runner/_diag/.runyard-oom").exists());
 }
 
 /// runyard-master stopped the job's steps for lack of memory and kept Runner.Worker: the
