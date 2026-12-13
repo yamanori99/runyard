@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 548" width="1040" height="548" role="img" aria-labelledby="t d">
   <title id="t">runyard: how a host shares itself between jobs</title>
-  <desc id="d">Seats: at most max-concurrent-jobs jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online; runyard-master gives a free seat to a repository whose jobs wait on GitHub. Memory: the host keeps a reserve, and each seat has an equal share of the rest; a job may use more while the others do not need theirs. Admission: a seat is given only if what the running jobs are known to need and one more share fit. Borrowing: a job may grow into what the others do not use. Giving back: when others need theirs, a job beyond its share is slowed. Stopping: as a last resort, the job furthest beyond its share is stopped, never one within it. CPU and disk I/O are shared by equal weight without a cap. Below the free disk space min-free-gib, no runner goes online. The numbers are an example.</desc>
+  <desc id="d">Seats: at most max-concurrent-jobs jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online; runyard-master gives a free seat to a repository whose jobs wait on GitHub. Memory: the host keeps a reserve, and each seat has an equal share of the rest; a job may use more while the others do not need theirs. Admission: a seat is given only if what the running jobs are known to need and one more share fit. Borrowing: a job may grow into what the others do not use. Giving back: when others need theirs, a job beyond its share is slowed. Stopping: as a last resort, the job furthest beyond its share is stopped, never one within it. CPU and disk I/O are shared by equal weight without a cap. Below the free disk space min-free-gib, no runner goes online. The drawing shows no particular host.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -34,7 +34,7 @@
   <rect class="card" x="44" y="76" width="296" height="394" rx="8"/>
   <text class="b" x="60" y="102">Seats</text>
   <text class="m" x="60" y="126">max-concurrent-jobs</text>
-  <text class="s" x="60" y="146">jobs that run at once (example: 4)</text>
+  <text class="s" x="60" y="146">jobs that run at once (4 drawn)</text>
   <rect class="seat" x="60"  y="158" width="56" height="22" rx="4"/>
   <rect class="seat" x="124" y="158" width="56" height="22" rx="4"/>
   <rect class="seat" x="188" y="158" width="56" height="22" rx="4"/>
@@ -57,16 +57,16 @@
   <text class="s" x="60" y="418">GitHub; a runner with a job never</text>
   <text class="s" x="60" y="437">gives its seat up.</text>
 
-  <!-- memory: 32 GiB = 380 px; reserve 4 GiB, four shares of 7 GiB -->
+  <!-- memory: reserve, then four equal shares -->
   <rect class="card" x="356" y="76" width="412" height="394" rx="8"/>
   <text class="b" x="372" y="102">Memory</text>
-  <text class="s" x="372" y="126">example: 32 GiB, 4 seats</text>
+  <text class="s" x="372" y="126">a reserve for the OS, then one share per seat</text>
   <rect class="reserve" x="372" y="140" width="47.5" height="30" rx="3"/>
   <rect class="share" x="419.5" y="140" width="83.1" height="30"/>
   <rect class="share" x="502.6" y="140" width="83.1" height="30"/>
   <rect class="share" x="585.7" y="140" width="83.1" height="30"/>
   <rect class="share" x="668.8" y="140" width="83.2" height="30"/>
-  <!-- job 1: 5 GiB in its share; job 2: 12 GiB, 5 beyond its share -->
+  <!-- job 1 within its share; job 2 beyond it -->
   <rect class="use" x="423.5" y="148" width="55.4" height="14" rx="2"/>
   <rect class="use" x="506.6" y="148" width="75.1" height="14" rx="2"/>
   <rect class="borrow" x="585.7" y="146" width="59.4" height="18" rx="3"/>
@@ -74,8 +74,8 @@
   <text class="s" x="544" y="190" text-anchor="middle">job 2</text>
   <text class="s" x="627" y="190" text-anchor="middle">lent</text>
   <text class="s" x="710" y="190" text-anchor="middle">idle</text>
-  <text class="s" x="372" y="212">reserve 4 GiB, a share of 7 GiB per seat;</text>
-  <text class="s" x="372" y="231">job 2 uses 12 GiB, more than its share</text>
+  <text class="s" x="372" y="212">share = (memory − reserve) / seats;</text>
+  <text class="s" x="372" y="231">job 2 uses more than its share</text>
   <text class="s" x="372" y="264"><tspan style="font-weight:600;fill:var(--fg)">Admission:</tspan> a seat is given only if the running</text>
   <text class="s" x="372" y="283">jobs' known peaks and one more share fit.</text>
   <text class="s" x="372" y="314"><tspan style="font-weight:600;fill:var(--fg)">Borrowing:</tspan> a job may grow into what the</text>
@@ -103,5 +103,5 @@
   <text class="s" x="800" y="396">What a job wrote is</text>
   <text class="s" x="800" y="415">removed after it.</text>
 
-  <text class="s" x="24" y="522" style="fill:var(--muted)">The numbers are an example: runyard derives the shares from the host's memory and its settings.</text>
+  <text class="s" x="24" y="522" style="fill:var(--muted)">runyard derives the reserve and the shares from each host's memory and max-concurrent-jobs; the drawing shows no particular host.</text>
 </svg>
