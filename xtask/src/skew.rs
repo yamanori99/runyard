@@ -3,9 +3,10 @@
 //! updated by the sync itself), and the newer program must work with what the older one left:
 //! its commands, its settings and its units.
 //!
-//! For each older build, the latest release and the newest development build (when it is not this
-//! commit): a fresh container (the image of systemd-test, systemd as PID 1) is set up as a host
-//! by that build's own `runyard init --host`, which downloads it from GitHub and verifies it as
+//! For each older build, the newest release and the newest development build that are not newer
+//! than this commit (a host never goes back; on a release branch, main's builds are newer): a
+//! fresh container (the image of systemd-test, systemd as PID 1) is set up as a host by that
+//! build's own `runyard init --host`, which downloads it from GitHub and verifies it as
 //! on a real host. Then this checkout's runyard runs `sync --yes` with a declaration that pins
 //! the development build of this commit, laid out on disk as GitHub publishes one
 //! (RUNYARD_DOWNLOAD_BASE). The host must end on this commit's build with runyard-master
@@ -65,14 +66,19 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
     lay_out(&work, &new, &commit)?;
     println!("skew-test: this commit: {new_version}");
 
+    let this = semver_of(&new_version)?;
     let mut olds = vec![];
+    // A host never goes back to an older build, so an older build here is one no newer than this
+    // commit: on a release branch, the newest release of that line, and no build of main.
     if from != From::Dev {
-        let release = latest_release()?;
-        olds.push(download(
-            &work,
-            &release,
-            &format!("runyard-{release}-{TARGET}"),
-        )?);
+        match newest_release(&api("releases?per_page=100")?, &this) {
+            Some(release) => olds.push(download(
+                &work,
+                &release,
+                &format!("runyard-{release}-{TARGET}"),
+            )?),
+            None => println!("skew-test: no release is older than this commit; skipped"),
+        }
     }
     let dev = if from == From::Release {
         None
@@ -83,7 +89,11 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
         Some((tag, c)) if c != commit => {
             let mut old = download(&work, &tag, &format!("runyard-dev-{c}-{TARGET}"))?;
             old.dev = Some(tag);
-            olds.push(old);
+            if newer(&old, &this)? {
+                println!("skew-test: {} is newer than this commit; skipped", old.what);
+            } else {
+                olds.push(old);
+            }
         }
         Some(_) => println!("skew-test: the newest development build is this commit; skipped"),
         None if from == From::Release => {}
@@ -102,9 +112,16 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
             && c != commit
         {
             println!("skew-test: {now} was published while {tag} was tried; trying {now}");
-            let mut newer = download(&work, &now, &format!("runyard-dev-{c}-{TARGET}"))?;
-            newer.dev = Some(now);
-            r = try_one(root, &work, &newer, &new, &commit, &new_version, keep);
+            let mut next = download(&work, &now, &format!("runyard-dev-{c}-{TARGET}"))?;
+            next.dev = Some(now);
+            if newer(&next, &this)? {
+                println!(
+                    "skew-test: {} is newer than this commit; skipped",
+                    next.what
+                );
+                continue;
+            }
+            r = try_one(root, &work, &next, &new, &commit, &new_version, keep);
         }
         r?;
         passed += 1;
@@ -406,12 +423,33 @@ fn api(path: &str) -> R<serde_json::Value> {
         .map_err(|e| format!("GitHub's answer to {path} does not read: {e}"))
 }
 
-fn latest_release() -> R<String> {
-    api("releases/latest")?
-        .get("tag_name")
-        .and_then(|t| t.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| "GitHub names no latest release".into())
+/// The version in `runyard --version`'s line ("runyard 0.21.1 (6959c65, dev build)").
+fn semver_of(line: &str) -> R<semver::Version> {
+    line.split_whitespace()
+        .nth(1)
+        .and_then(|v| semver::Version::parse(v).ok())
+        .ok_or_else(|| format!("no version in {line:?}"))
+}
+
+/// Whether an older build is in fact newer than this commit (main's builds, seen from a release
+/// branch): a host would refuse to go back to this commit.
+fn newer(old: &Old, this: &semver::Version) -> R<bool> {
+    Ok(semver_of(&version_of(&old.program)?)? > *this)
+}
+
+/// The tag of the newest release (not a pre-release) that is no newer than `this`.
+fn newest_release(list: &serde_json::Value, this: &semver::Version) -> Option<String> {
+    list.as_array()?
+        .iter()
+        .filter_map(|r| {
+            let t = r.get("tag_name")?.as_str()?;
+            let pre = r.get("prerelease")?.as_bool()?;
+            let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
+            let v = semver::Version::parse(t.strip_prefix('v')?).ok()?;
+            (!pre && !draft && v <= *this).then(|| (v, t.to_string()))
+        })
+        .max()
+        .map(|(_, t)| t)
 }
 
 /// The newest development build: its tag and commit.
@@ -475,4 +513,41 @@ fn download(work: &Path, tag: &str, name: &str) -> R<Old> {
         program: dir.join(name).join("runyard"),
         dev: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_branch_starts_from_its_own_line() {
+        let list = serde_json::json!([
+            {"tag_name": "dev-a430a12b6f4b", "prerelease": true, "draft": false},
+            {"tag_name": "v0.22.0", "prerelease": false, "draft": false},
+            {"tag_name": "v0.21.1", "prerelease": false, "draft": false},
+            {"tag_name": "v0.21.0", "prerelease": false, "draft": false},
+            {"tag_name": "v0.21.2", "prerelease": false, "draft": true},
+        ]);
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        assert_eq!(
+            newest_release(&list, &v("0.21.2-DEV")).as_deref(),
+            Some("v0.21.1")
+        );
+        assert_eq!(
+            newest_release(&list, &v("0.21.1")).as_deref(),
+            Some("v0.21.1")
+        );
+        assert_eq!(
+            newest_release(&list, &v("0.23.0-DEV.3")).as_deref(),
+            Some("v0.22.0")
+        );
+        assert_eq!(newest_release(&list, &v("0.20.0")), None);
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_version_line() {
+        let v = semver_of("runyard 0.22.0-DEV.11 (a430a12, dev build)").unwrap();
+        assert!(v > semver_of("runyard 0.21.1 (6959c65, dev build)").unwrap());
+        assert!(semver_of("runyard").is_err());
+    }
 }
