@@ -18,13 +18,15 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 4. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
 5. **The runners take the jobs.** They connect out to GitHub; a host needs no open port.
 
-## Why
+## Background
 
-GitHub-hosted runners are convenient, but the minutes of private repositories are limited, and the machines are small. If you have a few Linux machines to spare, runyard turns them into runners that behave as much as possible like `ubuntu-latest`:
+runyard started in a small research group. A few office desktops had fallen out of use, and the question was whether, with Linux installed, they could run the CI of the group's private repositories. GitHub-hosted runners are convenient, but private repositories have a limited number of minutes, and the machines are small. What began as a few shell scripts on one machine became this tool.
 
-- **Your workflows stay as they are.** Only `runs-on` changes, and it reads a repository variable: delete the variable and your jobs go back to GitHub-hosted runners.
+Its aim is runners that a workflow written for `ubuntu-latest` can use unchanged:
+
+- **Workflows stay as they are.** Only `runs-on` changes, and it reads a repository variable: delete the variable and your jobs go back to GitHub-hosted runners.
 - **Every job starts clean**, as on GitHub. Nothing a job leaves behind (caches, toolchains, files, processes) reaches the next one.
-- **The host protects itself, not your workflow.** Jobs share CPU and memory without your having to size them; what may not run (public repositories, pull requests from forks, a job when the disk is full) is refused with the reason in the job's log.
+- **The host enforces its limits; the workflow declares none.** Jobs share CPU and memory without being sized ([Resources per job](#resources-per-job)); what may not run (public repositories, pull requests from forks, a job when the disk is full) is refused with the reason in the job's log.
 - **One file describes everything.** Hosts, repositories and limits are declared in a file in a private repository of your own, and `runyard sync` makes the hosts match it. runyard itself holds no site's settings.
 - **Maintenance never cuts a job.** Updates and the nightly OS updates wait until running jobs are done, and run to their end on the host even if your terminal closes.
 
@@ -32,7 +34,7 @@ GitHub-hosted runners are convenient, but the minutes of private repositories ar
 
 You need:
 
-- one or more machines with a fresh Ubuntu Server, the same release as `ubuntu-latest`, that you can reach with `ssh <host>` as a user who may use `sudo`;
+- one or more machines with a fresh Ubuntu Server (the release behind `ubuntu-latest` is recommended, and `doctor` warns when it differs) that you can reach with `ssh <host>` as a user who may use `sudo`;
 - on your workstation (Linux or macOS), the GitHub CLI `gh`, signed in as someone who administers the repositories;
 - private repositories (public ones are never served).
 
@@ -76,28 +78,29 @@ Jobs now run on your hosts while the variable `CI_RUNS_ON` is set, and on GitHub
 
 More: the declaration file and its options ([docs/sync.md](docs/sync.md)), all commands ([docs/cli.md](docs/cli.md)).
 
-## Writing workflows for these runners
+## Workflows
 
 Most workflows run unchanged. A few things differ from GitHub-hosted runners:
 
 - **Toolchains come from `setup-*` actions** (`julia-actions/setup-julia`, `actions/setup-python`, `dtolnay/rust-toolchain`, ...). The host has only basic tools and `gh` preinstalled.
 - **Nothing is cached between jobs.** The home directory, the tool cache and the work area are emptied at the start and the end of every job. Use workflow caches (`actions/cache`, `julia-actions/cache`) for speed, as on GitHub ([docs/caching.md](docs/caching.md)).
 - **There is no `sudo`.** A package a job needs is added to the host's package list instead.
+- **A job's name cannot say where it runs.** GitHub evaluates the name before a runner is chosen, so a name such as `test - ubuntu-latest` (often from a matrix) stays the same on your hosts. Name jobs after what they do, such as the Julia version; the job's page shows the runner, and the first lines of its log say it is self-hosted, with the host's OS.
 
 Side by side:
 
-| Item | GitHub-hosted (`ubuntu-latest`) | runyard host |
+| | GitHub-hosted (`ubuntu-latest`) | runyard host |
 |---|---|---|
-| OS | the Ubuntu release behind `ubuntu-latest` | the same release, installed by you |
-| Machine | a fresh virtual machine per job | the same machine is reused; all job state is removed at the start and end of each job (section 2.2) |
+| OS | the Ubuntu release behind `ubuntu-latest` | what the host's administrator installed; the same release is recommended |
+| Machine | a fresh virtual machine per job | the same machine is reused; all job state is removed at the start and end of each job ([design](docs/design.md), 2.2) |
 | `sudo` | available without a password | not available: add the packages a job needs to the host's package list instead |
 | Preinstalled tools | many (toolchains, Docker, browsers, ...) | basic tools and `gh` only; toolchains come from `setup-*` actions |
 | Caches | the tool cache holds some toolchains; language caches are restored from workflow caches | empty at the start of every job; workflow caches work the same way |
 | Concurrency | practically unlimited | at most `max-concurrent-jobs` jobs per host; further jobs wait on GitHub (or go to another host), not on the host |
-| CPU and memory | a fixed size per job, set by GitHub's runner type | the host's own, shared by the jobs that run at once ([docs/cli.md](docs/cli.md), "Memory") |
+| CPU and memory | a fixed size per job, set by GitHub's runner type | the host's own, shared by the jobs that run at once ([Resources per job](#resources-per-job)) |
 | Forks and public repositories | run | never run on your hosts |
 
-## How it works
+## Architecture
 
 Each repository gets a few runners on each host, each with its own Unix user. A host lets only a limited number of jobs run at once (`max-concurrent-jobs`): that many runners are online on GitHub, and the others wait offline. A resident process, `runyard-master`, decides which runners are online, giving the seats to the repositories whose jobs are waiting, and shares memory between the running jobs.
 
@@ -129,14 +132,42 @@ systemd
 
 `runyard-master`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
 
-## Day-to-day
+### Resources per job
+
+The host decides what each job may use; a workflow asks for nothing and cannot take more. The drawing shows a host with four seats: two runners are running jobs, two are online and waiting for one.
+
+<p align="center"><a href="docs/images/sharing.svg"><img src="docs/images/sharing.svg" width="100%" alt="Seats held by runners of three repositories, memory shares with one job borrowing from the share of a runner without a job, CPU and disk I/O shared by weight, and the free disk space a host keeps"></a></p>
+
+- **Seats.** At most `max-concurrent-jobs` jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online on GitHub; the others are on standby, with no process. `runyard-master` gives a free seat to a repository whose jobs are waiting (with a read-only token; without one, the runners take turns). A runner with a job keeps its seat until the job ends.
+- **Memory.** The host keeps a reserve for the OS, the runners' listeners and runyard, and divides the rest into one share per seat. `runyard-master` keeps to four rules:
+  1. *Admission.* A runner goes online only if what the running jobs are known to need (from their past runs) and one more share fit, and enough memory is free.
+  2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares; a runner without a job holds only what it uses.
+  3. *Giving back.* When another job needs its share, a job beyond its share is slowed until it is back within it. It is not stopped.
+  4. *Stopping.* Only if memory is nearly used up and a job within its share keeps waiting for it, the job furthest beyond its share is stopped, with the reason in its log. A job within its share is never stopped.
+- **CPU and disk I/O** are shared by equal weight, with no cap: a job alone may use the whole host. Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs; a value set in the workflow wins.
+- **Disk space.** Below `min-free-gib` free, no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
+
+Details, with the numbers runyard uses, are in [docs/cli.md](docs/cli.md) ("What a job gets").
+
+What a runner costs in each state of the figure:
+
+| State | GitHub minutes | Job time | On the host |
+|---|---|---|---|
+| running a job | none: GitHub does not bill self-hosted runners (its billing documentation, checked December 2026) | the job's `timeout-minutes` runs from when the runner takes the job; GitHub's limit for a self-hosted job is 5 days | the job's processes, within its seat and its memory share |
+| online, waiting for a job | none | none: no job is running | one `Runner.Listener` process waiting on GitHub; it holds a seat, and its memory share stays reserved for the job it may get, though running jobs may borrow it meanwhile |
+| standby | none | none: a queued job waits on GitHub, where nothing counts against its timeout (GitHub cancels a job that waits more than 24 hours) | nothing: its service is stopped |
+
+GitHub announced a per-minute charge for self-hosted runners in private repositories for 2026 and then postponed it; see [its billing documentation](https://docs.github.com/en/billing/concepts/product-billing/github-actions) for the current terms.
+
+## Operation
 
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
-- `runyard update` installs the latest release on your workstation; `runyard update --all` brings every declared host to it, waiting for running jobs.
+- `runyard sync` is the one command for changes: it shows a plan, asks once, and ends with one line that says whether everything is as declared and, if not, what to type next.
+- `runyard update` installs the latest release on your workstation. Each host installs new releases of runyard itself (or development builds, if set to follow them), checked and between jobs, in its nightly maintenance window; `runyard sync --now` has it look at once.
 - Each host installs OS updates once a night, between jobs, and reboots only when an update needs it.
 - While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
 
-## Limits
+## Limitations
 
 - The job hooks run as the job's own user, so they keep jobs apart from each other and from the host, not from a malicious workflow. Serve only repositories you trust.
 - Self-hosted runners cost nothing on GitHub's side, but the machines and their electricity are yours.
@@ -162,10 +193,10 @@ cargo xtask systemd-test            # the real systemd 259 in a container (needs
 src/                  the program (Rust): the command, the hooks, updates, maintenance, sync
   host/                 what runs on the host (bootstrap, drain, releases, hooks, seats, runyard-master, OS maintenance, sync job)
 host/                 files for the host; the program embeds them
-  install-cli.sh        stage 0: builds the program on the host with a temporary Rust toolchain (root)
-  bootstrap.sh          builds, then runs `runyard host bootstrap` (root)
-  run-update.sh         builds, then runs `runyard host update`: the update, detached from the session (root)
-  runyard.conf       default settings (installed once; change them with `runyard config` or `sync`)
+  install-cli.sh        stage 0: checks and stages a delivered release (or builds from the checkout) (root)
+  bootstrap.sh          stage 0, then `runyard host bootstrap` (root)
+  run-update.sh         stage 0, then `runyard host update`: the update, detached from the session (root)
+  runyard.conf          default settings (installed once; change them with `runyard config` or `sync`)
   packages.txt          packages installed with apt
   runner.lock           the lowest runner version and its SHA-256 (newer ones: runner-follow)
   conf/                 apt and needrestart settings (no automatic reboot by unattended-upgrades)
