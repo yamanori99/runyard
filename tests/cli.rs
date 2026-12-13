@@ -1761,8 +1761,11 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     // the update, then the rest of the sync, under one sudo (doctor is not run between them)
+    // (the flags between them follow the terminal: --utf8, --color)
+    let update = calls.find("run-update.sh --prebuilt '$HOME/.runyard-incoming'");
+    let start = calls.find(" || exit 90; runyard host sync-start ");
     assert!(
-        calls.contains("--prebuilt '$HOME/.runyard-incoming' || exit 90; runyard host sync-start "),
+        matches!((update, start), (Some(u), Some(s)) if u < s && !calls[u..s].contains('\n')),
         "{calls}"
     );
     // one sudo that may ask for the password (the checkout's `sudo -n` never asks)
