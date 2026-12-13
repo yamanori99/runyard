@@ -148,6 +148,16 @@ The host decides what each job may use; a workflow asks for nothing and cannot t
 
 Details, with the numbers runyard uses, are in [docs/cli.md](docs/cli.md) ("What a job gets").
 
+What a runner costs in each state of the figure:
+
+| State | GitHub minutes | Job time | On the host |
+|---|---|---|---|
+| running a job | none: GitHub does not bill self-hosted runners (its billing documentation, checked December 2026) | the job's `timeout-minutes` runs from when the runner takes the job; GitHub's limit for a self-hosted job is 5 days | the job's processes, within its seat and its memory share |
+| online, waiting for a job | none | none: no job is running | one `Runner.Listener` process waiting on GitHub; it holds a seat, and its memory share stays reserved for the job it may get, though running jobs may borrow it meanwhile |
+| standby | none | none: a queued job waits on GitHub, where nothing counts against its timeout (GitHub cancels a job that waits more than 24 hours) | nothing: its service is stopped |
+
+GitHub announced a per-minute charge for self-hosted runners in private repositories for 2026 and then postponed it; see [its billing documentation](https://docs.github.com/en/billing/concepts/product-billing/github-actions) for the current terms.
+
 ## Operation
 
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
