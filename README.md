@@ -129,7 +129,7 @@ systemd
 
 How a host shares itself between the jobs that run at once: seats limit how many run, memory is shared with a share each job keeps, CPU and disk I/O are shared by weight, and a nearly full disk takes no new job. Details are in [docs/cli.md](docs/cli.md) ("What a job gets").
 
-<p align="center"><a href="docs/images/sharing.svg"><img src="docs/images/sharing.svg" width="100%" alt="Seats, memory shares with the rules M1 to M4, CPU and disk I/O by weight, and the free disk space a host keeps"></a></p>
+<p align="center"><a href="docs/images/sharing.svg"><img src="docs/images/sharing.svg" width="100%" alt="Seats, memory shares with the four rules (admission, borrowing, giving back, stopping), CPU and disk I/O by weight, and the free disk space a host keeps"></a></p>
 
 `runyard-master`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
 

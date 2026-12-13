@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 548" width="1040" height="548" role="img" aria-labelledby="t d">
   <title id="t">runyard: how a host shares itself between jobs</title>
-  <desc id="d">Seats: at most max-concurrent-jobs jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online; runyard-master gives a free seat to a repository whose jobs wait on GitHub. Memory: the host keeps a reserve, and each seat has an equal share of the rest; a job may use more while the others do not need theirs. M1: a seat is given only if what the running jobs are known to need and one more share fit. M2: a job may grow into what the others do not use. M3: when others need theirs, a job beyond its share is slowed. M4: as a last resort, the job furthest beyond its share is stopped, never one within it. CPU and disk I/O are shared by equal weight without a cap. Below the free disk space min-free-gib, no runner goes online. The numbers are an example.</desc>
+  <desc id="d">Seats: at most max-concurrent-jobs jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online; runyard-master gives a free seat to a repository whose jobs wait on GitHub. Memory: the host keeps a reserve, and each seat has an equal share of the rest; a job may use more while the others do not need theirs. Admission: a seat is given only if what the running jobs are known to need and one more share fit. Borrowing: a job may grow into what the others do not use. Giving back: when others need theirs, a job beyond its share is slowed. Stopping: as a last resort, the job furthest beyond its share is stopped, never one within it. CPU and disk I/O are shared by equal weight without a cap. Below the free disk space min-free-gib, no runner goes online. The numbers are an example.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -22,8 +22,6 @@
     .share { fill: var(--card); stroke: var(--line); stroke-width: 1; }
     .use { fill: var(--host); }
     .borrow { fill: var(--you-bg); stroke: var(--you); stroke-width: 2; stroke-dasharray: 7 5; animation: march 1.4s linear infinite; }
-    .num { font-size: 10.5px; font-weight: 700; fill: var(--bg); }
-    .dot { fill: var(--host); }
     @keyframes march { to { stroke-dashoffset: -24; } }
     @media (prefers-reduced-motion: reduce) { .borrow { animation: none; } }
   </style>
@@ -78,18 +76,15 @@
   <text class="s" x="710" y="190" text-anchor="middle">idle</text>
   <text class="s" x="372" y="212">reserve 4 GiB, a share of 7 GiB per seat;</text>
   <text class="s" x="372" y="231">job 2 uses 12 GiB, more than its share</text>
-  <circle class="dot" cx="382" cy="267" r="13"/><text class="num" x="382" y="271" text-anchor="middle">M1</text>
-  <text class="s" x="402" y="272">A seat is given only if the running jobs' known</text>
-  <text class="s" x="402" y="291">peaks and one more share fit in the budget.</text>
-  <circle class="dot" cx="382" cy="321" r="13"/><text class="num" x="382" y="325" text-anchor="middle">M2</text>
-  <text class="s" x="402" y="326">A job may grow into what the others do not use.</text>
-  <circle class="dot" cx="382" cy="356" r="13"/><text class="num" x="382" y="360" text-anchor="middle">M3</text>
-  <text class="s" x="402" y="361">When the others need theirs, a job beyond its</text>
-  <text class="s" x="402" y="380">share is slowed (memory.high), not stopped.</text>
-  <circle class="dot" cx="382" cy="410" r="13"/><text class="num" x="382" y="414" text-anchor="middle">M4</text>
-  <text class="s" x="402" y="415">Last resort: the job furthest beyond its share</text>
-  <text class="s" x="402" y="434">is stopped, never one within it; the reason</text>
-  <text class="s" x="402" y="453">goes into the job's log.</text>
+  <text class="s" x="372" y="264"><tspan style="font-weight:600;fill:var(--fg)">Admission:</tspan> a seat is given only if the running</text>
+  <text class="s" x="372" y="283">jobs' known peaks and one more share fit.</text>
+  <text class="s" x="372" y="314"><tspan style="font-weight:600;fill:var(--fg)">Borrowing:</tspan> a job may grow into what the</text>
+  <text class="s" x="372" y="333">others do not use.</text>
+  <text class="s" x="372" y="364"><tspan style="font-weight:600;fill:var(--fg)">Giving back:</tspan> when the others need theirs,</text>
+  <text class="s" x="372" y="383">a job beyond its share is slowed, not stopped.</text>
+  <text class="s" x="372" y="414"><tspan style="font-weight:600;fill:var(--fg)">Stopping:</tspan> the last resort, only the job furthest</text>
+  <text class="s" x="372" y="433">beyond its share, never one within it; the</text>
+  <text class="s" x="372" y="452">reason goes into the job's log.</text>
 
   <!-- CPU, disk -->
   <rect class="card" x="784" y="76" width="216" height="206" rx="8"/>
