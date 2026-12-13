@@ -16,7 +16,7 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 0. **Install** runyard on your workstation (the machine you work at) from its GitHub releases (checked before it is installed).
 1. **`runyard init`** prepares each host over SSH.
 2. **Declare** hosts and repositories in `runyard.toml`, ideally in a private repository of your own.
-3. **`runyard sync`** makes the hosts match it over SSH, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
+3. **`runyard sync`** reads the declaration on your workstation, checks with `git fetch` that it is that repository's latest (it pulls nothing and stops if you are behind), and makes the hosts match it over SSH; hosts never read the repository, and through `gh` registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
 4. **Each host works on its own.** `runyard-scout` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
 
 Once that is done, this is what happens each time you push:
