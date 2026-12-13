@@ -469,7 +469,6 @@ fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
     } else {
         migrate_conf(p, s);
     }
-    instances::adopt_all(p, s);
     let id = st.staged.clone().ok_or("nothing staged")?;
     if let Err(e) = files_commit(p, &id, st, s) {
         s.line(&format!("installing release {id} failed: {e}"));

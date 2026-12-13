@@ -1,9 +1,7 @@
 //! `runyard host release ...` and `host preflight` in a temporary directory: a new release
 //! (program, hook and maintenance entry points, systemd files) is staged without touching the one
-//! in use, switched atomically, and rolled back; a program that does not run is refused; the
-//! layouts of older versions (plain directories before 0.4, shell releases of 0.4 to 0.6) are
-//! taken over; each runner is put into the slice of its repository; pre-flight checks say why they
-//! stop.
+//! in use, switched atomically, and rolled back; a program that does not run is refused; each
+//! runner is put into the slice of its repository; pre-flight checks say why they stop.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -66,12 +64,12 @@ impl Host {
         a.extend_from_slice(args);
         self.run(&mut self.cmd(&a))
     }
-    /// Stage a release whose commit is `marker`, also written into its drop-in.
+    /// Stage a release whose commit is `marker`, also written into its runner template.
     fn stage(&self, marker: &str) -> String {
         let r = self.rel(&["stage", marker]);
         assert!(r.ok, "stage {marker}: {}", r.err);
         let conf = self.p(&format!(
-            "opt/releases/{}/systemd/runner-hardening.conf",
+            "opt/releases/{}/systemd/runyard-runner@.service",
             r.out
         ));
         let mut text = read(&conf);
@@ -83,7 +81,7 @@ impl Host {
         read(&self.p("opt/current/commit")).trim().to_string()
     }
     fn dropin(&self) -> String {
-        read(&self.p("systemd/actions.runner.x.service.d/runyard.conf"))
+        read(&self.p("systemd/runyard-runner@.service"))
             .lines()
             .last()
             .unwrap_or("")
@@ -100,25 +98,13 @@ fn next_second() {
 }
 
 #[test]
-fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
+fn stage_switch_rollback_and_prune() {
     let h = Host::new("main");
-    // the layout of versions before 0.4: real directories
-    write(&h.p("opt/hooks/job-started.sh"), "# marker old");
-    write(&h.p("opt/hooks/common.sh"), "old");
-    write(&h.p("opt/hooks/job-completed.sh"), "old");
-    let _ = fs::create_dir_all(h.p("opt/maintenance"));
-    write(
-        &h.p("systemd/actions.runner.x.service.d/runyard.conf"),
-        "# marker old",
-    );
+    // a runner of the template (its drop-in directory)
+    let _ = fs::create_dir_all(h.p("systemd/runyard-runner@o.x.1.service.d"));
 
     let a = h.stage("aaaaaaa1111");
-    assert_eq!(
-        read(&h.p("opt/hooks/job-started.sh")),
-        "# marker old",
-        "staging changed the hooks in use"
-    );
-    assert!(!h.p("opt/hooks").is_symlink());
+    assert!(!h.p("opt/current").exists(), "staging switched");
     let ra = h.p(&format!("opt/releases/{a}"));
     assert!(ra.join("bin/runyard").is_file());
     let want = format!(
@@ -146,17 +132,12 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
     assert_eq!(
         h.dropin(),
         "# marker aaaaaaa1111",
-        "the drop-in belongs to the same release"
+        "the runner template belongs to the same release"
     );
     assert_eq!(
         fs::read(h.p("usr/runyard")).ok(),
         fs::read(ra.join("bin/runyard")).ok(),
         "the command is the release's program"
-    );
-    assert_eq!(h.rel(&["previous"]).out, "legacy");
-    assert_eq!(
-        read(&h.p("opt/releases/legacy/hooks/job-started.sh")),
-        "# marker old"
     );
     let hidden = fs::read_dir(h.p("opt"))
         .map(|d| {
@@ -169,11 +150,11 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
 
     // the runner is put into the slice of its repository
     assert!(
-        read(&h.p("systemd/actions.runner.x.service.d/runyard-slice.conf"))
-            .contains("Slice=runyard-x.slice"),
+        read(&h.p("systemd/runyard-runner@o.x.1.service.d/runyard-slice.conf"))
+            .contains("Slice=runyard-o_x.slice"),
         "runner drop-in names its slice"
     );
-    assert!(read(&h.p("systemd/runyard-x.slice")).contains("Description=runyard runners x"));
+    assert!(read(&h.p("systemd/runyard-o_x.slice")).contains("Description=runyard runners o/x"));
 
     // a second release, then rollback
     next_second();
@@ -187,7 +168,7 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
     assert_eq!(
         h.dropin(),
         "# marker aaaaaaa1111",
-        "program, entry points and drop-in return together"
+        "program, entry points and runner template return together"
     );
     assert!(h.switch(&b).ok);
 
@@ -236,7 +217,6 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
         h.p(&format!("opt/releases/{}", h.rel(&["previous"]).out))
             .is_dir()
     );
-    assert!(!h.p("opt/releases/legacy").exists());
     assert_eq!(h.marker(), "eeeeeee4");
     let syntax = Command::new("sh")
         .arg("-n")
@@ -244,46 +224,6 @@ fn stage_switch_rollback_and_prune_from_the_layout_before_0_4() {
         .status()
         .is_ok_and(|s| s.success());
     assert!(syntax, "the entry points still work through the links");
-}
-
-#[test]
-fn a_shell_release_of_0_4_to_0_6_is_taken_over_and_can_be_rolled_back_to() {
-    let h = Host::new("shell");
-    let old = "opt/releases/20261211T000000Z-d1ce002";
-    write(&h.p(&format!("{old}/hooks/job-started.sh")), "# shell hook");
-    write(&h.p(&format!("{old}/commit")), "d1ce002\n");
-    write(
-        &h.p(&format!("{old}/maintenance/runyard-wreck.sh")),
-        "# recover",
-    );
-    write(
-        &h.p(&format!("{old}/systemd/runner-hardening.conf")),
-        "# marker shell",
-    );
-    let _ = fs::create_dir_all(h.p(&format!("{old}/lib")));
-    let link = |target: &str, at: &str| {
-        std::os::unix::fs::symlink(target, h.p(at)).unwrap_or_else(|e| panic!("{e}"));
-    };
-    link("releases/20261211T000000Z-d1ce002", "opt/current");
-    link("current/hooks", "opt/hooks");
-    link("current/maintenance", "opt/maintenance");
-    write(&h.p("usr/runyard"), "old command");
-    next_second();
-    let n = h.stage("fffffff7777");
-    assert!(h.switch(&n).ok);
-    assert_eq!(h.marker(), "fffffff7777");
-    assert_eq!(h.rel(&["previous"]).out, "20261211T000000Z-d1ce002");
-    assert_eq!(
-        fs::read_link(h.p("opt/hooks")).ok(),
-        Some(PathBuf::from("current/hooks"))
-    );
-    assert!(h.rel(&["rollback"]).ok);
-    assert_eq!(read(&h.p("opt/hooks/job-started.sh")), "# shell hook");
-    assert_eq!(
-        fs::read(h.p("usr/runyard")).ok(),
-        fs::read(h.p(&format!("opt/releases/{n}/bin/runyard"))).ok(),
-        "the command is kept (the shell release has no program)"
-    );
 }
 
 #[test]

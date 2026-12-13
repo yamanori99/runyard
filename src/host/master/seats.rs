@@ -82,20 +82,11 @@ fn running(state: Option<&String>) -> bool {
 }
 
 /// Runners of one repository: the unit name without its member number
-/// (actions.runner.lab-br-analysis-2.service -> actions.runner.lab-br-analysis,
-/// runyard-runner@o.r.2.service -> runyard-runner@o.r).
+/// (runyard-runner@o.r.2.service -> runyard-runner@o.r); any other name stands for itself.
 pub fn group(unit: &str) -> String {
     let u = unit.strip_suffix(".service").unwrap_or(unit);
-    if crate::instance::is_template_unit(unit) {
-        return match u.rsplit_once('.') {
-            Some((head, _)) => head.to_string(),
-            None => u.to_string(),
-        };
-    }
-    match u.rsplit_once('-') {
-        Some((head, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => {
-            head.to_string()
-        }
+    match u.rsplit_once('.') {
+        Some((head, _)) if crate::instance::is_template_unit(unit) => head.to_string(),
         _ => u.to_string(),
     }
 }
@@ -492,42 +483,35 @@ mod tests {
     #[test]
     fn groups() {
         assert_eq!(
-            group("actions.runner.lab-br-analysis-2.service"),
-            "actions.runner.lab-br-analysis"
-        );
-        assert_eq!(
             group("runyard-runner@example.paper-2026.3.service"),
             "runyard-runner@example.paper-2026"
         );
-        assert_eq!(
-            group("actions.runner.o-r.node-alpha-paper.service"),
-            "actions.runner.o-r.node-alpha-paper"
-        );
+        assert_eq!(group("other.service"), "other");
     }
 
     #[test]
     fn ranking_prefers_repositories_without_a_runner_online() {
         let h = vec![
-            ("actions.runner.lab-a-1.service".to_string(), 1.0),
-            ("actions.runner.lab-a-2.service".to_string(), 2.0),
+            ("runyard-runner@o.a.1.service".to_string(), 1.0),
+            ("runyard-runner@o.a.2.service".to_string(), 2.0),
         ];
         let w = vec![
-            ("actions.runner.lab-a-3.service".to_string(), 3.0),
-            ("actions.runner.lab-b-1.service".to_string(), 9.0),
-            ("actions.runner.lab-c-1.service".to_string(), 5.0),
+            ("runyard-runner@o.a.3.service".to_string(), 3.0),
+            ("runyard-runner@o.b.1.service".to_string(), 9.0),
+            ("runyard-runner@o.c.1.service".to_string(), 5.0),
         ];
         assert_eq!(
             ranked(&w, &h, None),
             vec![
-                "actions.runner.lab-c-1.service",
-                "actions.runner.lab-b-1.service",
-                "actions.runner.lab-a-3.service"
+                "runyard-runner@o.c.1.service",
+                "runyard-runner@o.b.1.service",
+                "runyard-runner@o.a.3.service"
             ]
         );
         // jobs wait for a: it goes first although it has runners online
         let mut d = BTreeMap::new();
         d.insert(
-            "actions.runner.lab-a".to_string(),
+            "runyard-runner@o.a".to_string(),
             super::super::demand::Need {
                 queued: 2,
                 oldest: 30,
@@ -537,15 +521,15 @@ mod tests {
             },
         );
         d.insert(
-            "actions.runner.lab-b".to_string(),
+            "runyard-runner@o.b".to_string(),
             super::super::demand::Need::default(),
         );
         assert_eq!(
             ranked(&w, &h, Some(&d)),
             vec![
-                "actions.runner.lab-a-3.service",
-                "actions.runner.lab-c-1.service",
-                "actions.runner.lab-b-1.service"
+                "runyard-runner@o.a.3.service",
+                "runyard-runner@o.c.1.service",
+                "runyard-runner@o.b.1.service"
             ]
         );
     }

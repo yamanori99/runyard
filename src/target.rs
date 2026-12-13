@@ -85,19 +85,9 @@ impl Target {
     }
 }
 
-/// An instance name: a runner key (`owner.repo.n`, 0.10; see runner_names.rs), or a name of
-/// runyard before 0.10: `[a-z][a-z0-9-]{0,15}`.
+/// An instance name: a runner key (`owner.repo.n`; see runner_names.rs).
 pub fn valid_instance(s: &str) -> bool {
-    valid_legacy(s) || valid_key(s)
-}
-
-/// A name of runyard before 0.10 (users gha-<name>, units actions.runner.*).
-pub fn valid_legacy(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() <= 16
-        && b.first().is_some_and(u8::is_ascii_lowercase)
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+    valid_key(s)
 }
 
 /// A runner key made from the target and number (owner.repo.n or org.n), and nothing else.
@@ -114,23 +104,9 @@ pub fn key_base(t: &Target) -> String {
     }
 }
 
-/// The longest base name: instances are named <base>-1 ... <base>-16.
-pub const MAX_BASE: usize = 13;
-
-/// A base name: a valid instance name short enough for the "-<n>" suffix.
-pub fn valid_base(s: &str) -> bool {
-    valid_instance(s) && s.len() <= MAX_BASE && !s.ends_with('-')
-}
-
-/// "<base>.<n>" (a key) or "<base>-<n>" (a name before 0.10) -> n, for names of the group
-/// <base>. A key base (it has a dot, or is an organization) takes the dot.
+/// "<base>.<n>" -> n, for the runner keys of the group <base>.
 pub fn member_number(base: &str, name: &str) -> Option<u32> {
-    let rest = name.strip_prefix(base)?;
-    let n = if valid_legacy(base) && !valid_key(name) {
-        rest.strip_prefix('-')?
-    } else {
-        rest.strip_prefix('.')?
-    };
+    let n = name.strip_prefix(base)?.strip_prefix('.')?;
     n.parse().ok().filter(|n| *n >= 1)
 }
 
@@ -173,13 +149,9 @@ mod tests {
 
     #[test]
     fn instance_names() {
-        assert!(valid_instance("paper"));
-        assert!(valid_instance("old-br"));
-        assert!(!valid_instance("Paper"));
-        assert!(!valid_instance("1x"));
-        assert!(!valid_instance("abcdefghijklmnopq"));
-        assert_eq!(member_number("paper", "paper-3"), Some(3));
-        // runner keys (0.10)
+        // names of runyard before 0.10 are not instances any more
+        assert!(!valid_instance("paper"));
+        assert!(!valid_instance("old-br"));
         assert!(valid_instance("example.WeatherModel.jl.2"));
         assert!(valid_key("example.WeatherModel.jl.2"));
         assert!(!valid_key("example.x"));
@@ -193,7 +165,7 @@ mod tests {
             None
         );
         assert_eq!(member_number("lab", "lab.1"), Some(1));
-        assert_eq!(member_number("lab", "lab-1"), Some(1));
+        assert_eq!(member_number("lab", "lab-1"), None);
         assert_eq!(
             key_base(&Target::parse("example/paper", false).unwrap()),
             "example.paper"
@@ -201,6 +173,5 @@ mod tests {
         assert!(Target::parse("ex.ample/paper", false).is_err());
         assert_eq!(member_number("paper", "paper"), None);
         assert_eq!(member_number("paper", "paper-x"), None);
-        assert!(valid_base("rd-analysis") && !valid_base("abcdefghijklmn"));
     }
 }

@@ -318,10 +318,6 @@ enum HostCmd {
     },
     /// Stop the running sync after its current step.
     SyncCancel,
-    /// As the runner user: copy bin/runsvc.sh to where the runner unit runs it.
-    PrepareRunner,
-    /// As the runner user: delete the .service marker svc.sh left (after the unit is gone).
-    ForgetService,
     /// As the runner user: download actions/runner and register it.
     InstallRunner {
         #[arg(long)]
@@ -927,8 +923,6 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         }
         HostCmd::CheckUpgrade { from, json } => host::update::upgrade::main(from, json),
         HostCmd::SyncCancel => host::sync_job::cancel(),
-        HostCmd::PrepareRunner => host::runner::instances::prepare_runner()?,
-        HostCmd::ForgetService => host::runner::instances::forget_service()?,
         HostCmd::Names { target, n, org } => {
             let r = crate::runner_names::RunnerName::new(target::Target::parse(&target, org)?, n);
             println!("display {}", r.display());

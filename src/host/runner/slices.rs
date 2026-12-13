@@ -4,8 +4,8 @@
 //!
 //!   runyard.slice
 //!   ├─ runyard-system.slice           runyard-master and the services of the timers
-//!   ├─ runyard-weather_model.slice      the runners of one repository (one base name)
-//!   │  ├─ actions.runner.lab-weather-model-1.service
+//!   ├─ runyard-example_paper.slice    the runners of one repository
+//!   │  ├─ runyard-runner@example.paper.1.service
 //!   │  └─ ...
 //!   └─ ...
 //!
@@ -23,20 +23,14 @@ pub const DROPIN: &str = "runyard-slice.conf";
 pub const SYSTEM: &str = "runyard-system.slice";
 const PREFIX: &str = "runyard-";
 
-/// The base name of a runner unit: weather-model for actions.runner.lab-weather-model-2.service, the
-/// runner's own name for a unit of a version before 0.7 (actions.runner.<owner>-<repo>.<name>).
+/// What a runner unit serves: owner/repo, or the organization; the unit's group otherwise.
 pub fn base(unit: &str) -> String {
-    if let Some(r) = template_name(unit) {
-        return match r.target {
+    match template_name(unit) {
+        Some(r) => match r.target {
             crate::target::Target::Repo { owner, repo } => format!("{owner}/{repo}"),
             crate::target::Target::Org { org } => org,
-        };
-    }
-    let g = crate::host::master::seats::group(unit);
-    let g = g.strip_prefix("actions.runner.").unwrap_or(&g);
-    match g.strip_prefix("lab-") {
-        Some(b) => b.to_string(),
-        None => g.rsplit('.').next().unwrap_or(g).to_string(),
+        },
+        None => crate::host::master::seats::group(unit),
     }
 }
 
@@ -111,10 +105,7 @@ pub fn prune(p: &Paths) {
     let used: Vec<String> = names
         .iter()
         .filter_map(|n| n.strip_suffix(".d"))
-        .filter(|u| {
-            (u.starts_with("actions.runner.") && u.ends_with(".service"))
-                || crate::instance::is_template_unit(u)
-        })
+        .filter(|u| crate::instance::is_template_unit(u))
         .filter(|u| p.systemd_dir.join(format!("{u}.d")).join(DROPIN).exists())
         .map(slice_of)
         .collect();
@@ -139,25 +130,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_slice_is_one_level_below_runyard_slice() {
-        assert_eq!(
-            slice_of("actions.runner.lab-weather-model-2.service"),
-            "runyard-weather_model.slice"
-        );
-        assert_eq!(
-            slice_of("actions.runner.lab-paper-2026-1.service"),
-            "runyard-paper_2026.slice"
-        );
-        // a unit of a version before 0.7: <owner>-<repo>.<host>-<name>
-        assert_eq!(
-            slice_of("actions.runner.o-r.node-alpha-paper.service"),
-            "runyard-node_alpha_paper.slice"
-        );
-    }
-
-    #[test]
-    fn a_base_named_system_does_not_take_the_system_slice() {
-        // a runner of 0.10: its repository; the dash is lost, so a hash keeps it unique
+    fn the_slice_of_a_repository_is_one_level_below_runyard_slice() {
+        // the dash is lost, so a hash keeps the name unique
         let t = slice_of("runyard-runner@example.weather-model.2.service");
         assert!(
             t.starts_with("runyard-example_weather_model_")
@@ -168,10 +142,6 @@ mod tests {
         assert_eq!(
             slice_of("runyard-runner@example.paper.1.service"),
             "runyard-example_paper.slice"
-        );
-        assert_eq!(
-            slice_of("actions.runner.lab-system-1.service"),
-            "runyard-system_runners.slice"
         );
     }
 }

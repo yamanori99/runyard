@@ -23,7 +23,7 @@
 use crate::target::Target;
 
 /// The prefix of runyard's runner users: short, because ps and btop show about 8 characters of a
-/// user name, and distinct from gha- (runyard before 0.9, and other tools) and runner (GitHub's
+/// user name, and distinct from gha- (other tools) and runner (GitHub's
 /// hosted images).
 pub const USER_PREFIX: &str = "ry-";
 /// Linux user names are at most 32 characters.

@@ -9,7 +9,8 @@ use std::time::Duration;
 use testkit::{Run, Sandbox};
 
 const BIN: &str = env!("CARGO_BIN_EXE_runyard");
-const UNITS: &str = "actions.runner.a\nactions.runner.b\nactions.runner.c\n";
+const UNITS: &str =
+    "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\nrunyard-runner@o.r.3.service\n";
 
 struct U(Sandbox);
 
@@ -33,9 +34,17 @@ impl U {
             ("RUNYARD_UPDATE_RESULT", "state/result"),
             ("RUNYARD_DRAIN_DIR", "state/maintenance"),
             ("RUNYARD_DRAIN_LEGACY_DIR", "run"),
+            ("RUNYARD_RECORDS", "records"),
         ] {
             let p = s.s(v);
             s.setenv(k, &p);
+        }
+        // the root-owned records name the runner units (a template's instances are not unit files)
+        for k in ["o.r.1", "o.r.2", "o.r.3"] {
+            s.set(
+                &format!("records/{k}.unit"),
+                &format!("runyard-runner@{k}.service\n"),
+            );
         }
         U(s)
     }
@@ -226,8 +235,11 @@ fn a_host_left_by_an_interrupted_old_update() {
     // markers in /run, no state directory, no recover timer (as 0.2.0 left a host)
     let u = U::new("old");
     u.0.set("run/maintenance", "draining since 2026-12-11 10:07:00Z\n");
-    u.0.set("run/drained", "actions.runner.a\nactions.runner.c\n");
-    u.0.set("active", "actions.runner.b\n");
+    u.0.set(
+        "run/drained",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.3.service\n",
+    );
+    u.0.set("active", "runyard-runner@o.r.2.service\n");
     let r = u.update(&[], &[]);
     assert!(
         r.ok() && r.out.contains("step two") && !u.0.get("state/result").is_empty(),
@@ -249,8 +261,9 @@ fn a_host_left_by_an_interrupted_old_update() {
         r.out
     );
     assert!(
-        r.out
-            .contains("runner services not running: actions.runner.a actions.runner.c"),
+        r.out.contains(
+            "runner services not running: runyard-runner@o.r.1.service runyard-runner@o.r.3.service"
+        ),
         "{}",
         r.out
     );

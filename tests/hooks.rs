@@ -43,7 +43,8 @@ impl H {
     fn new(name: &str) -> H {
         let t = TempDir::new(&format!("hooks-{name}"));
         let root = t.path().join("srv");
-        let home = root.join("test");
+        // the runner key example.draft.1 has the user ry-draft-20fe0c-1
+        let home = root.join("example.draft.1");
         let work = home.join("work");
         for d in [
             "actions-runner",
@@ -127,7 +128,7 @@ impl H {
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &self.home)
             .env("RUNYARD_TESTING", "1")
-            .env("RUNYARD_TEST_USER", "gha-test")
+            .env("RUNYARD_TEST_USER", "ry-draft-20fe0c-1")
             .env("RUNYARD_CONF", self.p("conf"))
             .env(
                 "RUNYARD_TEST_TMPDIRS",

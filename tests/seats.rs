@@ -11,8 +11,10 @@ use testkit::{Run, Sandbox};
 
 const BIN: &str = env!("CARGO_BIN_EXE_runyard");
 
+/// The unit of runner `n` ("a-1": the first runner of repository o/a).
 fn u(n: &str) -> String {
-    format!("actions.runner.lab-{n}.service")
+    let (repo, k) = n.rsplit_once('-').unwrap_or((n, "1"));
+    format!("runyard-runner@o.{repo}.{k}.service")
 }
 
 struct S {
@@ -93,8 +95,13 @@ impl S {
                 rd.flatten()
                     .filter_map(|e| {
                         let n = e.file_name().to_string_lossy().into_owned();
-                        n.strip_prefix("seat.actions.runner.lab-")
-                            .map(|x| x.trim_end_matches(".service").to_string())
+                        n.strip_prefix("seat.runyard-runner@o.").map(|x| {
+                            let k = x.trim_end_matches(".service");
+                            match k.rsplit_once('.') {
+                                Some((repo, n)) => format!("{repo}-{n}"),
+                                None => k.to_string(),
+                            }
+                        })
                     })
                     .collect()
             })
@@ -322,7 +329,7 @@ fn only_runner_units_are_checked_and_the_old_name_still_works() {
     let s = S::new("names");
     let r = s.s.run(
         BIN,
-        &["host", "seat-check", "actions.runner.../x.service"],
+        &["host", "seat-check", "runyard-runner@../x.1.service"],
         &[],
     );
     assert_eq!(r.code, 2, "an invalid unit name is refused");
@@ -342,7 +349,7 @@ fn a_lowered_limit_cuts_no_job() {
     for n in ["a-1", "b-1", "c-1"] {
         s.gate(n);
     }
-    s.s.set("busy", "gha-a-1\n");
+    s.s.set("busy", "user-o.a.1\n");
     s.conf("RUNYARD_MAX_CONCURRENT_JOBS=1\n");
     let r = s.master(&[]);
     assert_eq!(s.verbs(), "freeze stop", "the safe way: frozen, stopped");
@@ -378,7 +385,7 @@ fn turns_give_an_idle_runners_seat_to_a_busy_repository() {
     s.gate("a-1");
     s.gate("b-1");
     s.gate("b-2");
-    s.s.set("busy", "gha-b-1\n");
+    s.s.set("busy", "user-o.b.1\n");
     // idle for less than the dwell (longer than any machine's uptime)
     s.master(&[("RUNYARD_SEAT_DWELL", "999999999")]);
     assert!(!s.s.get("log").lines().any(|l| l.starts_with("stop")));
@@ -489,21 +496,12 @@ fn a_runner_handed_a_job_while_frozen_keeps_its_seat() {
     s.gate("a-1");
     s.gate("b-1");
     s.gate("b-2");
-    s.s.set("busy", "gha-b-1\n");
+    s.s.set("busy", "user-o.b.1\n");
     s.s.set("announce-on-freeze", &format!("{}\n", u("a-1")));
     s.master(&[("RUNYARD_SEAT_DWELL", "0")]);
     assert!(s.logged(&format!("thaw {}", u("a-1"))));
     assert!(!s.logged(&format!("stop {}", u("a-1"))));
     assert!(!s.logged(&format!("start {}", u("b-2"))));
-}
-
-#[test]
-fn runners_paused_by_0_7_are_started_again() {
-    let s = S::new("migration");
-    s.state("a-1", "inactive");
-    s.s.set("var/paused", &format!("{} 1700000000\n", u("a-1")));
-    s.master(&[]);
-    assert!(s.logged(&format!("start {}", u("a-1"))) && !s.s.exists("var/paused"));
 }
 
 /// A job known to grow far beyond its share keeps its room (job_sizes.rs, M1): with four seats
@@ -558,7 +556,7 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
         "var/weights.json",
         &format!(
             "{{\"{}\\theavy - 1.13\": {{\"peaks\": [{}], \"seen\": 1}}}}",
-            u("a-1"),
+            "o.a",
             9 * gib
         ),
     );
@@ -634,7 +632,7 @@ fn memory_is_still_shared_while_an_update_drains_the_runners() {
         "var/weights.json",
         &format!(
             "{{\"{}\\theavy - 1.13\": {{\"peaks\": [{}], \"seen\": 1}}}}",
-            u("a-1"),
+            "o.a",
             15 * gib
         ),
     );

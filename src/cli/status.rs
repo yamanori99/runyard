@@ -269,7 +269,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             is_removed(&r.inst),
             r.inst.target_display(),
             crate::target::member_number(
-                r.inst.name.rsplit_once('-').map(|x| x.0).unwrap_or(""),
+                r.inst.name.rsplit_once('.').map(|x| x.0).unwrap_or(""),
                 &r.inst.name,
             )
             .unwrap_or(0),
@@ -1008,10 +1008,10 @@ mod tests {
             vec![("active (frozen), takes no job".into(), Fault)]
         );
         assert_eq!(
-            tones(2, "2 of 3 active; paper-2: failed (failed)"),
+            tones(2, "2 of 3 active; o.paper.2: failed (failed)"),
             vec![
                 ("2 of 3 active".into(), Attention),
-                ("paper-2: failed (failed)".into(), Fault)
+                ("o.paper.2: failed (failed)".into(), Fault)
             ]
         );
         assert_eq!(tones(2, "stopped for update")[0].1, Attention);

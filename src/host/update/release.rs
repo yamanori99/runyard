@@ -10,8 +10,7 @@
 //!
 //! The runner calls its hooks by the path in its .env and needs a script there, and the timers of
 //! older releases name scripts too, so hooks/ and maintenance/ hold one-line scripts that exec the
-//! program of the release in use. A rollback to a release of a version before 0.7.0 (bash
-//! scripts) works the same way: every path the runners and timers use stays valid.
+//! program of the release in use, so a rollback keeps every path the runners and timers use.
 
 use crate::host::{Paths, embedded, mkdir_mode, write_atomic};
 use std::fs;
@@ -149,16 +148,6 @@ pub fn stage(p: &Paths, bin: &Path, commit: &str) -> Result<String, String> {
                 .map_err(|e| e.to_string())?;
         }
         fs::write(
-            stage.join("systemd/runner-hardening.conf"),
-            embedded::RUNNER_DROPIN,
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            stage.join("systemd/runner.service.in"),
-            embedded::RUNNER_UNIT_TEMPLATE,
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
             stage.join("systemd").join(embedded::TEMPLATE_UNIT_NAME),
             embedded::TEMPLATE_UNIT,
         )
@@ -256,89 +245,10 @@ fn exchange(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    let st = Command::new("cp")
-        .arg("-a")
-        .arg(from)
-        .arg(to)
-        .status()
-        .map_err(|e| e.to_string())?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(format!("cp -a {} failed", from.display()))
-    }
-}
-
-/// The first time: keep what is installed now (real directories) as release `legacy`.
-fn adopt_legacy(p: &Paths) -> Result<(), String> {
-    let hooks = p.opt.join("hooks");
-    if fs::symlink_metadata(p.opt.join("current")).is_ok() {
-        return Ok(());
-    }
-    if !fs::symlink_metadata(&hooks).is_ok_and(|m| m.is_dir()) {
-        return Ok(());
-    }
-    let leg = p.opt.join("releases/legacy");
-    let _ = fs::remove_dir_all(&leg);
-    mkdir_mode(&leg.join("systemd"), 0o755).map_err(|e| e.to_string())?;
-    copy_tree(&hooks, &leg.join("hooks"))?;
-    let maint = p.opt.join("maintenance");
-    if maint.is_dir() {
-        copy_tree(&maint, &leg.join("maintenance"))?;
-    } else {
-        mkdir_mode(&leg.join("maintenance"), 0o755).map_err(|e| e.to_string())?;
-    }
-    for d in dropin_dirs(p) {
-        let c = d.join("runyard.conf");
-        if c.is_file() {
-            copy_file(&c, &leg.join("systemd/runner-hardening.conf"), 0o644)?;
-            break;
-        }
-    }
-    fs::write(leg.join("commit"), "legacy\n").map_err(|e| e.to_string())?;
-    point(p, "legacy")
-}
-
-fn dropin_dirs(p: &Paths) -> Vec<std::path::PathBuf> {
-    let mut v: Vec<_> = fs::read_dir(&p.systemd_dir)
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.path())
-                .filter(|x| {
-                    let n = x.file_name().unwrap_or_default().to_string_lossy();
-                    n.starts_with("actions.runner.") && n.ends_with(".service.d") && x.is_dir()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort();
-    v
-}
-
-/// Put the drop-in of release `id` into every runner service's drop-in directory.
+/// Put the runner template of release `id` in place and write each runner's drop-ins again; the
+/// number of runners.
 pub fn apply_dropins(p: &Paths, id: &str) -> Result<usize, String> {
-    let conf = p
-        .opt
-        .join("releases")
-        .join(id)
-        .join("systemd/runner-hardening.conf");
-    let Ok(data) = fs::read(&conf) else {
-        return Ok(0);
-    };
-    let mut n = 0;
-    for d in dropin_dirs(p) {
-        write_atomic(&d.join("runyard.conf"), &data, 0o644).map_err(|e| e.to_string())?;
-        if let Some(unit) = d
-            .file_name()
-            .and_then(|f| f.to_str())
-            .and_then(|f| f.strip_suffix(".d"))
-        {
-            crate::host::runner::slices::place(p, unit)?;
-        }
-        n += 1;
-    }
-    // the runner units of 0.10 on: the template of this release, and each runner's slice
+    // the template of this release, and each runner's slice
     let template = p
         .opt
         .join("releases")
@@ -350,13 +260,14 @@ pub fn apply_dropins(p: &Paths, id: &str) -> Result<usize, String> {
         write_atomic(&p.systemd_dir.join(embedded::TEMPLATE_UNIT_NAME), &t, 0o644)
             .map_err(|e| e.to_string())?;
     }
-    for unit in template_units(p) {
+    let units = template_units(p);
+    for unit in &units {
         // how each runner starts is part of the release too (run --once since 0.21)
-        crate::host::runner::instances::refresh_dropin(p, &unit)?;
-        crate::host::runner::slices::place(p, &unit)?;
+        crate::host::runner::instances::refresh_dropin(p, unit)?;
+        crate::host::runner::slices::place(p, unit)?;
     }
     crate::host::runner::slices::prune(p);
-    Ok(n)
+    Ok(units.len())
 }
 
 /// The runners of the template (runyard-runner@<key>.service) that have a drop-in directory.
@@ -399,7 +310,6 @@ pub fn switch(p: &Paths, id: &str) -> Result<(), String> {
     if dir.join("maintenance/runyard-master.sh").exists() {
         check_links(&dir).map_err(|e| format!("release: {e}"))?;
     }
-    adopt_legacy(p)?;
     if let Some(prev) = current(p)
         && prev != id
     {

@@ -1173,7 +1173,7 @@ mod tests {
             asked: RefCell::new(vec![]),
         };
         let mut m = BTreeMap::new();
-        m.insert("actions.runner.lab-paper".to_string(), served());
+        m.insert("runyard-runner@acme.paper".to_string(), served());
         let st = look(&api, &m, &mut GroupCache::default(), 100);
         assert!(
             st.fallback
