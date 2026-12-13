@@ -6,6 +6,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Changed
+
+- Release notes end with a link to the commits since the previous release.
+
 ## [0.21.0] - 2026-12-13
 
 ### Upgrade
@@ -50,7 +54,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `runyard sync` asks for the sudo password once per host, also when it moves a host to 0.21.
 - A development build of a release commit (before its tag) was refused by `update --dev` and by hosts on the `dev` channel.
 
-Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#110](https://github.com/yamanori99/runyard/pull/110).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.20.0...v0.21.0
 
 ## [0.20.0] - 2026-12-13
 
@@ -64,7 +68,7 @@ Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#110](ht
 - The drain looks every 2 s instead of 15 s, so a runner whose job ended is less likely to take the next one first.
 - Tidier output: runners started again after `--cancel` are listed by repository, `status` says "on standby" and wraps its table to the terminal, the clock line is shorter.
 
-Pull requests: [#41](https://github.com/yamanori99/runyard/pull/41), [#44](https://github.com/yamanori99/runyard/pull/44).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.19.2...v0.20.0
 
 ## [0.19.2] - 2026-12-13
 
@@ -73,7 +77,7 @@ Pull requests: [#41](https://github.com/yamanori99/runyard/pull/41), [#44](https
 - A runyard-master that hangs is restarted by systemd (watchdog), not only one that ends. The network check and the look at GitHub's queue are bounded in time.
 - `update` output: the drain names the runners (`owner/repo #n`), their jobs and when they started, and says what you can do while it waits. On a terminal, a step's "..." line is replaced when the step ends, and long lines wrap.
 
-Pull requests: [#40](https://github.com/yamanori99/runyard/pull/40).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.19.1...v0.19.2
 
 ## [0.19.1] - 2026-12-13
 
@@ -84,7 +88,7 @@ Pull requests: [#40](https://github.com/yamanori99/runyard/pull/40).
 - A runner on standby for 7 days still gets a seat while free seats are held back, so that GitHub does not remove it.
 - `doctor` and `--help` wrap to the terminal; "job slot" is "seat" everywhere; runyard-master no longer repeats why a seat stays empty.
 
-Pull requests: [#39](https://github.com/yamanori99/runyard/pull/39).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.19.0...v0.19.1
 
 ## [0.19.0] - 2026-12-12
 
@@ -100,7 +104,7 @@ Pull requests: [#39](https://github.com/yamanori99/runyard/pull/39).
 
 - Remove `slot-wait-seconds` and `pause-when-full` from your declaration if you set them.
 
-Pull requests: [#35](https://github.com/yamanori99/runyard/pull/35), [#36](https://github.com/yamanori99/runyard/pull/36), [#37](https://github.com/yamanori99/runyard/pull/37).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.18.3...v0.19.0
 
 ## [0.18.3] - 2026-12-12
 
@@ -109,7 +113,7 @@ Pull requests: [#35](https://github.com/yamanori99/runyard/pull/35), [#36](https
 - runyard-master stopped a job that ran alone, after `max-concurrent-jobs` was raised. Now a job is stopped only while another job within its share waits for memory.
 - A stopped job ends its steps with exit code 137, runs its `if: always()` steps, and its log says why.
 
-Pull requests: [#34](https://github.com/yamanori99/runyard/pull/34).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.18.2...v0.18.3
 
 ## [0.18.2] - 2026-12-12
 
@@ -119,7 +123,7 @@ Pull requests: [#34](https://github.com/yamanori99/runyard/pull/34).
 - After an update, runners stayed offline for 10 minutes after a failed network check of the previous release.
 - `doctor` asks GitHub less often and names its rate limit when it is used up.
 
-Pull requests: [#32](https://github.com/yamanori99/runyard/pull/32), [#33](https://github.com/yamanori99/runyard/pull/33).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.18.1...v0.18.2
 
 ## [0.18.1] - 2026-12-12
 
@@ -128,7 +132,7 @@ Pull requests: [#32](https://github.com/yamanori99/runyard/pull/32), [#33](https
 - The network check took the LAN as reachable on a real host, so no runner went online. It now checks with UDP.
 - `doctor` no longer reports the check's own units or netplan's Wi-Fi service as unknown.
 
-Pull requests: [#29](https://github.com/yamanori99/runyard/pull/29), [#30](https://github.com/yamanori99/runyard/pull/30).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.18.0...v0.18.1
 
 ## [0.18.0] - 2026-12-12
 
@@ -149,7 +153,7 @@ Pull requests: [#29](https://github.com/yamanori99/runyard/pull/29), [#30](https
 
 - After `update --host`, run `runyard sync --apply` once: it registers each runner again so that runyard keeps its version.
 
-Pull requests: [#18](https://github.com/yamanori99/runyard/pull/18), [#19](https://github.com/yamanori99/runyard/pull/19), [#20](https://github.com/yamanori99/runyard/pull/20), [#21](https://github.com/yamanori99/runyard/pull/21), [#22](https://github.com/yamanori99/runyard/pull/22), [#23](https://github.com/yamanori99/runyard/pull/23), [#24](https://github.com/yamanori99/runyard/pull/24), [#25](https://github.com/yamanori99/runyard/pull/25), [#26](https://github.com/yamanori99/runyard/pull/26), [#27](https://github.com/yamanori99/runyard/pull/27), [#28](https://github.com/yamanori99/runyard/pull/28).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.17.1...v0.18.0
 
 ## [0.17.1] - 2026-12-12
 
@@ -157,7 +161,7 @@ Pull requests: [#18](https://github.com/yamanori99/runyard/pull/18), [#19](https
 
 - `update` and `install.sh` could not find the latest release right after the first one.
 
-Pull requests: [#17](https://github.com/yamanori99/runyard/pull/17).
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.17.0...v0.17.1
 
 ## [0.17.0] - 2026-12-12
 
@@ -169,7 +173,7 @@ The first release. runyard is experimental.
 - A host runs a set number of jobs at once; seats go to repositories with queued jobs, or by turns.
 - Updates never cut a job. Releases are verified (SHA-256 and build provenance) before they are installed.
 
-Pull requests: [#15](https://github.com/yamanori99/runyard/pull/15), [#16](https://github.com/yamanori99/runyard/pull/16).
+**Full Changelog**: https://github.com/yamanori99/runyard/commits/v0.17.0
 
 [0.20.0]: https://github.com/yamanori99/runyard/releases/tag/v0.20.0
 [0.19.2]: https://github.com/yamanori99/runyard/releases/tag/v0.19.2
