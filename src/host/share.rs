@@ -96,6 +96,14 @@ pub fn guard_host() -> Option<String> {
     })
 }
 
+/// How much the runners' tasks waited for CPU over the last minute, in percent (runyard.slice's
+/// cpu.pressure, "some avg60"; None where the kernel does not report it).
+pub fn cpu_pressure() -> Option<f64> {
+    fs::read_to_string(cgroup_root().join("runyard.slice").join("cpu.pressure"))
+        .ok()
+        .and_then(|t| runyard_sched::cpu::parse_pressure(&t))
+}
+
 /// MemAvailable of this host in bytes (None if it cannot be read).
 pub fn memory_available() -> Option<u64> {
     let f = super::test_env("RUNYARD_MEMINFO").unwrap_or_else(|| "/proc/meminfo".into());

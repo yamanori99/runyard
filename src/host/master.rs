@@ -141,6 +141,8 @@ pub struct Turns {
     next_network: f64,
     /// The cgroup directories of the runner units seen running (jobcg.rs).
     cgroups: BTreeMap<String, PathBuf>,
+    /// CPU admission (runyard_sched::cpu).
+    cpu: runyard_sched::cpu::Gate,
     /// The jobs running now, to learn how heavy they are (weights.rs).
     running: BTreeMap<String, super::weights::Running>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
@@ -306,10 +308,15 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         // method E: each idle runner, and each runner given a seat, is counted as the queued
         // job it may take next, the heaviest of its repository first (weights.rs)
         let mut plan = QueuePlan::new(p, &conf, known.as_ref());
+        let mut jobs = 0;
         for u in online.iter().chain(granted.iter().map(|g| &g.0)) {
             let busy = super::share::unit_cgroup(u).is_some_and(|d| super::share::busy(&d));
+            jobs += usize::from(busy);
             plan.idle(u, busy);
         }
+        // CPU admission: how much the runners' tasks wait for CPU (runyard.slice)
+        let now = super::uptime();
+        t.cpu.look(now, super::share::cpu_pressure());
         plan.forget_others(&online, &granted);
         let mut starting: Vec<(String, u64)> = granted
             .iter()
@@ -321,11 +328,13 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         let memory = if free > 0 && !waiters.is_empty() {
             match super::network::state() {
                 super::network::State::Ok => {
-                    let mut said = Ok(());
-                    for u in seats::ranked(&waiters, &holders, known.as_ref())
-                        .into_iter()
-                        .take(free)
-                    {
+                    let mut said = t.cpu.admit(now, jobs);
+                    let ranked = if said.is_ok() {
+                        seats::ranked(&waiters, &holders, known.as_ref())
+                    } else {
+                        vec![]
+                    };
+                    for u in ranked.into_iter().take(free) {
                         let next = plan.next(&u);
                         match super::share::admission_for(&conf, &online, &starting, next) {
                             Ok(()) => {

@@ -413,3 +413,37 @@ mod inventory_properties {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// CPU admission holds a seat back only while at least two jobs run, and only after the
+    /// runners have waited for CPU at least CLOSE_PCT for CLOSE_SECS without a break.
+    #[test]
+    fn cpu_admission_needs_two_jobs_and_two_minutes_of_waiting(
+        looks in proptest::collection::vec((1.0f64..90.0, proptest::option::of(0.0f64..100.0)), 1..60),
+        jobs in 0usize..6,
+    ) {
+        use runyard_sched::cpu;
+        let mut g = cpu::Gate::default();
+        let mut now = 0.0;
+        // the longest run of looks at or above CLOSE_PCT so far, in seconds
+        let (mut run_start, mut longest): (Option<f64>, f64) = (None, 0.0);
+        for (dt, p) in looks {
+            now += dt;
+            g.look(now, p);
+            match p {
+                Some(v) if v >= cpu::CLOSE_PCT => {
+                    let s = *run_start.get_or_insert(now);
+                    longest = longest.max(now - s);
+                }
+                _ => run_start = None,
+            }
+            if g.admit(now, jobs).is_err() {
+                prop_assert!(jobs >= cpu::MIN_JOBS);
+                prop_assert!(longest >= cpu::CLOSE_SECS);
+                prop_assert!(p.is_some());
+            }
+        }
+    }
+}

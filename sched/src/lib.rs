@@ -22,11 +22,13 @@
 //!   seat up (the limit was lowered, or another repository needs it).
 //! - [`memory`]: what a job may use of the host's memory.
 //! - [`disk`]: whether the disk has room for another job.
+//! - [`cpu`]: whether the jobs wait so much for CPU that no other job should start.
 //! - [`inventory`]: what runs on a host, against what is expected there, and over time.
 //! - [`threads`]: how many threads a job's tools use by default.
 //! - [`sim`]: a simulator of one host, to compare policies on the same workload and to check
 //!   invariants over whole runs.
 
+pub mod cpu;
 pub mod disk;
 pub mod inventory;
 pub mod memory;
