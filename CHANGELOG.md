@@ -10,6 +10,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 - Release notes end with a link to the commits since the previous release.
 
+### Fixed
+
+- `sync` no longer says twice where a host's update runs, and names the build it installs as a person reads it (`dev build 5426755 over runyard 0.22.0-DEV.1 (dad2e1a, dev build)`).
+
 ## [0.21.0] - 2026-12-13
 
 ### Upgrade
