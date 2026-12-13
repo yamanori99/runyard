@@ -624,7 +624,7 @@ pub struct HostState {
     pub pending: Vec<Pending>,
     /// What a sync that is running there is doing.
     pub sync_running: Option<String>,
-    /// The last look for a new build of runyard ("time result detail", host/follow.rs).
+    /// The last look for a new build of runyard ("time result detail", host/update/channel.rs).
     pub follow_last: Option<String>,
     /// Its program has `host install` (a build sent from here is installed by it).
     pub can_install: bool,

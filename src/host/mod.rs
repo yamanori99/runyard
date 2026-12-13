@@ -92,6 +92,8 @@ impl Paths {
             reboot_required: path_or("RUNYARD_REBOOT_REQUIRED", "/var/run/reboot-required"),
             // The name of 0.18 and before, so that runyard-master of either version keeps out the
             // other while an update or a rollback replaces one with the other.
+            // named before 0.19 (runyard-balance); kept, so that the release before and after an
+            // update exclude each other
             master_lock: path_or("RUNYARD_MASTER_LOCK", "/run/runyard-balance.lock"),
             os_dir: test_env("RUNYARD_OS_DIR")
                 .map(PathBuf::from)

@@ -19,7 +19,7 @@ pub struct AddOpts {
     pub removal_token_file: Option<PathBuf>,
     pub reregister: bool,
     /// Runners for this repository (instances <base>-1 ... <base>-N). None: the host's limit on
-    /// concurrent jobs, so that one busy repository can use every slot.
+    /// concurrent jobs, so that one busy repository can use every seat.
     pub count: Option<u32>,
     /// Run by `sync`, which sets CI_RUNS_ON itself: no hint about it.
     pub from_sync: bool,
@@ -463,7 +463,7 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
         }
         println!("runyard: thawed {unit}: it was frozen and could take no job");
     }
-    // --no-block: without a free job slot the start is skipped and the runner stays on standby
+    // --no-block: without a free seat the start is skipped and the runner stays on standby
     // (host/seats.rs)
     let o = sys::capture("systemctl", &["--no-block", "start", unit]);
     if !o.ok {

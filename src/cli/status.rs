@@ -74,7 +74,7 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
                 format!("{active} of {n} active{p}; {}", bad.join("; "))
             };
             // Anything but a plain idle runner is shown as it is (busy with its job, waiting for a
-            // slot, a cut-off job), so the running work is visible without --verbose.
+            // seat, a cut-off job), so the running work is visible without --verbose.
             // (busy runners are counted here; "running jobs" below names their jobs; runners on
             // standby are counted under SERVICE)
             let busy = rs.iter().filter(|r| r.state.starts_with("busy: ")).count();
@@ -454,7 +454,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     }
     if !host.is_fake() {
         let (line, problem) =
-            crate::host::update::follow::summary(&crate::host::Paths::get(), &conf);
+            crate::host::update::channel::summary(&crate::host::Paths::get(), &conf);
         let line = format!("channel: {line}");
         println!("{}", if problem { st.yellow(&line) } else { line });
     }
@@ -767,7 +767,7 @@ fn starts_part(col: usize, rest: &str) -> bool {
         2 | 3 => {
             counted
                 || rest.starts_with(FROZEN)
-                || ["busy", "idle", "waiting for a slot", "not running"]
+                || ["busy", "idle", "not running"]
                     .iter()
                     .any(|w| rest.starts_with(w))
                 || (col == 2
@@ -809,10 +809,7 @@ pub fn tone_of(col: usize, part: &str) -> crate::ui::Tone {
                 Fault
             } else if t.starts_with("busy") || t.ends_with(" busy") {
                 Working
-            } else if t.starts_with("waiting for a slot")
-                || t.starts_with("not running")
-                || t.contains("cut off")
-            {
+            } else if t.starts_with("not running") || t.contains("cut off") {
                 Attention
             } else if t.starts_with("delete with") {
                 Quiet
@@ -1030,7 +1027,7 @@ mod tests {
                 ("1 idle".into(), Plain)
             ]
         );
-        assert_eq!(tones(3, "waiting for a slot since t")[0].1, Attention);
+        assert_eq!(tones(3, "not running since t")[0].1, Attention);
         assert_eq!(tones(3, "FROZEN: sudo runyard start x")[0].1, Fault);
         assert_eq!(tones(4, "t: Failed at x")[0].1, Attention);
         assert_eq!(tones(4, "t: Succeeded at x")[0].1, Quiet);

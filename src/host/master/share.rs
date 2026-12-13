@@ -1,8 +1,8 @@
-//! What one job slot gets of this host: memory, and optionally CPU. The host enforces it with the
+//! What one seat gets of this host: memory, and optionally CPU. The host enforces it with the
 //! cgroup of the runner unit; a workflow does not have to ask for it and cannot exceed it.
 //!
 //! Memory is shared with a promise (0.18; the rules M1-M4 are in runyard_scheduler::memory): each
-//! job slot has a share, (host memory - reserve) / job slots by default (`memory-per-job auto`).
+//! seat has a share, (host memory - reserve) / seats by default (`memory-per-job auto`).
 //! A job may use more while the others do not need theirs, up to the whole budget. When they do,
 //! runyard-master lowers the memory.high of the jobs beyond their shares (they are slowed), and
 //! only if memory stays short stops the job furthest beyond its share: never one within it.
@@ -14,7 +14,7 @@
 //!
 //! The limits are set when a runner takes its seat (`host seat-check`, the unit's ExecCondition, as
 //! root), with `systemctl set-property --runtime`: they follow the settings and the number of
-//! slots in effect at that moment and need no file per unit. A runner that is online keeps the
+//! seats in effect at that moment and need no file per unit. A runner that is online keeps the
 //! share it got until it next takes a seat.
 use crate::sys::{self, Conf};
 use runyard_scheduler::memory as rule;
@@ -50,7 +50,7 @@ pub fn setting(conf: &Conf) -> Memory {
         .unwrap_or(Memory::Auto)
 }
 
-/// The share of a job slot on this host, from its settings.
+/// The share of a seat on this host, from its settings.
 pub fn of_host(conf: &Conf) -> Share {
     compute(setting(conf), memory_total(), super::enabled(conf))
 }
@@ -546,8 +546,8 @@ pub fn own_oom_kills() -> Option<u64> {
 pub fn report(conf: &Conf) -> (bool, String) {
     let mem = setting(conf);
     let total = memory_total();
-    let slots = super::enabled(conf);
-    let s = compute(mem, total, slots);
+    let seats = super::enabled(conf);
+    let s = compute(mem, total, seats);
     let mut text = describe(&s);
     let mut warn = false;
     if let Some(b) = s.memory {
@@ -557,7 +557,7 @@ pub fn report(conf: &Conf) -> (bool, String) {
                 ". That is little for a job: lower max-concurrent-jobs, or set memory-per-job",
             );
         }
-        if let (Memory::Fixed(_), Some(n)) = (mem, slots)
+        if let (Memory::Fixed(_), Some(n)) = (mem, seats)
             && total > 0
             && b.saturating_mul(u64::from(n)) > total
         {

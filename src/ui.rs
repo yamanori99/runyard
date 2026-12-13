@@ -12,7 +12,7 @@ pub enum Tone {
     Quiet,
     /// Working: a service that runs, a job in progress: green.
     Working,
-    /// Not a fault, but worth a look or an action (a job waiting for a slot, a failed job, an
+    /// Not a fault, but worth a look or an action (a runner not running, a failed job, an
     /// update in progress): yellow.
     Attention,
     /// Broken: a service that should run and does not, a frozen runner: red.

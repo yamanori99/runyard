@@ -1,8 +1,8 @@
-//! Seats: a runner is online on GitHub only while it has a free job slot.
+//! Seats: a runner is online on GitHub only while it has a free seat.
 //!
 //! GitHub hands a job to any idle online runner whose labels match, and several at the same moment
 //! when jobs come in a burst; it does not know this host's limit on concurrent jobs. A runner that
-//! takes a job without a free slot makes the job wait on this host, and the wait counts against the
+//! takes a job without a free seat makes the job wait on this host, and the wait counts against the
 //! job's timeout. So the number of runners that are online never exceeds the limit:
 //!
 //! - Every runner unit runs `host seat-check %n` before anything else (ExecCondition, as root). It
@@ -14,8 +14,8 @@
 //! - runyard-master (runyard-master.service, master.rs) is the only process that waits: it starts
 //!   a runner on standby when a seat is free for it, and moves a seat from an idle runner to one
 //!   on standby when another repository needs it. The decisions are runyard_scheduler::seats.
-//! - A runner holding a seat has a job slot whenever it takes a job, because every online runner
-//!   holds a seat and there are as many seats as slots.
+//! - A runner holding a seat has a seat whenever it takes a job, because every online runner
+//!   holds a seat and there are one seat per job.
 //!
 //! State in /run/runyard-seats (tmpfs, empty after a reboot): `seat.<unit>` (claimed, uptime),
 //! `wait.<unit>` (on standby since, uptime), `grant.<unit>` (a seat runyard-master keeps for a unit
@@ -349,7 +349,7 @@ pub fn check(unit: &str) -> i32 {
                 .filter(|u| u != unit)
                 .collect();
             if mine_grant.exists() || h.len() + others.len() < limit as usize {
-                // M1: a free slot is taken only if memory for a job's share can be had
+                // M1: a free seat is taken only if memory for a job's share can be had
                 let online: Vec<String> = h
                     .iter()
                     .map(|x| x.0.clone())
@@ -380,8 +380,8 @@ pub fn check(unit: &str) -> i32 {
             // the default thread count of its jobs' tools, read by systemd when it starts the
             // listener (EnvironmentFile of the template); a workflow's env: still wins
             let online = holders(&d, &states).iter().filter(|x| x.0 != unit).count() as u32 + 1;
-            let slots = super::enabled(&conf).unwrap_or(0);
-            let n = runyard_scheduler::threads::threads(cpus(), online, slots);
+            let seats = super::enabled(&conf).unwrap_or(0);
+            let n = runyard_scheduler::threads::threads(cpus(), online, seats);
             let env: String = runyard_scheduler::threads::environment(n)
                 .into_iter()
                 .map(|(k, v)| format!("{k}={v}\n"))

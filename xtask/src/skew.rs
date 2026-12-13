@@ -29,6 +29,8 @@ const HOST: &str = "skew-host";
 struct Old {
     what: String,
     program: PathBuf,
+    /// the tag of a development build: a newer one replaces it (only the newest is kept)
+    dev: Option<String>,
 }
 
 pub fn run(root: &Path, keep: bool) -> R<i32> {
@@ -54,7 +56,9 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     let dev = newest_dev()?;
     match dev {
         Some((tag, c)) if c != commit => {
-            olds.push(download(&work, &tag, &format!("runyard-dev-{c}-{TARGET}"))?);
+            let mut old = download(&work, &tag, &format!("runyard-dev-{c}-{TARGET}"))?;
+            old.dev = Some(tag);
+            olds.push(old);
         }
         Some(_) => println!("skew-test: the newest development build is this commit; skipped"),
         None => println!("skew-test: no development build is published; skipped"),
@@ -62,12 +66,19 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
 
     let mut passed = 0;
     for old in &olds {
-        println!("\nskew-test: a host set up by {}", old.what);
-        let r = scenario(root, &work, old, &new, &commit, &new_version);
-        if keep {
-            println!("xtask: container {NAME} kept (docker rm -f {NAME})");
-        } else {
-            let _ = docker(&["rm", "-f", NAME]);
+        let mut r = try_one(root, &work, old, &new, &commit, &new_version, keep);
+        // A development build published while this ran takes the place of the one tried, which
+        // then cannot install itself (its build is gone): try the newest once.
+        if r.is_err()
+            && let Some(tag) = &old.dev
+            && let Some((now, c)) = newest_dev()?
+            && now != *tag
+            && c != commit
+        {
+            println!("skew-test: {now} was published while {tag} was tried; trying {now}");
+            let mut newer = download(&work, &now, &format!("runyard-dev-{c}-{TARGET}"))?;
+            newer.dev = Some(now);
+            r = try_one(root, &work, &newer, &new, &commit, &new_version, keep);
         }
         r?;
         passed += 1;
@@ -75,6 +86,25 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     let _ = fs::remove_dir_all(&work);
     println!("skew-test: {passed} older build(s) synced to this commit");
     Ok(0)
+}
+
+fn try_one(
+    root: &Path,
+    work: &Path,
+    old: &Old,
+    new: &Path,
+    commit: &str,
+    new_version: &str,
+    keep: bool,
+) -> R<()> {
+    println!("\nskew-test: a host set up by {}", old.what);
+    let r = scenario(root, work, old, new, commit, new_version);
+    if keep {
+        println!("xtask: container {NAME} kept (docker rm -f {NAME})");
+    } else {
+        let _ = docker(&["rm", "-f", NAME]);
+    }
+    r
 }
 
 fn scenario(
@@ -389,5 +419,6 @@ fn download(work: &Path, tag: &str, name: &str) -> R<Old> {
     Ok(Old {
         what: tag.to_string(),
         program: dir.join(name).join("runyard"),
+        dev: None,
     })
 }

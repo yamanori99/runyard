@@ -1,8 +1,7 @@
-//! The host-wide limit on concurrent jobs (max-concurrent-jobs). Since 0.19 the seats keep it
-//! (host/seats.rs: a runner is online only while it holds one of `limit` seats, recorded as
-//! /run/runyard-seats/seat.<unit>); this module reads the limit and reports the seats for
-//! `status` and `doctor`. Before 0.19 job slots (flock on /var/lib/runyard/slots/slot-<n>, held
-//! by a process per job) kept it a second time.
+//! The host-wide limit on concurrent jobs (max-concurrent-jobs). The seats keep it
+//! (host/master/seats.rs: a runner is online only while it holds one of `limit` seats, recorded
+//! as /run/runyard-seats/seat.<unit>); this module reads the limit and reports the seats for
+//! `status` and `doctor`.
 
 use crate::sys::{Conf, Host};
 use std::fs;

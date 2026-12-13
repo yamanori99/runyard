@@ -1,7 +1,7 @@
 //! Updates: the host follows its channel, checks the new version, switches and rolls back.
 
 pub mod bootstrap;
-pub mod follow;
+pub mod channel;
 pub mod osupdate;
 pub mod preflight;
 pub mod release;

@@ -18,7 +18,7 @@
 //! runyard observes the host, calls these functions and carries the decisions out. Keeping the
 //! decisions apart lets them be tested on their own, case by case and against invariants.
 //!
-//! - [`seats`]: which waiting runner gets a free job slot, and which online runner gives its
+//! - [`seats`]: which waiting runner gets a free seat, and which online runner gives its
 //!   seat up (the limit was lowered, or another repository needs it).
 //! - [`memory`]: what a job may use of the host's memory.
 //! - [`disk`]: whether the disk has room for another job.

@@ -383,7 +383,7 @@ fn last_rc(sp: &SyncPaths) -> i32 {
 pub fn follow() -> i32 {
     let host = super::hostname();
     // runyard is installed before the sync's job starts: that comes first
-    if let Some(c) = crate::host::update::follow::follow_running()
+    if let Some(c) = crate::host::update::channel::follow_running()
         && (c != 0 || !running())
     {
         return c;

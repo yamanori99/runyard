@@ -172,7 +172,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
             say(&format!("{NAME}: cannot run {new}: {e}"));
-            super::follow::record(
+            super::channel::record(
                 &p,
                 "failed",
                 &format!("{token}: cannot run its program: {e}; nothing was changed"),
@@ -185,7 +185,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
         return rc;
     }
     if rc != 0 {
-        super::follow::record(
+        super::channel::record(
             &p,
             "failed",
             &format!(
@@ -196,7 +196,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
         return rc;
     }
     if super::release::current(&p) == before_release {
-        super::follow::record(&p, "ok", &format!("{token}: nothing was switched"));
+        super::channel::record(&p, "ok", &format!("{token}: nothing was switched"));
         return 0;
     }
     say("");
@@ -224,7 +224,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
     match verdict(up, &says, &expected, &before, after.as_deref()) {
         Ok(()) => {
             say(&format!("{NAME}: ✓ {token} works here"));
-            super::follow::record(
+            super::channel::record(
                 &p,
                 "ok",
                 &format!("installed {token}; checked after the switch"),
@@ -250,7 +250,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
                     p.update_out.display()
                 )
             };
-            super::follow::record(&p, "rolled-back", &detail);
+            super::channel::record(&p, "rolled-back", &detail);
             // what `runyard sync --follow` and status read
             let _ = crate::host::write_atomic(
                 &p.update_result,

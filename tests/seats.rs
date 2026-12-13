@@ -110,7 +110,7 @@ impl S {
         v.join(" ")
     }
     fn master(&self, extra: &[(&str, &str)]) -> Run {
-        self.s.run(BIN, &["host", "balance", "--once"], extra)
+        self.s.run(BIN, &["host", "master", "--once"], extra)
     }
     /// The verbs of start, stop and freeze in the log, in order.
     fn verbs(&self) -> String {
@@ -688,7 +688,7 @@ fn what_a_finished_job_left_behind_is_ended() {
         &format!("{}\n{}\n", worker.id(), left.id()),
     );
     let master =
-        s.s.command(BIN, &["host", "balance"], &env)
+        s.s.command(BIN, &["host", "master"], &env)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
