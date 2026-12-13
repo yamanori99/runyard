@@ -176,9 +176,12 @@ pub fn installed(p: &crate::host::Paths) -> Result<Option<Version>, String> {
     }
 }
 
-/// This program's version.
+/// This program's version, with a development build's number (0.21.0-DEV.42): 0.21.0-DEV alone
+/// would count as older than every numbered build of it.
 pub fn this_version() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| Version::new(0, 0, 0))
+    version_of(&format!("runyard {}", env!("RUNYARD_VERSION_LONG")))
+        .or_else(|| Version::parse(env!("CARGO_PKG_VERSION")).ok())
+        .unwrap_or_else(|| Version::new(0, 0, 0))
 }
 
 /// The check against the host as it is: the release in use and /etc/runyard/runyard.conf. A
@@ -341,6 +344,18 @@ mod tests {
         let r = check(Some(&v("0.23.0")), &v("0.22.0"), "RUNYARD_SOMETHING=1\n");
         assert!(r.clear(), "{r:?}");
         assert!(r.auto.iter().any(|i| i.change.contains("going back")));
+    }
+
+    #[test]
+    fn a_later_development_build_is_not_going_back() {
+        let r = check(Some(&v("0.21.0-DEV.74")), &v("0.21.0-DEV.79"), "");
+        assert!(
+            r.auto.iter().all(|i| !i.change.contains("going back")),
+            "{r:?}"
+        );
+        // this program counts by its build's number, as `runyard --version` says it
+        let says = format!("runyard {}", env!("RUNYARD_VERSION_LONG"));
+        assert_eq!(Some(this_version()), version_of(&says));
     }
 
     #[test]
