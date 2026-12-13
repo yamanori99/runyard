@@ -975,7 +975,7 @@ mod tests {
     fn the_detached_install_runs_this_program() {
         let o = InstallOpts {
             build: Some("dev@0123".into()),
-            from: Some(PathBuf::from("/home/ops/.runyard-incoming")),
+            from: Some(PathBuf::from("/tmp/incoming")),
             allow_older: true,
             job_wait: None,
             detach: true,
@@ -988,7 +988,7 @@ mod tests {
                 "install",
                 "dev@0123",
                 "--from",
-                "/home/ops/.runyard-incoming",
+                "/tmp/incoming",
                 "--allow-older"
             ]
         );
