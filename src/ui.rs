@@ -29,6 +29,17 @@ pub fn columns() -> usize {
     n.max(60)
 }
 
+/// A path as a person types it: ~/... under the home directory.
+pub fn tilde(p: &std::path::Path) -> String {
+    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        Some(h) if !h.as_os_str().is_empty() => match p.strip_prefix(&h) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => p.display().to_string(),
+        },
+        _ => p.display().to_string(),
+    }
+}
+
 /// `text` broken at spaces into lines of at most `width` columns.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     textwrap::wrap(text, width.max(20))

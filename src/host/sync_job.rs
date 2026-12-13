@@ -367,12 +367,16 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         eprintln!("runyard: could not start {UNIT} with systemd-run; nothing was changed");
         return 1;
     }
-    if job.steps.is_empty() {
-        say(&format!("nothing else to change on {host}"));
-    } else {
+    // an empty job (after an install) says nothing: the sync's last line says how it ended
+    if !job.steps.is_empty() {
         say(&format!(
-            "sync started on {host} ({} step(s)); it goes on if this connection ends.",
-            job.steps.len()
+            "sync started on {host} ({} {}); it goes on if this connection ends.",
+            job.steps.len(),
+            if job.steps.len() == 1 {
+                "step"
+            } else {
+                "steps"
+            }
         ));
     }
     if follow { follow_here(&host) } else { 0 }
@@ -412,8 +416,15 @@ pub fn follow() -> i32 {
     if running() {
         return follow_here(&host);
     }
+    // ended before this look (a short one): what it did, then how it ended
+    let sp = paths();
+    if let Ok(out) = fs::read_to_string(&sp.out)
+        && !out.trim().is_empty()
+    {
+        print!("{out}");
+    }
     match summary() {
-        Some(s) => say(&format!("{host}: no sync is running; {s}")),
+        Some(s) => say(&format!("{host}: {s}")),
         None => say(&format!("{host}: no sync has run here")),
     }
     0

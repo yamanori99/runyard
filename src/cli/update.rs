@@ -13,6 +13,19 @@ fn short(c: &str) -> &str {
     c.get(..7).unwrap_or(c)
 }
 
+/// "✓ 0.22.0-DEV.10 (e574e50) checked (SHA-256, provenance)": the checks of a build in one line.
+fn checked(st: Style, version: &str) {
+    st.ok(&format!(
+        "{} checked ({})",
+        crate::builds::version_name(version),
+        if crate::builds::checks_provenance() {
+            "SHA-256, provenance"
+        } else {
+            "SHA-256"
+        }
+    ));
+}
+
 fn this_host() -> String {
     Command::new("hostname")
         .arg("-s")
@@ -26,7 +39,7 @@ fn this_host() -> String {
 /// `runyard update --dev`: install the newest development build of the default branch (the pre-release
 /// `dev-<commit>`, crate::dist) over this program, after the same checks as a release. Returns the exit
 /// code and the program's path when it was replaced.
-pub fn dev(st: Style) -> Result<(i32, Option<PathBuf>), String> {
+pub fn dev(st: Style, verbose: bool) -> Result<(i32, Option<PathBuf>), String> {
     st.header(&this_host(), "update --dev");
     let target = crate::builds::own_target().ok_or_else(|| {
         format!(
@@ -44,25 +57,35 @@ pub fn dev(st: Style) -> Result<(i32, Option<PathBuf>), String> {
         ));
         return Ok((0, None));
     }
-    let mut f =
-        crate::builds::fetch_build(&crate::builds::Build::Dev(commit), target, &|s| st.ok(s))
-            .map_err(|e| format!("{e}; nothing was installed"))?;
+    let mut f = crate::builds::fetch_build(&crate::builds::Build::Dev(commit), target, &|s| {
+        if verbose {
+            st.ok(s)
+        }
+    })
+    .map_err(|e| format!("{e}; nothing was installed"))?;
     crate::builds::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
+    if !verbose {
+        checked(st, &f.version);
+    }
     let dest = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("cannot tell where this runyard is: {e}"))?;
     crate::builds::install_over(&f.program, &dest)?;
     st.ok(&format!(
-        "installed {} at {} (was {me}); back to the latest release: runyard update",
-        f.version,
-        dest.display()
+        "installed at {} (was {}); back to the latest release: runyard update",
+        crate::ui::tilde(&dest),
+        crate::builds::version_name(me)
     ));
     Ok((0, Some(dest)))
 }
 
 /// Install a release of runyard (the latest, or `want`) over this program, after checking it
 /// (crate::dist). Returns the exit code and the program's path when it was replaced.
-pub fn release(want: Option<&str>, st: Style) -> Result<(i32, Option<PathBuf>), String> {
+pub fn release(
+    want: Option<&str>,
+    st: Style,
+    verbose: bool,
+) -> Result<(i32, Option<PathBuf>), String> {
     st.header(&this_host(), "update");
     let tag = match want {
         Some(t) => t.to_string(),
@@ -83,17 +106,24 @@ pub fn release(want: Option<&str>, st: Style) -> Result<(i32, Option<PathBuf>), 
             std::env::consts::ARCH
         )
     })?;
-    let mut f = crate::builds::fetch(&tag, target, &|s| st.ok(s))
-        .map_err(|e| format!("{e}; nothing was installed"))?;
+    let mut f = crate::builds::fetch(&tag, target, &|s| {
+        if verbose {
+            st.ok(s)
+        }
+    })
+    .map_err(|e| format!("{e}; nothing was installed"))?;
     crate::builds::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
+    if !verbose {
+        checked(st, &f.version);
+    }
     let dest = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("cannot tell where this runyard is: {e}"))?;
     crate::builds::install_over(&f.program, &dest)?;
     st.ok(&format!(
-        "installed {} at {} (was {me})",
-        f.version,
-        dest.display()
+        "installed at {} (was {})",
+        crate::ui::tilde(&dest),
+        crate::builds::version_name(me)
     ));
     Ok((0, Some(dest)))
 }

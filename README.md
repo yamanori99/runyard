@@ -104,6 +104,8 @@ Side by side:
 
 A repository with runners on your hosts must stay private, also after it stops using them: its run logs name your hosts and their paths, and anyone who can open a pull request in a public repository could run code there. runyard refuses public repositories, warns in `runyard doctor` and `runyard sync` when one it served has become public, and says before a repository leaves the declaration what to do first (delete its workflow runs).
 
+To make one public after all, take it off your hosts first: remove it from `runyard.toml` and run `runyard sync`. Sync deletes its variable `CI_RUNS_ON` first, so its new jobs go to GitHub-hosted runners (the `runs-on` line above falls back to `ubuntu-latest`), then removes its runners as soon as they are idle. Then delete its workflow runs (`gh run list -R <owner>/<repo>`, `gh run delete`), remove the badge, and make it public.
+
 A badge in the repository's README says the same to its readers, so that nobody has to write it down. `runyard sync` shows the line to paste, in the style of the README's other shields.io badges, and until it is there the repository's jobs show a warning (they still run).
 
 | Style | Badge |

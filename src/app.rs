@@ -110,6 +110,10 @@ struct SyncArgs {
     /// branch than origin's default.
     #[arg(long)]
     no_fetch: bool,
+    /// Show the details: each setting with its default and where it is declared, each
+    /// repository, each check of a build.
+    #[arg(long, short = 'v')]
+    verbose: bool,
 }
 
 /// A duration in seconds from 90, 90s, 30m, 6h or 1h30m (a bare number is seconds, as the
@@ -475,6 +479,9 @@ struct UpdateArgs {
     /// `runyard update` goes back to the latest release.
     #[arg(long)]
     dev: bool,
+    /// Show each check of the build (its archive's SHA-256, its build provenance).
+    #[arg(long, short = 'v')]
+    verbose: bool,
     /// Removed: the hosts are updated by runyard sync.
     #[arg(long, hide = true)]
     all: bool,
@@ -689,6 +696,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             cancel: a.cancel,
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,
+            verbose: a.verbose,
         });
     }
     if let Cmd::Add(a) = &cli.cmd
@@ -1247,9 +1255,9 @@ fn prepare_opts<'a>(
 fn update_here(u: UpdateArgs) -> Result<i32, String> {
     let st = ui::Style::detect();
     let (code, _) = if u.dev {
-        update::dev(st)?
+        update::dev(st, u.verbose)?
     } else {
-        update::release(u.release.as_deref(), st)?
+        update::release(u.release.as_deref(), st, u.verbose)?
     };
     Ok(code)
 }

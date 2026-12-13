@@ -168,9 +168,14 @@ fn the_latest_release_replaces_a_development_build() {
     let o = t.run(&["update"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
-    assert!(out.contains("SHA-256 matches SHA256SUMS"), "{out}");
-    assert!(out.contains("installed runyard 9.8.7 (abcdef1)"), "{out}");
-    assert!(out.contains("dev build"), "says what it replaced: {out}");
+    // the checks in one line, the build by its version
+    assert!(out.contains("9.8.7 (abcdef1) checked (SHA-256)"), "{out}");
+    assert!(
+        !out.contains("SHA256SUMS"),
+        "each check only with --verbose: {out}"
+    );
+    assert!(out.contains("installed at "), "{out}");
+    assert!(out.contains("(was 0."), "says what it replaced: {out}");
     assert_eq!(t.version(), "runyard 9.8.7 (abcdef1)");
 }
 
@@ -225,14 +230,11 @@ const C: &str = "0123456789abcdef0123456789abcdef01234567";
 fn the_development_build_is_installed_with_dev() {
     let Some(t) = T::new("dev") else { return };
     t.dev(C, "runyard 9.9.0-DEV (0123456, dev build)");
-    let o = t.run(&["update", "--dev"]);
+    let o = t.run(&["update", "--dev", "--verbose"]);
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(out.contains("SHA-256 matches SHA256SUMS"), "{out}");
-    assert!(
-        out.contains("installed runyard 9.9.0-DEV (0123456, dev build)"),
-        "{out}"
-    );
+    assert!(out.contains("installed at "), "{out}");
     assert!(
         out.contains("back to the latest release: runyard update"),
         "{out}"

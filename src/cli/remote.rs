@@ -309,7 +309,13 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     }
     // One ssh session, so sudo asks for the password once. run-update.sh starts bootstrap.sh as a
     // unit on the host and shows its output: ending this session does not end the update.
-    deliver(host, &o.build, st)?;
+    deliver(
+        host,
+        &o.build,
+        &crate::builds::shown(&o.build, None),
+        st,
+        o.verbose,
+    )?;
     // The update and doctor run under one sudo, so the password is asked once, however long the
     // update waits for jobs (sudo's own timeout once asked for it again after a long drain, and
     // doctor did not run). $HOME is the login user's, expanded before sudo.
@@ -403,13 +409,20 @@ pub fn fetch(
 /// crate::dist), and put it with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
 /// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
 /// installs it.
+/// It says one line, the build by `name` (each check with `verbose`).
 pub fn deliver(
     host: &str,
     build: &crate::builds::Build,
+    name: &str,
     st: crate::ui::Style,
+    verbose: bool,
 ) -> Result<(), String> {
-    let f = crate::builds::fetch_build(build, crate::builds::HOST_TARGET, &|s| st.ok(s))
-        .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
+    let f = crate::builds::fetch_build(build, crate::builds::HOST_TARGET, &|s| {
+        if verbose {
+            st.ok(s)
+        }
+    })
+    .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
     let dir = "\"$HOME/.runyard-incoming\"";
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
         let o = Captured::ssh(
@@ -439,7 +452,18 @@ pub fn deliver(
     put(&f.archive, &read(f.dir.join(&f.archive))?)?;
     put("SHA256SUMS", &read(f.dir.join("SHA256SUMS"))?)?;
     put("tag", format!("{}\n", build.token()).as_bytes())?;
-    st.ok(&format!("{} copied to {host}", f.archive));
+    if verbose {
+        st.ok(&format!("{} copied to {host}", f.archive));
+    } else {
+        st.ok(&format!(
+            "{name} checked ({}) and copied",
+            if crate::builds::checks_provenance() {
+                "SHA-256, provenance"
+            } else {
+                "SHA-256"
+            }
+        ));
+    }
     Ok(())
 }
 

@@ -423,7 +423,7 @@ exit 0"#,
         "{calls}"
     );
     assert!(
-        calls.contains("ssh -t -- host-a sudo runyard add example/paper-2026 --instance paper --reregister --token-file /dev/shm/runyard-token.ABCDEFGH"),
+        calls.contains("ssh -t -o LogLevel=ERROR -- host-a sudo runyard add example/paper-2026 --instance paper --reregister --token-file /dev/shm/runyard-token.ABCDEFGH"),
         "{calls}"
     );
     assert!(
@@ -634,7 +634,7 @@ fn start_is_passed_to_the_host_and_refuses_a_fake_root() {
     assert_eq!(code, 0, "{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
-        calls.contains("ssh -t -- host-a sudo runyard start paper"),
+        calls.contains("ssh -t -o LogLevel=ERROR -- host-a sudo runyard start paper"),
         "{calls}"
     );
 }
@@ -697,15 +697,12 @@ exit 0"#,
         )),
         "{calls}"
     );
-    assert!(
-        out.contains("-x86_64-unknown-linux-musl.tar.gz copied to host-a"),
-        "{out}"
-    );
+    assert!(out.contains("checked (SHA-256) and copied"), "{out}");
     assert!(calls.contains("--prebuilt"), "{calls}");
     assert!(calls.contains("api.github.com/meta"), "{calls}");
     let last = calls.lines().rfind(|l| l.starts_with("ssh ")).unwrap();
     assert!(
-        last.contains("ssh -t -- host-a sudo sh -c \"bash /opt/runyard/src/host/run-update.sh"),
+        last.contains("ssh -t -o LogLevel=ERROR -- host-a sudo sh -c \"bash /opt/runyard/src/host/run-update.sh"),
         "{calls}"
     );
     // doctor runs in the same sudo: the password is asked once, however long the update waits
@@ -756,7 +753,7 @@ exit 0"#,
         .find(|l| l.contains("sudo install -d"))
         .unwrap();
     assert!(
-        make.starts_with("ssh -t -- host-a sudo install -d"),
+        make.starts_with("ssh -t -o LogLevel=ERROR -- host-a sudo install -d"),
         "{make}"
     );
     assert!(make.ends_with("/opt/runyard/src"), "{make}");
@@ -1587,7 +1584,7 @@ fn sync_without_apply_only_shows_the_plan() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(
         out.trim_end().ends_with(
-            "✗ 5 change(s) planned; nothing was changed (no terminal to ask). Next: runyard sync --yes"
+            "✗ 5 changes planned; nothing was changed (no terminal to ask). Next: runyard sync --yes"
         ),
         "{out}"
     );
@@ -1598,9 +1595,18 @@ fn sync_without_apply_only_shows_the_plan() {
         "delete  acme/Gone: CI_RUNS_ON",
         "set     acme/BetaRun-dev: CI_RUNS_ON=",
         "nothing was changed",
+        // what differs from the defaults, in one line; the version as a person reads it
+        "  settings: max-concurrent-jobs=3\n",
     ] {
         assert!(out.contains(want), "missing {want:?} in:\n{out}");
     }
+    assert!(
+        out.contains(&format!(
+            "host-a | {} (abcdef1)\n",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{out}"
+    );
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("sudo"), "{calls}");
     assert!(
@@ -1624,13 +1630,13 @@ fn sync_plans_the_latest_release_for_a_host_and_names_a_missing_answer() {
         out.contains("host-a: cannot") && out.contains("its runyard is left as it is"),
         "{out}"
     );
-    assert!(!out.contains("update    runyard"), "{out}");
+    assert!(!out.contains("update    "), "{out}");
     fs::create_dir_all(f.dir.join("rel")).unwrap();
     fs::write(f.dir.join("rel/latest"), "v99.0.0\n").unwrap();
     let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
     assert!(
         out.contains(&format!(
-            "update    runyard {} (abcdef1) -> v99.0.0 (runners drained first)",
+            "update    {} (abcdef1) -> 99.0.0 (after the running jobs)",
             env!("CARGO_PKG_VERSION")
         )),
         "{out}"
@@ -1660,7 +1666,7 @@ fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
         "{calls}"
     );
     assert!(
-        calls.contains("ssh -t -- host-a runyard host sync-follow"),
+        calls.contains("ssh -t -o LogLevel=ERROR -- host-a runyard host sync-follow"),
         "{calls}"
     );
     assert_eq!(calls.matches("sync-start").count(), 1, "{calls}");
@@ -1752,7 +1758,10 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        out.contains(&format!("-> dev@{c} (runners drained first)")),
+        out.contains(&format!(
+            "-> dev build {} (after the running jobs)",
+            &c[..7]
+        )),
         "{out}"
     );
     assert!(out.contains("config  channel: release -> off"), "{out}");
@@ -1855,8 +1864,7 @@ fn the_declaration_by_its_old_name_is_read_with_a_note() {
     let (code, _, err) = f.run_dev(&["sync", "--no-fetch"]);
     assert_ne!(code, 0);
     assert!(
-        err.contains("fleet.toml is now runyard.toml")
-            && err.contains("git mv fleet.toml runyard.toml"),
+        err.contains("rename it: git mv fleet.toml runyard.toml"),
         "{err}"
     );
     fs::write(dir.join("runyard.toml"), "not toml either [\n").unwrap();
@@ -2041,7 +2049,7 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     // up to date again: the plan, not a stop (1: changes planned, no terminal to ask)
     let (code, out, _) = sync();
     assert!(
-        code == 1 && out.contains("add     acme/BetaRun-dev") && out.contains("change(s) planned"),
+        code == 1 && out.contains("add     acme/BetaRun-dev") && out.contains("changes planned"),
         "{out}"
     );
 
@@ -2060,7 +2068,7 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     // up to date again: the plan, not a stop (1: changes planned, no terminal to ask)
     let (code, out, _) = sync();
     assert!(
-        code == 1 && out.contains("add     acme/BetaRun-dev") && out.contains("change(s) planned"),
+        code == 1 && out.contains("add     acme/BetaRun-dev") && out.contains("changes planned"),
         "{out}"
     );
 

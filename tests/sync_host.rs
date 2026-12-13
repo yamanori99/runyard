@@ -167,7 +167,7 @@ fn a_full_job_runs_detached_and_in_order() {
     assert!(!h.s.exists("run/sync"), "tokens not kept");
     let r = h.host(&["host", "sync-follow"], &[]);
     assert!(
-        r.out.contains("no sync is running; last sync: done at"),
+        r.out.contains("o.old.1 is running a job") && r.out.contains(": last sync: done at"),
         "{}",
         r.out
     );
