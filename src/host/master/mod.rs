@@ -231,6 +231,28 @@ pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             st.unserved_error = err;
         }
     }
+    // repositories made public after their runners were registered: no seat for them
+    let prev_public = t.demand.as_ref().map(|d| (d.public.clone(), d.public_at));
+    match prev_public {
+        Some((p, at)) if limited || (epoch - at < demand::PUBLIC_SECS && epoch >= at) => {
+            st.public = p;
+            st.public_at = at;
+        }
+        before => {
+            let before = before.map(|b| b.0).unwrap_or_default();
+            st.public = demand::look_public(&api, &served, &before);
+            st.public_at = epoch;
+            for r in st
+                .public
+                .values()
+                .filter(|r| !before.values().any(|b| b == *r))
+            {
+                out.line(&format!(
+                    "{r} is public: its runners get no seat. Run `runyard sync` on your machine to remove them"
+                ));
+            }
+        }
+    }
     t.next_look = now
         + match st.fallback.as_deref() {
             None => demand::interval(poll, demand::repos_asked(&served, &t.groups)),
@@ -265,8 +287,16 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         // No limit: every runner on standby goes online again (it was kept back by an update or
         // OS maintenance, or by a network check that had not passed yet).
         let states = seats::unit_states();
+        let public: BTreeSet<String> = t
+            .demand
+            .as_ref()
+            .map(|s| s.public.keys().cloned().collect())
+            .unwrap_or_default();
         if self::network::state() == self::network::State::Ok {
             for (u, _) in seats::waiters(&d, &states) {
+                if public.contains(&seats::group(&u)) {
+                    continue;
+                }
                 if states.contains_key(&u) || seats::exists(&d, &u) {
                     let _ = sys::capture("systemctl", &["--no-block", "start", &u]);
                     out.line(&format!(
@@ -304,6 +334,28 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .as_ref()
         .and_then(|s| s.fresh(demand::now_epoch()))
         .cloned();
+    // runners of a repository that is public now: an idle one goes on standby, none goes online
+    let public: BTreeSet<String> = t
+        .demand
+        .as_ref()
+        .map(|s| s.public.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut stopped = false;
+    for (u, _) in holders
+        .iter()
+        .filter(|(u, _)| public.contains(&seats::group(u)))
+    {
+        if drain::stop_idle_single(p, u, &mut Quiet) {
+            seats::release(&d, u);
+            seats::standby(&d, u);
+            out.line(&format!("{u} goes on standby: its repository is public"));
+            stopped = true;
+        }
+    }
+    if stopped {
+        // look again with what is online now
+        return;
+    }
     // free seats (not held, not granted) go to runners on standby; under the seats' lock, so that
     // a runner started by hand meanwhile is counted
     let waiters = {
@@ -314,6 +366,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             .into_iter()
             .filter(|(u, _)| !granted.iter().any(|(g, _)| g == u))
             .filter(|(u, _)| states.contains_key(u) || seats::exists(&d, u))
+            .filter(|(u, _)| !public.contains(&seats::group(u)))
             .collect();
         let free = (limit as usize).saturating_sub(holders.len() + granted.len());
         let online: Vec<String> = holders.iter().map(|x| x.0.clone()).collect();
