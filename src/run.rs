@@ -145,7 +145,8 @@ impl Interactive {
     /// `ssh -t` to `host`, running `remote`: sudo there can ask for your password.
     pub fn ssh(host: &str, remote: &str) -> Interactive {
         let mut cmd = Command::new("ssh");
-        cmd.args(["-t", "--", host, remote]);
+        // LogLevel=ERROR: not "Connection to <host> closed." after each command
+        cmd.args(["-t", "-o", "LogLevel=ERROR", "--", host, remote]);
         Interactive {
             cmd,
             what: "ssh".into(),

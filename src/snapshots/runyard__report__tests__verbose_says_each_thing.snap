@@ -1,0 +1,23 @@
+---
+source: src/report.rs
+assertion_line: 507
+expression: "shown(&plan_of_one_host(), true, 0)"
+---
+sync · ~/.config/runyard/fleet.toml
+  ! rename it: git mv fleet.toml runyard.toml, commit, push (fleet.toml is read until 0.23)
+
+host-a · 0.22.0-DEV.7 (483e2cd)
+  settings that differ from runyard's defaults:
+    labels = lab (default runyard; [defaults.config])
+    channel = dev (default release; [hosts.host-a] channel)
+  ✓ acme/alpha: 4 runners #1..4
+  ✓ acme/beta: 4 runners #1..4
+  ✓ acme/gamma: 4 runners #1..4
+  update  0.22.0-DEV.7 (483e2cd) -> 0.22.0-DEV.10 (e574e50) (after the running jobs)
+
+GitHub
+  ✓ acme/alpha: CI_RUNS_ON is set
+  ✓ acme/beta: CI_RUNS_ON is set
+  ✓ acme/gamma: CI_RUNS_ON is set
+  note    acme/alpha, acme/beta, acme/gamma: no keep-private badge in the README (its jobs warn until it has one); paste:
+          [![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat)](https://example.com/#keep)

@@ -137,14 +137,15 @@ pub fn dev_commit_in(sums: &str, target: &str) -> Option<String> {
     })
 }
 
-/// The tag of the newest development build: the first pre-release named dev-<12 hex digits>
-/// that GitHub lists (newest first). A test points at a file `dev-latest` instead.
-fn latest_dev_tag() -> Result<String, String> {
+/// The newest development build: the tag of the first pre-release named dev-<12 hex digits>
+/// that GitHub lists (newest first), and its title (its version, 0.22.0-DEV.10). A test points at
+/// a file `dev-latest` instead (no title).
+fn latest_dev() -> Result<(String, Option<String>), String> {
     let (base, _) = base();
     if let Some(dir) = base.strip_prefix("file://") {
         let f = Path::new(dir).join("dev-latest");
         return fs::read_to_string(&f)
-            .map(|t| t.trim().to_string())
+            .map(|t| (t.trim().to_string(), None))
             .map_err(|e| format!("no development build is published ({}: {e})", f.display()));
     }
     let path = format!("repos/{}/releases?per_page=30", repo());
@@ -159,7 +160,7 @@ fn latest_dev_tag() -> Result<String, String> {
     };
     let list: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| format!("GitHub's list of releases does not read: {e}"))?;
-    newest_dev_tag(&list).ok_or_else(|| {
+    newest_dev(&list).ok_or_else(|| {
         format!(
             "no development build is published on https://github.com/{}/releases",
             repo()
@@ -167,17 +168,23 @@ fn latest_dev_tag() -> Result<String, String> {
     })
 }
 
-/// The first published pre-release named dev-<12 hex digits> in a list of releases.
-pub fn newest_dev_tag(list: &serde_json::Value) -> Option<String> {
+/// The first published pre-release named dev-<12 hex digits> in a list of releases: its tag,
+/// and its title when it is a version.
+pub fn newest_dev(list: &serde_json::Value) -> Option<(String, Option<String>)> {
     list.as_array()?.iter().find_map(|r| {
         let t = r.get("tag_name")?.as_str()?;
         let pre = r.get("prerelease")?.as_bool()?;
         let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
         let digits = t.strip_prefix("dev-")?;
+        let title = r
+            .get("name")
+            .and_then(|n| n.as_str())
+            .filter(|n| semver::Version::parse(n).is_ok())
+            .map(str::to_string);
         (pre && !draft
             && digits.len() == 12
             && digits.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
-        .then(|| t.to_string())
+        .then(|| (t.to_string(), title))
     })
 }
 
@@ -193,7 +200,43 @@ fn commit_of_dev(tag: &str, target: &str) -> Result<String, String> {
 
 /// The commit of the newest development build for `target`.
 pub fn dev_commit(target: &str) -> Result<String, String> {
-    commit_of_dev(&latest_dev_tag()?, target)
+    Ok(dev_newest(target)?.0)
+}
+
+/// The commit of the newest development build for `target`, and its version when GitHub's
+/// title gives it.
+pub fn dev_newest(target: &str) -> Result<(String, Option<String>), String> {
+    let (tag, title) = latest_dev()?;
+    Ok((commit_of_dev(&tag, target)?, title))
+}
+
+/// How a person reads a build: its version and short commit (0.22.0-DEV.10 (e574e50)) when the
+/// version is known, else the tag (v0.21.1) or "dev build" and the short commit.
+pub fn shown(build: &Build, version: Option<&str>) -> String {
+    match (build, version) {
+        (Build::Dev(c), Some(v)) => format!("{} ({})", v.trim_start_matches('v'), short(c)),
+        (Build::Release(t), _) => t.trim_start_matches('v').to_string(),
+        (b, None) => b.label(),
+    }
+}
+
+/// What a program's --version says, as a person reads it: "runyard 0.22.0-DEV.7 (483e2cd, dev
+/// build)" is 0.22.0-DEV.7 (483e2cd). "dev build" stays where the version does not say it (a
+/// release pull request's commit, built before its tag).
+pub fn version_name(says: &str) -> String {
+    let v = says.trim();
+    let v = v.strip_prefix("runyard ").unwrap_or(v);
+    match v.split_once(' ') {
+        Some((ver, rest)) if ver.contains("-DEV") => {
+            format!("{ver} {}", rest.replace(", dev build)", ")"))
+        }
+        _ => v.to_string(),
+    }
+}
+
+/// Whether a download is checked against its build provenance too (always, but in a test).
+pub fn checks_provenance() -> bool {
+    base().1
 }
 
 /// What this program gives a host: its own release, or, as a development build, the published
@@ -600,8 +643,43 @@ mod tests {
             {"tag_name": "dev-0123456789ab", "prerelease": true, "draft": false},
             {"tag_name": "dev-aaaaaaaaaaaa", "prerelease": true, "draft": false}
         ]);
-        assert_eq!(newest_dev_tag(&list).as_deref(), Some("dev-0123456789ab"));
-        assert_eq!(newest_dev_tag(&serde_json::json!([])), None);
+        assert_eq!(
+            newest_dev(&list).map(|(t, _)| t).as_deref(),
+            Some("dev-0123456789ab")
+        );
+        assert_eq!(newest_dev(&serde_json::json!([])), None);
+        let titled = serde_json::json!([
+            {"tag_name": "dev-0123456789ab", "prerelease": true, "name": "0.22.0-DEV.10"}
+        ]);
+        assert_eq!(
+            newest_dev(&titled),
+            Some(("dev-0123456789ab".into(), Some("0.22.0-DEV.10".into())))
+        );
+    }
+
+    #[test]
+    fn builds_are_named_as_a_person_reads_them() {
+        let c = "e574e50c1f085ac414184f673b93e24c907a8691";
+        assert_eq!(
+            version_name("runyard 0.22.0-DEV.7 (483e2cd, dev build)"),
+            "0.22.0-DEV.7 (483e2cd)"
+        );
+        assert_eq!(
+            version_name("runyard 0.21.1 (f4dfa27)\n"),
+            "0.21.1 (f4dfa27)"
+        );
+        // a release pull request's commit says it is a development build only in its tail
+        assert_eq!(
+            version_name("runyard 0.21.0 (abc1234, dev build)"),
+            "0.21.0 (abc1234, dev build)"
+        );
+        let dev = Build::Dev(c.into());
+        assert_eq!(
+            shown(&dev, Some("0.22.0-DEV.10")),
+            "0.22.0-DEV.10 (e574e50)"
+        );
+        assert_eq!(shown(&dev, None), "dev build e574e50");
+        assert_eq!(shown(&Build::Release("v0.21.1".into()), None), "0.21.1");
     }
 
     #[test]

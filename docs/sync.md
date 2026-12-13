@@ -88,7 +88,7 @@ A host must not be made to match a declaration that is out of date, or that only
 
 Commits that are not pushed yet are only noted. `--no-fetch` goes on without fetching, with the checks against what was fetched before. runyard only fetches: it never pulls, merges, commits or pushes the repository, and each message says what to run. A file outside a git repository with an `origin` is used with a warning that nothing was checked.
 
-Every run that changes something ends with one line per host (`✓ node-alpha: runyard v0.22.0, 3 change(s) made`, `✗ node-beta: ...`), then one line that says where things stand, so that it can be acted on without reading what is above it: `✓ 2 host(s) as declared`, or `✗ <what is wrong>. Next: <what to type>`. The exit code agrees with it (0 for ✓, 1 for ✗). Without a terminal to ask (a script, a pipe), the plan is only shown and the last line says `Next: runyard sync --yes`.
+Every run that changes something ends with one line per host (`✓ node-alpha: 0.22.0 (abc1234), as declared (3 changes made)`, `✗ node-beta: ...`), then one line that says where things stand, so that it can be acted on without reading what is above it: `✓ 2 hosts as declared`, or `✗ <what is wrong>. Next: <what to type>`. With one host, its line is the last line. `--verbose` shows what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build. The exit code agrees with it (0 for ✓, 1 for ✗). Without a terminal to ask (a script, a pipe), the plan is only shown and the last line says `Next: runyard sync --yes`.
 
 ## What the changes are
 

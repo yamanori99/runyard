@@ -494,11 +494,12 @@ fn install(
                 &inbox.to_string_lossy(),
             ],
         );
-        for l in o.stderr.lines() {
-            say(&format!("  {l}"));
-        }
         let program = o.stdout.lines().last().unwrap_or("").trim().to_string();
+        // what it checked is said only when it refuses (the checks were said before)
         if !o.ok || program.is_empty() {
+            for l in o.stderr.lines() {
+                say(&format!("  {l}"));
+            }
             return Err("install-cli.sh refused the build".to_string());
         }
         Ok(program)
@@ -706,11 +707,14 @@ pub fn install_main(o: InstallOpts) -> i32 {
         Some(d) => Source::Delivered(d),
         None => Source::Fetch,
     };
-    say(&format!(
-        "installing {} over runyard {}",
-        build.label(),
-        env!("RUNYARD_VERSION_LONG")
-    ));
+    // a delivered build was named by the machine that sent it
+    if source == Source::Fetch {
+        say(&format!(
+            "installing {} over runyard {}",
+            build.label(),
+            env!("RUNYARD_VERSION_LONG")
+        ));
+    }
     match install(
         &p,
         &build,
@@ -784,7 +788,6 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     }
     let _ = crate::host::mkdir_mode(&p.log_dir, 0o755);
     let _ = fs::write(&out, "");
-    let update_from = fs::metadata(&p.update_out).map(|m| m.len()).unwrap_or(0);
     let started = std::process::Command::new("systemd-run")
         .args([
             "--quiet",
@@ -812,12 +815,10 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     match last(p) {
         Some((_, r, _)) if r == "started" => {
             let closed = "view closed; the update goes on on this host (its output: /var/log/runyard/update.out)";
-            match super::run_update::follow_unit(
-                "runyard-update.service",
-                &p.update_out,
-                update_from,
-                closed,
-            ) {
+            // the install started this update, which emptied the file first: all of it is its
+            // own (following from the old length showed only the end of a line, or nothing)
+            match super::run_update::follow_unit("runyard-update.service", &p.update_out, 0, closed)
+            {
                 Ok(()) => match last(p) {
                     Some((_, r, _)) if r == "rolled-back" => 1,
                     _ => 0,

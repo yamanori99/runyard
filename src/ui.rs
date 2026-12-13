@@ -29,6 +29,17 @@ pub fn columns() -> usize {
     n.max(60)
 }
 
+/// A path as a person types it: ~/... under the home directory.
+pub fn tilde(p: &std::path::Path) -> String {
+    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        Some(h) if !h.as_os_str().is_empty() => match p.strip_prefix(&h) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => p.display().to_string(),
+        },
+        _ => p.display().to_string(),
+    }
+}
+
 /// `text` broken at spaces into lines of at most `width` columns.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     textwrap::wrap(text, width.max(20))
@@ -98,14 +109,6 @@ impl Style {
             "  {} {s}",
             self.green(if self.unicode { "✓" } else { "ok" })
         );
-    }
-    /// "  ! text": not a failure, but worth acting on.
-    pub fn warn(&self, s: &str) {
-        println!("  {} {s}", self.yellow("!"));
-    }
-    /// "  ✗ text" (or "  XX text").
-    pub fn fail(&self, s: &str) {
-        println!("  {} {s}", self.red(if self.unicode { "✗" } else { "XX" }));
     }
     pub fn header(&self, host: &str, what: &str) {
         println!();

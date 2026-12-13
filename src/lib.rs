@@ -28,6 +28,7 @@ mod instance;
 mod keep_private;
 mod orggroup;
 mod read_token;
+mod report;
 mod run;
 pub(crate) mod runner_names;
 mod seat_limit;

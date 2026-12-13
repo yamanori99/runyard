@@ -124,6 +124,10 @@ pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Resul
     loop {
         let alive = unit_running(unit);
         if let Ok(mut f) = fs::File::open(out) {
+            // a new update empties the file first: what is there now is all new
+            if f.metadata().is_ok_and(|m| m.len() < from) {
+                from = 0;
+            }
             let _ = f.seek(SeekFrom::Start(from));
             let mut buf = vec![];
             if f.read_to_end(&mut buf).is_ok() && !buf.is_empty() {

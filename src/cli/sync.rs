@@ -20,6 +20,7 @@ use crate::builds::Build;
 use crate::cli::admin::RUNS_ON;
 use crate::cli::remote::{self, TokenFile, sh_quote};
 use crate::config::{self, Key};
+use crate::report::{Event, Report, Same, Setting, count};
 use crate::run::{Captured, Interactive};
 use crate::sys::Conf;
 use crate::target::{self, Target};
@@ -139,6 +140,8 @@ pub struct Wanted {
     pub version: Option<semver::Version>,
     /// Declared with version = "...": it may be older than what runs.
     pub pinned: bool,
+    /// The version of a development build, from the title GitHub gives it.
+    pub title: Option<String>,
 }
 
 impl Wanted {
@@ -147,6 +150,7 @@ impl Wanted {
             build: Build::Release(tag.to_string()),
             version: Some(semver::Version::parse(tag.trim_start_matches('v')).ok()?),
             pinned,
+            title: None,
         })
     }
 }
@@ -833,6 +837,8 @@ pub enum Step {
     Update {
         from: String,
         to: Build,
+        /// How a person reads `to` (0.22.0-DEV.10 (e574e50), 0.21.1).
+        name: String,
         /// Older than what runs (declared with version = "...").
         down: bool,
     },
@@ -879,7 +885,7 @@ pub fn triple_of(w: &str) -> Option<(u64, u64, u64)> {
 #[derive(Default)]
 struct Newest {
     release: Option<Result<String, String>>,
-    dev: Option<Result<String, String>>,
+    dev: Option<Result<(String, Option<String>), String>>,
 }
 
 impl Newest {
@@ -889,6 +895,7 @@ impl Newest {
                 build: b.clone(),
                 version: None,
                 pinned: true,
+                title: None,
             }),
             Want::Pin(Build::Release(t)) => {
                 Wanted::release(t, true).ok_or_else(|| format!("'{t}' is no version"))
@@ -902,15 +909,16 @@ impl Newest {
                 Wanted::release(&t, false).ok_or_else(|| format!("'{t}' is no version"))
             }
             Want::Dev => {
-                let c = self
+                let (c, title) = self
                     .dev
-                    .get_or_insert_with(|| crate::builds::dev_commit(crate::builds::HOST_TARGET))
+                    .get_or_insert_with(|| crate::builds::dev_newest(crate::builds::HOST_TARGET))
                     .clone()
                     .map_err(|e| format!("cannot tell the newest development build: {e}"))?;
                 Ok(Wanted {
                     build: Build::Dev(c),
                     version: None,
                     pinned: false,
+                    title,
                 })
             }
         }
@@ -1064,6 +1072,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
             Move::Up | Move::Down => steps.push(Step::Update {
                 from: v.to_string(),
                 to: w.build.clone(),
+                name: crate::builds::shown(&w.build, w.title.as_deref()),
                 down: move_to(v, w) == Move::Down,
             }),
             Move::Newer => notes.push(format!(
@@ -1179,27 +1188,32 @@ fn range(n: u32) -> String {
     }
 }
 
+/// A step as the plan shows it: its verb and what it does.
+pub fn describe_parts(s: &Step) -> (String, String) {
+    let d = describe(s);
+    match d.split_once(' ') {
+        Some((verb, rest)) => (verb.to_string(), rest.trim_start().to_string()),
+        None => (d, String::new()),
+    }
+}
+
 pub fn describe(s: &Step) -> String {
     match s {
         Step::Config { key, from, to } => format!("config  {key}: {from} -> {to}"),
-        Step::Badges { from, to } => {
-            let list = |s: &BTreeSet<String>| {
-                if s.is_empty() {
-                    "none".to_string()
-                } else {
-                    s.iter().cloned().collect::<Vec<_>>().join(", ")
-                }
-            };
-            format!(
-                "badge   jobs warn of no keep-private badge in: {} (now: {})",
-                list(to),
-                list(from)
-            )
+        // the repositories are named once, in the note below the plan
+        Step::Badges { to, .. } if to.is_empty() => {
+            "badge   no job warns of a missing keep-private badge any more".into()
         }
-        Step::Update { from, to, down } => format!(
-            "{} {from} -> {} (runners drained first)",
+        Step::Badges { to, .. } => format!(
+            "badge   the jobs of {} warn of the missing keep-private badge (see below)",
+            count(to.len(), "repository", "repositories")
+        ),
+        Step::Update {
+            from, name, down, ..
+        } => format!(
+            "{} {} -> {name} (after the running jobs)",
             if *down { "downgrade" } else { "update   " },
-            to.token()
+            crate::builds::version_name(from)
         ),
         Step::Remove {
             instance,
@@ -1284,10 +1298,8 @@ fn old_name(given: bool, file: &Path) -> Option<String> {
         return Some("RUNYARD_FLEET is now RUNYARD_FILE (0.22; the old name goes in 0.23)".into());
     }
     (file.file_name().is_some_and(|n| n == "fleet.toml")).then(|| {
-        format!(
-            "{} is now runyard.toml (0.22; fleet.toml is read until 0.23): git mv fleet.toml runyard.toml in your configuration repository, commit and push",
-            file.display()
-        )
+        "rename it: git mv fleet.toml runyard.toml, commit, push (fleet.toml is read until 0.23)"
+            .to_string()
     })
 }
 
@@ -1404,23 +1416,9 @@ pub struct Opts {
     pub wait_timeout: u64,
     /// Do not fetch the configuration repository first (the checks use what was fetched before).
     pub no_fetch: bool,
-}
-
-/// The last line of a sync: whether things are as declared, and if not, what to do next. A
-/// reader who skips everything above can act on it alone.
-fn verdict(st: Style, ok: bool, what: &str, next: Option<&str>) -> i32 {
-    println!();
-    if ok {
-        println!("{}", st.green(&format!("✓ {what}")));
-        0
-    } else {
-        let line = match next {
-            Some(n) => format!("✗ {what}. Next: {n}"),
-            None => format!("✗ {what}"),
-        };
-        println!("{}", st.red(&line));
-        1
-    }
+    /// Show the details: each setting with its default and origin, each repository, each check
+    /// of a build.
+    pub verbose: bool,
 }
 
 /// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
@@ -1444,7 +1442,8 @@ struct Live<'a> {
     plan: HostPlan,
 }
 
-fn load(o: &Opts) -> Result<(PathBuf, Fleet), String> {
+/// The declaration and what to say about its name (old_name).
+fn load(o: &Opts) -> Result<(PathBuf, Fleet, Option<String>), String> {
     let file = o
         .file
         .clone()
@@ -1456,16 +1455,19 @@ fn load(o: &Opts) -> Result<(PathBuf, Fleet), String> {
             file.display()
         )
     })?;
-    if let Some(note) = old_name(o.file.is_some(), &file) {
-        eprintln!("note: {note}");
-    }
-    let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let note = old_name(o.file.is_some(), &file);
+    let fleet = parse(&text).map_err(|e| {
+        if let Some(n) = &note {
+            eprintln!("note: {n}");
+        }
+        format!("{}: {e}", file.display())
+    })?;
     if let Some(h) = &o.only_host
         && !fleet.hosts.iter().any(|x| &x.name == h)
     {
         return Err(format!("{h} is not one of the hosts in {}", file.display()));
     }
-    Ok((file, fleet))
+    Ok((file, fleet, note))
 }
 
 fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
@@ -1478,7 +1480,7 @@ fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
 
 /// `sync --watch` / `sync --cancel`: on each host of the file (or --host).
 fn control(o: &Opts) -> Result<i32, String> {
-    let (_, fleet) = load(o)?;
+    let (_, fleet, _) = load(o)?;
     let mut code = 0;
     for h in chosen(&fleet, o) {
         let prog = read_state(&h.name)
@@ -1505,7 +1507,7 @@ type Looked = (
     BTreeSet<String>,
 );
 
-fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
+fn look_owners(owners: &BTreeSet<String>, rp: &mut Report) -> Result<Looked, Vec<String>> {
     use crate::cli::discover::{self, OwnerKind};
     let mut found = BTreeMap::new();
     let mut orgs = BTreeSet::new();
@@ -1529,18 +1531,18 @@ fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
             Ok(kind @ (OwnerKind::Me | OwnerKind::Organization)) => {
                 match discover::look(&gh, o, kind, &have, &ours) {
                     Ok(l) => {
-                        println!(
-                            "looked through {} private repositories of {o}{}: {} want these runners",
-                            l.looked,
+                        rp.ok(&format!(
+                            "{o}{}: {} of {} want these runners",
                             if kind == OwnerKind::Organization {
                                 " (organization)"
                             } else {
                                 ""
                             },
-                            l.found.len()
-                        );
+                            count(l.found.len(), "repository", "repositories"),
+                            count(l.looked, "private repository", "private repositories"),
+                        ));
                         for f in &l.found {
-                            println!("  {} ({})", f.full, f.why);
+                            rp.detail(&format!("{} ({})", f.full, f.why));
                         }
                         found.insert(o.clone(), l.found);
                         if kind == OwnerKind::Organization {
@@ -1569,24 +1571,26 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     if o.watch || o.cancel {
         return control(o);
     }
-    let st = Style::detect();
-    let (file, mut fleet) = load(o)?;
-    println!("{}", st.bold(&format!("sync from {}", file.display())));
+    let mut rp = Report::stdout(o.verbose);
+    let (file, mut fleet, note) = load(o)?;
+    rp.heading("sync", Some(&crate::ui::tilde(&file)));
+    if let Some(n) = note {
+        rp.warn(&n);
+    }
     match crate::cli::confrepo::look(&file, !o.no_fetch) {
         Some(facts) => {
             let (stop, note) = crate::cli::confrepo::verdict(&facts);
             if o.no_fetch {
-                st.warn("not fetched (--no-fetch): the checks below use what was fetched before");
+                rp.warn("not fetched (--no-fetch): the checks below use what was fetched before");
             }
             for n in &note {
-                st.warn(n);
+                rp.warn(n);
             }
             if !stop.is_empty() {
                 for s in &stop {
-                    st.fail(s);
+                    rp.fail(s);
                 }
-                return Ok(verdict(
-                    st,
+                return Ok(rp.verdict(
                     false,
                     "nothing was changed: the declaration's checkout is not what was pushed",
                     Some("fix it as said above, then runyard sync"),
@@ -1595,26 +1599,25 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
         None => {
             if uncommitted(&file) {
-                st.warn("the file has changes that are not committed (they are used anyway)");
+                rp.warn("the file has changes that are not committed (they are used anyway)");
             }
-            st.warn(
+            rp.warn(
                 "the declaration is not in a git repository with a remote named origin, so whether it is up to date was not checked",
             );
         }
     }
     for w in &fleet.warnings {
-        st.warn(w);
+        rp.warn(w);
     }
     // Owners served as a whole: look through their private repositories (gh, read only). If a
     // look fails, nothing changes: a missing answer must not remove a repository's runners.
-    let (found, orgs) = match look_owners(&fleet.owners()) {
+    let (found, orgs) = match look_owners(&fleet.owners(), &mut rp) {
         Ok(f) => f,
         Err(bad) => {
             for b in &bad {
-                st.fail(b);
+                rp.fail(b);
             }
-            return Ok(verdict(
-                st,
+            return Ok(rp.verdict(
                 false,
                 "nothing was changed: an owner's repositories could not be looked through",
                 Some("check gh (gh auth status), then runyard sync"),
@@ -1622,9 +1625,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     };
     if let Err(e) = fleet.expand(&found, &orgs) {
-        st.fail(&format!("{}: {e}", file.display()));
-        return Ok(verdict(
-            st,
+        rp.fail(&format!("{}: {e}", file.display()));
+        return Ok(rp.verdict(
             false,
             "nothing was changed",
             Some(&format!(
@@ -1653,10 +1655,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
     if !bad.is_empty() {
         for b in &bad {
-            st.fail(b);
+            rp.fail(b);
         }
-        return Ok(verdict(
-            st,
+        return Ok(rp.verdict(
             false,
             "nothing was changed: a declared repository is public or cannot be seen",
             Some(&format!(
@@ -1696,15 +1697,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let mut unreached: Vec<String> = vec![];
     let mut newest = Newest::default();
     for h in chosen(&fleet, o) {
-        println!();
         match read_state(&h.name) {
             Ok(state) => {
                 let want = newest.wanted(&h.want);
                 if let Err(e) = &want {
-                    st.warn(&format!("{}: {e}; its runyard is left as it is", h.name));
+                    rp.warn(&format!("{}: {e}; its runyard is left as it is", h.name));
                 }
                 let plan = plan_host(&fleet, h, &state, want.as_ref().ok());
-                print_host(st, h, &state, &plan);
+                print_host(&mut rp, h, &state, &plan);
                 live.push(Live {
                     spec: h,
                     state,
@@ -1712,8 +1712,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 });
             }
             Err(e) => {
-                println!("{}", st.bold(&h.name));
-                st.fail(&format!("{e}; this host is skipped"));
+                rp.heading(&h.name, None);
+                rp.fail(&format!("{e}; this host is skipped"));
                 unreached.push(h.name.clone());
                 code = 1;
             }
@@ -1723,8 +1723,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     // GitHub: the runner groups of organizations (settings of the organization: listed first),
     // CI_RUNS_ON of the declared repositories, and registrations to delete.
     let mut vars = vec![];
-    println!();
-    println!("{}", st.bold("GitHub"));
+    rp.heading("GitHub", None);
     let gh = crate::cli::discover::GhCli;
     let mut group_changes: Vec<(String, Vec<crate::orggroup::Change>)> = vec![];
     for r in fleet.repos.iter().filter(|r| !r.full.contains('/')) {
@@ -1732,23 +1731,22 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Ok(g) => {
                 let ch = crate::orggroup::plan(g.as_ref(), &r.group);
                 if ch.is_empty() {
-                    st.ok(&format!(
+                    rp.ok(&format!(
                         "{}: runner group {} selects only its private repositories that want these runners",
                         r.full,
                         crate::orggroup::GROUP
                     ));
                 }
                 for c in &ch {
-                    println!("  org     {}", c.describe(&r.full));
+                    rp.plan("org", &c.describe(&r.full));
                 }
                 if !ch.is_empty() {
                     group_changes.push((r.full.clone(), ch));
                 }
             }
             Err(e) => {
-                st.fail(&format!("{}: {e}", r.full));
-                return Ok(verdict(
-                    st,
+                rp.fail(&format!("{}: {e}", r.full));
+                return Ok(rp.verdict(
                     false,
                     "nothing was changed: a runner group could not be read",
                     Some("check gh's access to the organization, then runyard sync"),
@@ -1763,9 +1761,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         let want = match runs_on_of(&fleet, r) {
             Ok(w) => w,
             Err(e) => {
-                st.fail(&e);
-                return Ok(verdict(
-                    st,
+                rp.fail(&e);
+                return Ok(rp.verdict(
                     false,
                     "nothing was changed: the hosts of a repository carry different labels",
                     Some("give those hosts the same labels in the declaration, then runyard sync"),
@@ -1780,16 +1777,25 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         };
         for full in targets {
             match runs_on_value(&full) {
-                Ok(Some(v)) if same_json(&v, &want) => st.ok(&format!("{full}: CI_RUNS_ON is set")),
+                Ok(Some(v)) if same_json(&v, &want) => rp.same(Same::Variable {
+                    repo: full,
+                    name: "CI_RUNS_ON".into(),
+                }),
                 Ok(cur) => {
-                    println!(
-                        "  set     {full}: CI_RUNS_ON={want} (now {})",
-                        cur.as_deref().unwrap_or("unset")
+                    rp.plan(
+                        "set",
+                        &format!(
+                            "{full}: CI_RUNS_ON={want} (now {})",
+                            cur.as_deref().unwrap_or("unset")
+                        ),
                     );
                     vars.push((full, want.clone()));
                 }
                 Err(e) => {
-                    println!("  set     {full}: CI_RUNS_ON={want} (could not read it: {e})");
+                    rp.plan(
+                        "set",
+                        &format!("{full}: CI_RUNS_ON={want} (could not read it: {e})"),
+                    );
                     vars.push((full, want.clone()));
                 }
             }
@@ -1811,16 +1817,19 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         })
         .collect();
     for r in &undeclared {
-        println!(
-            "  delete  {r}: CI_RUNS_ON (not declared any more; before its runners are removed)"
+        rp.plan(
+            "delete",
+            &format!("{r}: CI_RUNS_ON (not declared any more; before its runners are removed)"),
         );
-        println!("  note    {r}: {}", crate::keep_private::BEFORE_PUBLIC);
+        rp.note(r, crate::keep_private::BEFORE_PUBLIC, None);
     }
+    // said once for the repositories whose READMEs take the same line
     for (full, style) in &lacking {
-        println!(
-            "  note    {full}: its README has no keep-private badge (its jobs warn); paste this line into it:"
+        rp.note(
+            full,
+            "no keep-private badge in the README (its jobs warn until it has one); paste:",
+            Some(&crate::keep_private::markdown(style)),
         );
-        println!("          {}", crate::keep_private::markdown(style));
     }
     // A repository the hosts served before is to stay private too.
     let declared: BTreeSet<String> = fleet
@@ -1837,7 +1846,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         if let Ok(v) = gh_out(&["api", &format!("repos/{full}"), "--jq", ".visibility"])
             && v == "public"
         {
-            st.warn(&format!(
+            rp.warn(&format!(
                 "{full} had runners on your hosts and is now public: its run logs name them. Delete its workflow runs (gh run list -R {full}, gh run delete), or make it private again"
             ));
         }
@@ -1845,11 +1854,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let pending: usize = live.iter().map(|l| l.state.pending.len()).sum();
     for l in &live {
         for p in &l.state.pending {
-            println!(
-                "  delete  runner {} of {} on GitHub (removed on {} after its token had expired)",
-                p.runner_name,
-                repo_of_url(&p.url).unwrap_or_else(|| p.url.clone()),
-                l.spec.name
+            rp.plan(
+                "delete",
+                &format!(
+                    "runner {} of {} on GitHub (removed on {} after its token had expired)",
+                    p.runner_name,
+                    repo_of_url(&p.url).unwrap_or_else(|| p.url.clone()),
+                    l.spec.name
+                ),
             );
         }
     }
@@ -1862,10 +1874,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         + group_changes.iter().map(|(_, c)| c.len()).sum::<usize>();
     if n == 0 {
         return Ok(if code == 0 {
-            verdict(st, true, "everything is as declared", None)
+            rp.verdict(true, "everything is as declared", None)
         } else {
-            verdict(
-                st,
+            rp.verdict(
                 false,
                 "a host could not be read (above); the others are as declared",
                 Some("runyard doctor --host <host>"),
@@ -1873,10 +1884,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         });
     }
     if !wants_changes(o) {
-        verdict(
-            st,
+        rp.verdict(
             false,
-            &format!("{n} change(s) planned; nothing was changed (no terminal to ask)"),
+            &format!(
+                "{} planned; nothing was changed (no terminal to ask)",
+                count(n, "change", "changes")
+            ),
             Some("runyard sync --yes"),
         );
         return Ok(1);
@@ -1886,7 +1899,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             continue;
         }
         if !l.state.new_enough() {
-            st.fail(&format!(
+            rp.fail(&format!(
                 "{} has {}; sync needs {}.{}.{} or newer there. Install it again first: runyard init --host {}",
                 l.spec.name,
                 l.state.version.as_deref().unwrap_or("no runyard"),
@@ -1895,8 +1908,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 MIN_HOST_VERSION.2,
                 l.spec.name
             ));
-            return Ok(verdict(
-                st,
+            return Ok(rp.verdict(
                 false,
                 "nothing was changed",
                 Some(&format!(
@@ -1906,39 +1918,37 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             ));
         }
         if let Some(s) = &l.state.sync_running {
-            st.fail(&format!(
+            rp.fail(&format!(
                 "a sync is running on {} ({s}); watch it with sync --watch --host {}",
                 l.spec.name, l.spec.name
             ));
-            return Ok(verdict(
-                st,
+            return Ok(rp.verdict(
                 false,
                 "nothing was changed: a sync is running",
                 Some(&format!("runyard sync --watch --host {}", l.spec.name)),
             ));
         }
     }
+    rp.flush();
     println!();
-    if !o.yes && !crate::cli::admin::confirm(&format!("Make these {n} change(s)?"))? {
-        return Ok(verdict(
-            st,
+    if !o.yes && !crate::cli::admin::confirm(&format!("Make {}?", count(n, "change", "changes")))? {
+        return Ok(rp.verdict(
             false,
             "cancelled; nothing was changed",
             Some("runyard sync again when you want these changes"),
         ));
     }
 
-    println!();
     // the groups first: an organization runner registers into its group
     for (org, ch) in &group_changes {
         match crate::orggroup::apply(&gh, org, ch) {
             Ok(()) => {
                 for c in ch {
-                    st.ok(&c.describe(org));
+                    rp.ok(&c.describe(org));
                 }
             }
             Err(e) => {
-                st.fail(&format!(
+                rp.fail(&format!(
                     "{org}: could not change the runner group {} ({e}); nothing else was changed",
                     crate::orggroup::GROUP
                 ));
@@ -1948,12 +1958,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
     for r in &undeclared {
         match gh_out(&["variable", "delete", "CI_RUNS_ON", "--repo", r]) {
-            Ok(_) => st.ok(&format!("{r}: deleted CI_RUNS_ON")),
+            Ok(_) => rp.ok(&format!("{r}: deleted CI_RUNS_ON")),
             Err(e) if e.to_ascii_lowercase().contains("not found") => {
-                st.ok(&format!("{r}: has no CI_RUNS_ON"))
+                rp.ok(&format!("{r}: has no CI_RUNS_ON"))
             }
             Err(e) => {
-                st.fail(&format!(
+                rp.fail(&format!(
                     "{r}: could not delete CI_RUNS_ON ({e}); its runners are kept for now"
                 ));
                 return Ok(1);
@@ -1970,9 +1980,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             "--body",
             want,
         ]) {
-            Ok(_) => st.ok(&format!("{full}: set CI_RUNS_ON={want}")),
+            Ok(_) => rp.ok(&format!("{full}: set CI_RUNS_ON={want}")),
             Err(e) => {
-                st.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
+                rp.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
                 code = 1;
             }
         }
@@ -1986,11 +1996,11 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         for p in &l.state.pending {
             match delete_on_github(p) {
                 Ok(()) => {
-                    st.ok(&format!("deleted runner {} on GitHub", p.runner_name));
+                    rp.ok(&format!("deleted runner {} on GitHub", p.runner_name));
                     forget.push(p.instance.clone());
                 }
                 Err(e) => {
-                    st.fail(&format!(
+                    rp.fail(&format!(
                         "could not delete runner {} on GitHub: {e}",
                         p.runner_name
                     ));
@@ -1999,33 +2009,38 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             }
         }
         if l.plan.steps.is_empty() && forget.is_empty() {
-            results.push((l.spec.name.clone(), Outcome::Done, "as declared".into()));
+            results.push((
+                l.spec.name.clone(),
+                Outcome::Done,
+                format!(
+                    "{}, as declared",
+                    l.state
+                        .version
+                        .as_deref()
+                        .map(crate::builds::version_name)
+                        .unwrap_or_default()
+                ),
+            ));
             continue;
         }
-        println!();
-        println!(
-            "{}",
-            st.bold(&format!("{}: starting the sync", l.spec.name))
-        );
-        match start_host(&fleet, l, &forget, o.wait_timeout) {
+        rp.heading(&l.spec.name, None);
+        match start_host(&fleet, l, &forget, o.wait_timeout, &mut rp) {
             Ok(true) => started.push(l),
             Ok(false) => results.push((
                 l.spec.name.clone(),
                 Outcome::Done,
-                made(l, l.plan.steps.len()) + " made",
+                made(l, l.plan.steps.len()),
             )),
             // said once, with the other hosts' results below
             Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
         }
     }
     for l in &started {
-        println!();
-        println!("{}", st.bold(&format!("{}: sync", l.spec.name)));
         let cmd = format!("{} host sync-follow", l.state.program());
         let s = Interactive::ssh(&l.spec.name, &cmd).status()?;
         let made = made(l, l.plan.steps.len());
         results.push(match s.code() {
-            Some(0) => (l.spec.name.clone(), Outcome::Done, format!("{made} made")),
+            Some(0) => (l.spec.name.clone(), Outcome::Done, made),
             // the view was closed; the sync goes on
             Some(130) => (
                 l.spec.name.clone(),
@@ -2049,15 +2064,22 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             "not reached; nothing was changed there".into(),
         ));
     }
-    // One line a host, then the verdict.
-    println!();
+    // One line a host, then the verdict; for one host, the verdict alone.
+    let only = (results.len() == 1 && code == 0)
+        .then(|| results.first())
+        .flatten()
+        .filter(|(_, o, _)| *o == Outcome::Done)
+        .map(|(h, _, what)| format!("{h}: {what}"));
+    if let Some(line) = only {
+        return Ok(rp.verdict(true, &line, None));
+    }
+    rp.heading("result", None);
     for (h, o, what) in &results {
-        let mark = match o {
-            Outcome::Done => st.green(if st.unicode { "✓" } else { "ok" }),
-            Outcome::Running => st.yellow(if st.unicode { "…" } else { ".." }),
-            Outcome::Failed => st.red(if st.unicode { "✗" } else { "XX" }),
-        };
-        println!("  {mark} {h}: {what}");
+        match o {
+            Outcome::Done => rp.ok(&format!("{h}: {what}")),
+            Outcome::Running => rp.warn(&format!("{h}: {what}")),
+            Outcome::Failed => rp.fail(&format!("{h}: {what}")),
+        }
     }
     let not = |w: Outcome| {
         results
@@ -2068,8 +2090,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     };
     let (failed, running) = (not(Outcome::Failed), not(Outcome::Running));
     Ok(if !failed.is_empty() || code != 0 {
-        verdict(
-            st,
+        rp.verdict(
             false,
             &format!(
                 "not as declared: {}",
@@ -2082,17 +2103,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Some("runyard sync again: it plans only what is left"),
         )
     } else if !running.is_empty() {
-        verdict(
-            st,
+        rp.verdict(
             false,
             &format!("still running on {}", running.join(", ")),
             Some("runyard sync --watch"),
         )
     } else {
-        verdict(
-            st,
+        rp.verdict(
             true,
-            &format!("{} host(s) as declared", results.len()),
+            &format!("{} as declared", count(results.len(), "host", "hosts")),
             None,
         )
     })
@@ -2146,25 +2165,28 @@ fn delete_on_github(p: &Pending) -> Result<(), String> {
 const INSTALL_FAILED: i32 = 90;
 
 /// Upload one host's job (and a token file per step that needs one) and start it.
-/// What a sync made on a host, for its last line: "runyard 0.21.0-DEV.42 (abc1234, dev build), 3
-/// change(s)". The version is the one the host reports once updated (its build's token when it
-/// cannot be read).
+/// What a sync made on a host, for its last line: "0.21.0-DEV.42 (abc1234), as declared (3
+/// changes made)". The version is the one the host reports now (as planned when it cannot be
+/// read).
 fn made(l: &Live, n: usize) -> String {
-    let runyard = l.plan.steps.iter().find_map(|x| match x {
-        Step::Update { to, .. } => Some(
-            Captured::ssh(&l.spec.name, "runyard --version")
-                .and_then(|c| c.output())
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|v| v.starts_with("runyard "))
-                .unwrap_or_else(|| format!("runyard {}", to.token())),
-        ),
-        _ => None,
-    });
-    match runyard {
-        Some(r) => format!("{r}, {n} change(s)"),
-        None => format!("{n} change(s)"),
+    let now = Captured::ssh(&l.spec.name, "runyard --version")
+        .and_then(|c| c.output())
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|v| v.starts_with("runyard "))
+        .map(|v| crate::builds::version_name(&v))
+        .or_else(|| {
+            l.plan.steps.iter().find_map(|x| match x {
+                Step::Update { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+        })
+        .or_else(|| l.state.version.as_deref().map(crate::builds::version_name));
+    let n = count(n, "change", "changes");
+    match now {
+        Some(v) => format!("{v}, as declared ({n} made)"),
+        None => format!("as declared ({n} made)"),
     }
 }
 
@@ -2175,6 +2197,7 @@ fn start_host(
     l: &Live,
     forget: &[String],
     wait_timeout: u64,
+    rp: &mut Report,
 ) -> Result<bool, String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
@@ -2185,7 +2208,7 @@ fn start_host(
             instance: i.clone(),
         })
         .collect();
-    let mut update: Option<(&Build, bool)> = None;
+    let mut update: Option<(&Build, &String, bool)> = None;
     for s in &l.plan.steps {
         match s {
             Step::Config { key, to, .. } => steps.push(JobStep::Config {
@@ -2239,14 +2262,14 @@ fn start_host(
                     after_add: after_add.clone(),
                 });
             }
-            Step::Update { to, down, .. } => update = Some((to, *down)),
+            Step::Update { to, name, down, .. } => update = Some((to, name, *down)),
         }
     }
     // The build is checked here and sent; the host checks it again and installs it with
     // `host install` (the version in use watches the new one and takes it back if it fails).
     let mut install = String::new();
-    if let Some((to, down)) = update.filter(|_| l.state.can_install) {
-        remote::deliver(host, to, Style::detect())?;
+    if let Some((to, name, down)) = update.filter(|_| l.state.can_install) {
+        remote::deliver(host, to, name, rp)?;
         install = format!(
             "runyard host install {} --from '$HOME/.runyard-incoming' --detach{} || exit {INSTALL_FAILED}; ",
             sh_quote(&to.token()),
@@ -2262,7 +2285,7 @@ fn start_host(
     let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
     let path = remote::upload_private(host, &text)?;
     files.push(TokenFile::new(host, path.clone()));
-    if let Some((to, _)) = update.filter(|_| !l.state.can_install) {
+    if let Some((to, _, _)) = update.filter(|_| !l.state.can_install) {
         // A host before `host install` is updated the way it was (bootstrap); the rest of the
         // sync runs right after it under the same sudo (the updated program starts it).
         let code = remote::prepare(
@@ -2304,8 +2327,8 @@ fn start_host(
     let status = Interactive::ssh(host, &cmd).status()?;
     drop(files);
     match status.code() {
-        // `host install` shows its progress through the follow
-        Some(0) => Ok(rest || !install.is_empty()),
+        // `host install --detach` showed the install and the update to their end
+        Some(0) => Ok(rest),
         Some(INSTALL_FAILED) => Err(format!(
             "runyard was not installed on {host} (see above); nothing else was changed there"
         )),
@@ -2313,52 +2336,52 @@ fn start_host(
     }
 }
 
-fn print_host(st: Style, h: &HostSpec, s: &HostState, p: &HostPlan) {
-    println!(
-        "{}",
-        st.bold(&format!(
-            "{}{}{}",
-            h.name,
-            st.sep(),
-            s.version.as_deref().unwrap_or("no runyard installed")
-        ))
+fn print_host(rp: &mut Report, h: &HostSpec, s: &HostState, p: &HostPlan) {
+    rp.heading(
+        &h.name,
+        Some(
+            &s.version
+                .as_deref()
+                .map(crate::builds::version_name)
+                .unwrap_or_else(|| "no runyard installed".into()),
+        ),
     );
     if let Some(r) = &s.sync_running {
-        st.warn(&format!("a sync is running: {r}"));
+        rp.warn(&format!("a sync is running: {r}"));
     }
     // What differs from runyard's defaults, every time: nothing changes behavior unseen.
-    let changed: Vec<String> = h
-        .config
-        .iter()
-        .filter(|(k, v)| v != k.default)
-        .map(|(k, v)| {
-            format!(
-                "{} = {v} (default {}; {})",
-                k.name,
-                k.default,
-                h.from.get(k.name).map(String::as_str).unwrap_or("the file")
-            )
-        })
-        .collect();
-    if changed.is_empty() {
-        println!("  {}", st.dim("settings: all runyard's defaults"));
-    } else {
-        println!("  settings that differ from runyard's defaults:");
-        for c in &changed {
-            println!("    {c}");
-        }
-    }
+    rp.emit(Event::Settings {
+        settings: h
+            .config
+            .iter()
+            .filter(|(k, v)| v != k.default)
+            .map(|(k, v)| Setting {
+                key: k.name.into(),
+                value: v.clone(),
+                default: k.default.into(),
+                origin: h
+                    .from
+                    .get(k.name)
+                    .cloned()
+                    .unwrap_or_else(|| "the file".into()),
+            })
+            .collect(),
+    });
     for (r, n, _) in &p.in_sync {
-        st.ok(&format!("{r}: {n} runner(s) {}", range(*n)));
+        rp.same(Same::Runners {
+            repo: r.clone(),
+            count: *n,
+        });
     }
     for s in &p.steps {
-        println!("  {}", describe(s));
+        let (verb, text) = describe_parts(s);
+        rp.plan(&verb, &text);
     }
     for n in &p.notes {
-        println!("  {}", st.dim(n));
+        rp.aside(n);
     }
     if p.steps.is_empty() && p.in_sync.is_empty() {
-        println!("  {}", st.dim("no runners, none declared"));
+        rp.aside("no runners, none declared");
     }
 }
 
@@ -3040,7 +3063,10 @@ name = "other/old"
         s.version = Some("runyard 0.21.0 (abc1234)".into());
         let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 22, 0))));
         assert_eq!(update(&p), Some(("v0.22.0".into(), false)), "{:?}", p.steps);
-        assert!(describe(p.steps.last().unwrap()).starts_with("update    runyard 0.21.0"));
+        assert_eq!(
+            describe(p.steps.last().unwrap()),
+            "update    0.21.0 (abc1234) -> 0.22.0 (after the running jobs)"
+        );
         // a development build of the next version is newer than the release: left, and said
         s.version = Some("runyard 0.23.0-DEV (abc1234, dev build)".into());
         let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 22, 0))));
@@ -3056,13 +3082,14 @@ name = "other/old"
         let pin = Wanted::release("v0.22.0", true).unwrap();
         let p = plan_host(&f, &f.hosts[1], &s, Some(&pin));
         assert_eq!(update(&p), Some(("v0.22.0".into(), true)));
-        assert!(describe(p.steps.last().unwrap()).starts_with("downgrade runyard 0.23.0-DEV"));
+        assert!(describe(p.steps.last().unwrap()).starts_with("downgrade 0.23.0-DEV"));
         // the newest development build: by commit
         let c = "0123456789abcdef0123456789abcdef01234567";
         let dev = Wanted {
             build: Build::Dev(c.into()),
             version: None,
             pinned: false,
+            title: None,
         };
         s.version = Some("runyard 0.23.0-DEV (0123456, dev build)".into());
         assert_eq!(update(&plan_host(&f, &f.hosts[1], &s, Some(&dev))), None);

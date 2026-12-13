@@ -15,15 +15,18 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - Release notes end with a link to the commits since the previous release.
 - Releases: each minor release X.Y.0 starts the branch `release-X.Y` for its patch releases (X.Y.1, ...), which the Release PR workflow makes from that branch; fixes labeled `backport` on main are cherry-picked onto it. The older `release-*` branch is deleted with each minor release.
 - CI reports how much of the program the tests run (coverage, in the run's summary).
+- `sync` and `update` say what they do in fewer lines: a build is named by its version and commit (`0.22.0-DEV.10 (e574e50)`), the checks of a build are one line, settings that differ from the defaults are one line, repositories alike are said once, a line to paste is shown once for all the READMEs that need it, and with one host the last line is its result.
 - Breaking: `runyard add` is what sync runs on a host; a person adds a repository to `serve` in `runyard.toml` and runs `runyard sync` (`add --reregister` stays, to register a runner again after GitHub deleted it).
 
 ### Added
 
+- `sync --verbose` and `update --verbose` show what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.
 - When a queued job keeps waiting while a runner of its repository is idle here, `status` and `doctor` name it and ask for a re-run, and the repository's next job says so in its log.
 - Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard | keep private` badge for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
 
 ### Fixed
 
+- `sync` showed the end of a line of a host's update output (or nothing of it), as it read the update's output from where an earlier update had ended.
 - An idle runner is not taken offline for 2 minutes after a job of its repository is queued, as GitHub may be handing the job to it; before, only a runner that had come online or finished a job in the last 2 minutes was kept.
 - `sync` no longer says twice where a host's update runs, and names the build it installs as a person reads it (`dev build 5426755 over runyard 0.22.0-DEV.1 (dad2e1a, dev build)`).
 
