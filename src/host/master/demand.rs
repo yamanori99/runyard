@@ -1823,6 +1823,11 @@ mod tests {
         };
         let fourth = look(&rejected, &m, &mut GroupCache::default(), 150, Some(&first));
         assert!(fourth.fresh(150).is_none());
-        assert!(fourth.fallback.as_deref().is_some_and(|f| f.contains("rejected")));
+        assert!(
+            fourth
+                .fallback
+                .as_deref()
+                .is_some_and(|f| f.contains("rejected"))
+        );
     }
 }
