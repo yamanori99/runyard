@@ -1,0 +1,7 @@
+# Text files are stored with LF and checked out with LF on every platform, Windows included:
+# shell scripts, systemd units and the files the hosts read break with CRLF.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.gz binary
