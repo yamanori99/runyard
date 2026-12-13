@@ -638,7 +638,7 @@ pub fn main(o: Opts) -> i32 {
             })
             .unwrap_or(false);
         if !has_runners {
-            say("next: runyard sync, or runyard add --host <host> <owner>/<repo>");
+            say("next: declare this host and its repositories in runyard.toml, then runyard sync");
         }
     }
     rc

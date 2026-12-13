@@ -100,6 +100,28 @@ Side by side:
 | CPU and memory | a fixed size per job, set by GitHub's runner type | the host's own, shared by the jobs that run at once ([Resources per job](#resources-per-job)) |
 | Forks and public repositories | run | never run on your hosts |
 
+## Keep your repositories private
+
+A repository with runners on your hosts must stay private, also after it stops using them: its run logs name your hosts and their paths, and anyone who can open a pull request in a public repository could run code there. runyard refuses public repositories, warns in `runyard doctor` and `runyard sync` when one it served has become public, and says before a repository leaves the declaration what to do first (delete its workflow runs).
+
+A badge in the repository's README says the same to its readers, so that nobody has to write it down. `runyard sync` shows the line to paste, in the style of the README's other shields.io badges, and until it is there the repository's jobs show a warning (they still run).
+
+| Style | Badge |
+|---|---|
+| `flat` | ![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat) |
+| `flat-square` | ![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat-square) |
+| `plastic` | ![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=plastic) |
+| `for-the-badge` | ![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=for-the-badge) |
+| `social` | ![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=social) |
+
+```markdown
+[![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat)](https://github.com/yamanori99/runyard#keep-your-repositories-private)
+```
+
+```html
+<a href="https://github.com/yamanori99/runyard#keep-your-repositories-private"><img alt="runyard: keep private" src="https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat"></a>
+```
+
 ## Architecture
 
 Each repository gets a few runners on each host, each with its own Unix user. A host lets only a limited number of jobs run at once (`max-concurrent-jobs`): that many runners are online on GitHub, and the others wait offline. A resident process, `runyard-master`, decides which runners are online, giving the seats to the repositories whose jobs are waiting, and shares memory between the running jobs. How a job reaches a host is shown at the top of this page.

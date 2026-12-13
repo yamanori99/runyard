@@ -109,6 +109,10 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     }
     crate::clock::require_good_clock()?;
     let p = crate::host::Paths::get();
+    // remembered before anything is registered: doctor warns if it ever becomes public
+    if let target::Target::Repo { owner, repo } = &o.target {
+        crate::keep_private::remember(&p.var_lib, &format!("{owner}/{repo}"))?;
+    }
     let all = instance::discover(host)?;
     let of_repo = |i: &&Instance| i.registration.as_ref().is_ok_and(|r| r.url == url);
     // The group: <base>-1 ... <base>-N. Others registered to the same repository are left alone.

@@ -53,6 +53,10 @@ pub enum JobStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_add: Option<String>,
     },
+    /// The repositories whose jobs warn that their README lacks the keep-private badge.
+    Unbadged {
+        repos: Vec<String>,
+    },
     /// Delete the record of a registration that sync has deleted on GitHub.
     Forget {
         instance: String,
@@ -76,6 +80,13 @@ impl JobStep {
     pub fn describe(&self) -> String {
         match self {
             JobStep::Config { key, value } => format!("config set {key} {value}"),
+            JobStep::Unbadged { repos } if repos.is_empty() => {
+                "no job warns of a missing keep-private badge".into()
+            }
+            JobStep::Unbadged { repos } => format!(
+                "jobs of {} warn of a missing keep-private badge",
+                repos.join(", ")
+            ),
             JobStep::Add {
                 repo,
                 instance,
@@ -108,6 +119,16 @@ impl JobStep {
         match self {
             JobStep::Config { key, value } => {
                 crate::config::check(crate::config::key(key)?, value).map(|_| ())
+            }
+            JobStep::Unbadged { repos } => {
+                repos
+                    .iter()
+                    .try_for_each(|r| match crate::target::Target::parse(r, false)? {
+                        crate::target::Target::Repo { .. } => Ok(()),
+                        crate::target::Target::Org { .. } => {
+                            Err(format!("invalid repository '{r}'"))
+                        }
+                    })
             }
             JobStep::Add {
                 repo,
@@ -509,6 +530,9 @@ pub fn run(file: &Path) -> i32 {
         set_state(&sp, &format!("step {}/{total}: {what}", i + 1));
         let ok = match step {
             JobStep::Config { key, value } => run_step(&["config", "set", key, value]) == Some(0),
+            JobStep::Unbadged { repos } => {
+                run_step(&["host", "unbadged", "--set", &repos.join(",")]) == Some(0)
+            }
             JobStep::Add {
                 repo,
                 instance,

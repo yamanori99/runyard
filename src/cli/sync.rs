@@ -91,6 +91,9 @@ pub struct Fleet {
     pub exclude: BTreeSet<String>,
     /// What was accepted but deserves a change in the file.
     pub warnings: Vec<String>,
+    /// Whether each repository's README carries the keep-private badge (owner/repo, lower
+    /// case), as sync found; a repository it could not read is missing.
+    pub badges: BTreeMap<String, bool>,
 }
 
 pub struct HostSpec {
@@ -474,10 +477,27 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
         repos,
         exclude,
         warnings,
+        badges: BTreeMap::new(),
     })
 }
 
 impl Fleet {
+    /// Every repository (owner/repo) with runners by the declaration, an organization's
+    /// selected ones included.
+    pub fn served_repos(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for r in &self.repos {
+            if r.full.contains('/') {
+                out.push(r.full.clone());
+            } else {
+                out.extend(r.group.iter().map(|f| f.full.clone()));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The owners some host serves as a whole, lowercase.
     pub fn owners(&self) -> BTreeSet<String> {
         self.hosts
@@ -628,6 +648,11 @@ pub struct HostState {
     pub follow_last: Option<String>,
     /// Its program has `host install` (a build sent from here is installed by it).
     pub can_install: bool,
+    /// Every repository the host has served (owner/repo, lower case).
+    pub served: BTreeSet<String>,
+    /// The repositories whose jobs warn that their README lacks the keep-private badge; None:
+    /// the host's runyard does not know this yet.
+    pub unbadged: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -677,6 +702,8 @@ if systemctl is-active -q runyard-sync.service 2>/dev/null; then
 fi
 echo "RUNYARD-FOLLOW $(head -c 2000 /var/lib/runyard/follow/last 2>/dev/null | tr -d '\n')"
 if runyard host install --help >/dev/null 2>&1; then echo RUNYARD-INSTALL; fi
+echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
+if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo RUNYARD-CONF
 cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
@@ -715,6 +742,10 @@ pub fn parse_state(text: &str) -> HostState {
         } else if let Some(t) = line.strip_prefix("RUNYARD-FOLLOW") {
             let t = t.trim();
             st.follow_last = (!t.is_empty()).then(|| t.to_string());
+        } else if let Some(t) = line.strip_prefix("RUNYARD-SERVED") {
+            st.served = t.split_whitespace().map(str::to_ascii_lowercase).collect();
+        } else if let Some(t) = line.strip_prefix("RUNYARD-UNBADGED") {
+            st.unbadged = Some(t.split_whitespace().map(str::to_ascii_lowercase).collect());
         } else if line == "RUNYARD-INSTALL" {
             st.can_install = true;
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
@@ -791,6 +822,11 @@ pub enum Step {
         count: u32,
         members: Vec<u32>,
         labels: Option<String>,
+    },
+    /// The repositories whose jobs are to warn that their README lacks the keep-private badge.
+    Badges {
+        from: BTreeSet<String>,
+        to: BTreeSet<String>,
     },
     /// The host runs another build of runyard than declared: install that one (last, after the
     /// other steps; done first, before the job).
@@ -1091,10 +1127,39 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
             );
         }
     }
+    // Jobs warn when their repository's README lacks the keep-private badge: the list of those
+    // this host serves. A repository whose README could not be read keeps what it had.
+    if let Some(cur) = &st.unbadged {
+        let to: BTreeSet<String> = fleet
+            .repos
+            .iter()
+            .filter(|r| r.hosts.contains(&h.name))
+            .flat_map(|r| {
+                if r.full.contains('/') {
+                    vec![r.full.to_ascii_lowercase()]
+                } else {
+                    r.group
+                        .iter()
+                        .map(|f| f.full.to_ascii_lowercase())
+                        .collect()
+                }
+            })
+            .filter(|r| match fleet.badges.get(r) {
+                Some(has) => !has,
+                None => cur.contains(r),
+            })
+            .collect();
+        if &to != cur {
+            steps.push(Step::Badges {
+                from: cur.clone(),
+                to,
+            });
+        }
+    }
     // config first (the count can depend on it), then the additions (their tokens are fresh),
     // then removals (they may wait for a job), and the update last (it waits for every job)
     steps.sort_by_key(|s| match s {
-        Step::Config { .. } => 0,
+        Step::Config { .. } | Step::Badges { .. } => 0,
         Step::Add { .. } | Step::Switch { .. } => 1,
         Step::Remove { .. } => 2,
         Step::Update { .. } => 3,
@@ -1117,6 +1182,20 @@ fn range(n: u32) -> String {
 pub fn describe(s: &Step) -> String {
     match s {
         Step::Config { key, from, to } => format!("config  {key}: {from} -> {to}"),
+        Step::Badges { from, to } => {
+            let list = |s: &BTreeSet<String>| {
+                if s.is_empty() {
+                    "none".to_string()
+                } else {
+                    s.iter().cloned().collect::<Vec<_>>().join(", ")
+                }
+            };
+            format!(
+                "badge   jobs warn of no keep-private badge in: {} (now: {})",
+                list(to),
+                list(from)
+            )
+        }
         Step::Update { from, to, down } => format!(
             "{} {from} -> {} (runners drained first)",
             if *down { "downgrade" } else { "update   " },
@@ -1587,6 +1666,31 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         ));
     }
 
+    // The keep-private badge in each README: suggested here, and the hosts' jobs warn without it.
+    let mut lacking = vec![];
+    for full in fleet.served_repos() {
+        match gh_out(&[
+            "api",
+            &format!("repos/{full}/readme"),
+            "-H",
+            "Accept: application/vnd.github.raw",
+        ]) {
+            Ok(text) => {
+                let has = crate::keep_private::has(&text);
+                if !has {
+                    lacking.push((full.clone(), crate::keep_private::style_of(&text)));
+                }
+                fleet.badges.insert(full.to_ascii_lowercase(), has);
+            }
+            Err(e) if e.contains("404") || e.contains("Not Found") => {
+                lacking.push((full.clone(), "flat"));
+                fleet.badges.insert(full.to_ascii_lowercase(), false);
+            }
+            // not known: the hosts keep what they had
+            Err(_) => {}
+        }
+    }
+
     let mut code = 0;
     let mut live: Vec<Live> = vec![];
     let mut unreached: Vec<String> = vec![];
@@ -1710,6 +1814,33 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         println!(
             "  delete  {r}: CI_RUNS_ON (not declared any more; before its runners are removed)"
         );
+        println!("  note    {r}: {}", crate::keep_private::BEFORE_PUBLIC);
+    }
+    for (full, style) in &lacking {
+        println!(
+            "  note    {full}: its README has no keep-private badge (its jobs warn); paste this line into it:"
+        );
+        println!("          {}", crate::keep_private::markdown(style));
+    }
+    // A repository the hosts served before is to stay private too.
+    let declared: BTreeSet<String> = fleet
+        .served_repos()
+        .iter()
+        .map(|r| r.to_ascii_lowercase())
+        .collect();
+    let before: BTreeSet<&String> = live
+        .iter()
+        .flat_map(|l| l.state.served.iter())
+        .filter(|r| !declared.contains(*r) && !undeclared.iter().any(|u| u.eq_ignore_ascii_case(r)))
+        .collect();
+    for full in before {
+        if let Ok(v) = gh_out(&["api", &format!("repos/{full}"), "--jq", ".visibility"])
+            && v == "public"
+        {
+            st.warn(&format!(
+                "{full} had runners on your hosts and is now public: its run logs name them. Delete its workflow runs (gh run list -R {full}, gh run delete), or make it private again"
+            ));
+        }
     }
     let pending: usize = live.iter().map(|l| l.state.pending.len()).sum();
     for l in &live {
@@ -2061,6 +2192,9 @@ fn start_host(
                 key: key.to_string(),
                 value: to.clone(),
             }),
+            Step::Badges { to, .. } => steps.push(JobStep::Unbadged {
+                repos: to.iter().cloned().collect(),
+            }),
             Step::Add {
                 repo, base, count, ..
             }
@@ -2267,6 +2401,54 @@ runs-on = false
             conf: Conf::parse(conf),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn jobs_warn_where_the_readme_lacks_the_keep_private_badge() {
+        let mut f = parse(FILE).unwrap();
+        let a = &f.hosts[0];
+        let mut st = state(&[], "");
+        // a host whose runyard does not know the warning gets no step
+        let p = plan_host(&f, a, &st, None);
+        assert!(!p.steps.iter().any(|s| matches!(s, Step::Badges { .. })));
+        st.unbadged = Some(BTreeSet::new());
+        f.badges.insert("acme/betarun-dev".into(), false);
+        f.badges.insert("acme/paper-2026".into(), true);
+        let p = plan_host(&f, a, &st, None);
+        let to = p.steps.iter().find_map(|s| match s {
+            Step::Badges { to, .. } => Some(to.clone()),
+            _ => None,
+        });
+        assert_eq!(to, Some(["acme/betarun-dev".to_string()].into()));
+        // a README that could not be read keeps what the host has
+        st.unbadged = Some(["acme/betarun-dev".to_string()].into());
+        f.badges.clear();
+        let p = plan_host(&f, a, &st, None);
+        assert!(!p.steps.iter().any(|s| matches!(s, Step::Badges { .. })));
+        // and a repository no longer served leaves the list
+        st.unbadged = Some(["acme/gone".to_string()].into());
+        let p = plan_host(&f, a, &st, None);
+        assert!(
+            p.steps
+                .iter()
+                .any(|s| matches!(s, Step::Badges { to, .. } if to.is_empty()))
+        );
+    }
+
+    #[test]
+    fn the_host_state_tells_what_it_served_and_which_jobs_warn() {
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.22.0\nRUNYARD-SERVED Acme/Old acme/x\nRUNYARD-UNBADGED acme/x\nRUNYARD-CONF\n",
+        );
+        assert_eq!(
+            st.served,
+            ["acme/old".to_string(), "acme/x".to_string()].into()
+        );
+        assert_eq!(st.unbadged, Some(["acme/x".to_string()].into()));
+        assert_eq!(
+            parse_state("RUNYARD-VERSION runyard 0.21.0\n").unbadged,
+            None
+        );
     }
 
     #[test]

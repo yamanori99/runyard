@@ -539,3 +539,20 @@ fn job_started_says_where_the_job_runs_and_which_runyard() {
         r.out
     );
 }
+
+/// sync lists the repositories whose README lacks the keep-private badge; their jobs warn (and
+/// run), the others say nothing about it.
+#[test]
+fn a_job_warns_when_its_readme_lacks_the_keep_private_badge() {
+    let h = H::new("badge");
+    std::fs::write(h.p("unbadged"), "me/repo\n").unwrap();
+    let r = h.hook("job-started", &push_env(&h, &[]));
+    let warns = |out: &str| {
+        out.lines()
+            .any(|l| l.starts_with("::warning title=runyard: keep this repository private::"))
+    };
+    assert!(r.ok() && warns(&r.out), "{}", r.out);
+    std::fs::write(h.p("unbadged"), "other/repo\n").unwrap();
+    let r = h.hook("job-started", &push_env(&h, &[]));
+    assert!(r.ok() && !warns(&r.out), "{}", r.out);
+}

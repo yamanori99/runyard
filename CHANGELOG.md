@@ -14,6 +14,11 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for (not reached, or its own error) keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
 - Release notes end with a link to the commits since the previous release.
 - CI reports how much of the program the tests run (coverage, in the run's summary).
+- Breaking: `runyard add` is what sync runs on a host; a person adds a repository to `serve` in `runyard.toml` and runs `runyard sync` (`add --reregister` stays, to register a runner again after GitHub deleted it).
+
+### Added
+
+- Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard | keep private` badge for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
 
 ### Fixed
 
