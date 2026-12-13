@@ -270,7 +270,7 @@ fn doctor_reports_each_check() {
     let (code, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[OK     ] os"), "{out}{err}");
     assert!(
-        out.contains("Ubuntu 26.04.1 LTS (same release as ubuntu-latest)"),
+        out.contains("Ubuntu 26.04.1 LTS (the release runyard supports)"),
         "{out}"
     );
     assert!(out.contains("CPU 52 C"), "{out}");
@@ -301,7 +301,7 @@ fn doctor_flags_wrong_os_and_missing_hooks_and_heat() {
     f.write("var/run/reboot-required", "");
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[FAIL   ] os"), "{out}");
-    assert!(out.contains("expected Ubuntu 26.04"), "{out}");
+    assert!(out.contains("runyard supports Ubuntu 26.04"), "{out}");
     assert!(out.contains("[FAIL   ] hook job-completed.sh"), "{out}");
     assert!(out.contains("[FAIL   ] temperature"), "{out}");
     assert!(out.contains("a reboot is required"), "{out}");
@@ -1760,9 +1760,18 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
         f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    let update = calls.find("run-update.sh --prebuilt").expect(&calls);
-    let start = calls.find("sudo runyard host sync-start").expect(&calls);
-    assert!(update < start, "{calls}");
+    // the update, then the rest of the sync, under one sudo (doctor is not run between them)
+    assert!(
+        calls.contains("--prebuilt '$HOME/.runyard-incoming' || exit 90; runyard host sync-start "),
+        "{calls}"
+    );
+    // one sudo that may ask for the password (the checkout's `sudo -n` never asks)
+    assert_eq!(
+        calls.matches("sudo").count() - calls.matches("sudo -n").count(),
+        1,
+        "one sudo: {calls}"
+    );
+    assert!(!calls.contains("runyard doctor"), "{calls}");
     assert!(!calls.contains("host install dev@"), "{calls}");
 }
 
