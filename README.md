@@ -43,51 +43,40 @@ Its aim is runners that a workflow written for `ubuntu-latest` can use unchanged
 
 ## Getting started
 
-You need:
+You need Ubuntu Server machines that you reach with `ssh <host>` and may use `sudo` on, the GitHub CLI `gh` signed in on your workstation (Linux or macOS), and private repositories.
 
-- one or more machines with a fresh Ubuntu Server (the release behind `ubuntu-latest` is recommended, and `doctor` warns when it differs) that you can reach with `ssh <host>` as a user who may use `sudo`;
-- on your workstation (Linux or macOS), the GitHub CLI `gh`, signed in as someone who administers the repositories;
-- private repositories (public ones are never served).
+1. Install runyard on your workstation (the latest release, checked against its `SHA256SUMS`):
 
-**1. Install runyard on your workstation.** The script downloads the latest release and checks it against the release's `SHA256SUMS`; no Rust is needed.
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
+   ```
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
-```
+2. Set up each host (key login, what runners need, then `doctor`):
 
-**2. Prepare each host.** `init` sets up key login, installs what runners need and finishes with a health check (`doctor`). It asks for the host user's password at most twice: for `ssh-copy-id` if key login is not set up yet, and for `sudo`.
+   ```sh
+   runyard init --host <host>
+   ```
 
-```sh
-runyard init --host <host>
-```
+3. Declare what each host serves, in `~/.config/runyard/fleet.toml` (keep it in a private repository of your own):
 
-**3. Declare what each host serves.** Keep the declaration in a private repository of your own, cloned to `~/.config/runyard`:
+   ```toml
+   [hosts.<host>]
+   serve = ["<owner>/<repo>"]
+   ```
 
-```toml
-# ~/.config/runyard/fleet.toml
-[hosts.<host>]
+4. Apply it. `sync` shows the plan, asks once, registers the runners and sets the variable `CI_RUNS_ON`:
 
-[[repo]]
-name = "<owner>/<repo>"
-```
+   ```sh
+   runyard sync
+   ```
 
-Then let runyard show its plan, and apply it:
+5. In each workflow, replace `runs-on: ubuntu-latest` with:
 
-```sh
-runyard sync    # shows what would change, asks once, then registers the runners and sets CI_RUNS_ON
-```
+   ```yaml
+   runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+   ```
 
-**4. Point the workflow at the variable.** Replace `runs-on: ubuntu-latest` with:
-
-```yaml
-runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-```
-
-Jobs now run on your hosts while the variable `CI_RUNS_ON` is set, and on GitHub-hosted runners otherwise. Pull requests from forks always run on GitHub. Examples are in [templates/workflows/](templates/workflows/).
-
-**5. Check.** `runyard status --host <host>` shows what every runner is doing; `runyard doctor --host <host>` checks the host.
-
-More: the declaration file and its options ([docs/sync.md](docs/sync.md)); every command explains itself (`runyard help <command>`).
+Jobs then run on your hosts while `CI_RUNS_ON` is set, and on GitHub otherwise; pull requests from forks always run on GitHub. `runyard status` and `runyard doctor` show and check a host (`--host <host>`). The declaration's options are in [docs/sync.md](docs/sync.md), workflow examples in [templates/workflows/](templates/workflows/).
 
 ## Workflows
 
