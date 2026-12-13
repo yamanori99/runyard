@@ -43,10 +43,6 @@ pub const GUARDED_REMOVAL_HOST_VERSION: (u64, u64, u64) = (0, 14, 1);
 /// The first host program that registers runners for runyard to keep their version (0.18).
 pub const DIRECT_HOST_VERSION: (u64, u64, u64) = (0, 18, 0);
 
-/// The first host program that installs new builds by itself (setting follow, host/follow.rs):
-/// sync updates an older host, never a newer one (that one follows what it is told to).
-pub const FOLLOW_HOST_VERSION: (u64, u64, u64) = (0, 21, 0);
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileDecl {
@@ -1006,14 +1002,15 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
         notes.push(d);
     }
     // A host that names runners the old way cannot add runners under their new names: update it
-    // first; the next sync (update --all runs one) renames its runners.
+    // first; the next sync renames its runners.
     // Runners of an organization need the runner group (0.12): an older host is updated first.
     if st.version_triple().is_some_and(|v| v < ORG_HOST_VERSION) {
         let before = steps.len();
         steps.retain(|s| !matches!(s, Step::Add { repo, .. } if !repo.contains('/')));
         if steps.len() < before {
             notes.push(
-                "its organization runners are added after the update, by the next sync (runyard update --all runs one)".into(),
+                "its organization runners are added after the update, by the next runyard sync"
+                    .into(),
             );
         }
     }
@@ -1021,9 +1018,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
         let before = steps.len();
         steps.retain(|s| !matches!(s, Step::Add { .. } | Step::Remove { .. }));
         if steps.len() < before {
-            notes.push(
-                "its runners are renamed after the update, by the next sync (runyard update --all runs one)".into(),
-            );
+            notes.push("its runners are renamed after the update, by the next runyard sync".into());
         }
     }
     // An older host would remove the old runners of a repository even when its new ones could
@@ -1134,18 +1129,6 @@ pub fn default_file() -> Option<PathBuf> {
     Some(cfg.join("runyard/fleet.toml"))
 }
 
-/// The hosts the declaration names, for `update --all`: None when there is no declaration file.
-pub fn declared_hosts() -> Result<Option<(PathBuf, Vec<String>)>, String> {
-    let Some(file) = default_file().filter(|f| f.exists()) else {
-        return Ok(None);
-    };
-    let text = std::fs::read_to_string(&file)
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let hosts = fleet.hosts.into_iter().map(|h| h.name).collect();
-    Ok(Some((file, hosts)))
-}
-
 fn read_state(host: &str) -> Result<HostState, String> {
     let o = Captured::ssh(host, STATE_SCRIPT)?.output()?;
     let text = String::from_utf8_lossy(&o.stdout);
@@ -1216,8 +1199,6 @@ pub struct Opts {
     pub yes: bool,
     pub follow: bool,
     pub cancel: bool,
-    /// Have the hosts look for a new build of runyard now (host follow-now).
-    pub now: bool,
     pub wait_timeout: u64,
     /// Do not fetch the configuration repository first (the checks use what was fetched before).
     pub no_fetch: bool,
@@ -1304,60 +1285,6 @@ fn control(o: &Opts) -> Result<i32, String> {
     Ok(code)
 }
 
-/// `sync --now`: each host of the file (or --host) looks for a new build of runyard as it does in
-/// its window, and starts its update if there is one. A host too old for that is named, with
-/// what to type.
-fn follow_now(o: &Opts) -> Result<i32, String> {
-    let st = Style::detect();
-    let (_, fleet) = load(o)?;
-    let mut bad: Vec<String> = vec![];
-    let mut old = false;
-    for h in chosen(&fleet, o) {
-        println!();
-        println!("{}", st.bold(&h.name));
-        match read_state(&h.name) {
-            Ok(s) if s.version_triple().is_some_and(|v| v >= FOLLOW_HOST_VERSION) => {
-                let cmd = format!("sudo {} host follow-now", s.program());
-                if !Interactive::ssh(&h.name, &cmd).status()?.success() {
-                    bad.push(h.name.clone());
-                }
-            }
-            Ok(s) => {
-                st.fail(&format!(
-                    "{} cannot update itself ({}); runyard sync updates it",
-                    h.name,
-                    s.version.as_deref().unwrap_or("no runyard")
-                ));
-                old = true;
-                bad.push(h.name.clone());
-            }
-            Err(e) => {
-                st.fail(&e.to_string());
-                bad.push(h.name.clone());
-            }
-        }
-    }
-    Ok(if bad.is_empty() {
-        verdict(
-            st,
-            true,
-            "each host has looked for a new build (an update it started runs on the host to its end)",
-            None,
-        )
-    } else {
-        verdict(
-            st,
-            false,
-            &format!("not done on {}", bad.join(", ")),
-            Some(if old {
-                "runyard sync"
-            } else {
-                "see the lines above"
-            }),
-        )
-    })
-}
-
 /// Look through each owner served as a whole (discover.rs). Err lists what went wrong.
 type Looked = (
     BTreeMap<String, Vec<crate::cli::discover::Found>>,
@@ -1425,9 +1352,6 @@ fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
 }
 
 pub fn run(o: &Opts) -> Result<i32, String> {
-    if o.now {
-        return follow_now(o);
-    }
     if o.follow || o.cancel {
         return control(o);
     }
@@ -1685,7 +1609,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
         if !l.state.new_enough() {
             st.fail(&format!(
-                "{} has {}; sync needs {}.{}.{} or newer there. Update it first: runyard update --host {}",
+                "{} has {}; sync needs {}.{}.{} or newer there. Install it again first: runyard init --host {}",
                 l.spec.name,
                 l.state.version.as_deref().unwrap_or("no runyard"),
                 MIN_HOST_VERSION.0,
@@ -1698,7 +1622,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 false,
                 "nothing was changed",
                 Some(&format!(
-                    "runyard update --host {}, then runyard sync",
+                    "runyard init --host {}, then runyard sync",
                     l.spec.name
                 )),
             ));

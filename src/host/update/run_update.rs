@@ -92,7 +92,7 @@ fn follow(p: &Paths, host: &str, from: u64) -> Result<(), i32> {
         &p.update_out,
         from,
         &format!(
-            "view closed; the update continues on {host}. Watch: runyard update --host {host} --follow   Stop: runyard update --host {host} --cancel"
+            "view closed; the update continues on {host}. Watch: runyard sync --host {host} --follow   Stop: runyard sync --host {host} --cancel"
         ),
     )
 }

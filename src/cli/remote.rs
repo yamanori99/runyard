@@ -238,7 +238,7 @@ pub struct Prepare<'a> {
     pub build: crate::builds::Build,
 }
 
-/// `init` and `update --host`: key login, repository, bootstrap (which drains runners first on a
+/// `init`, and `sync` for a host before `host install`: key login, repository, bootstrap (which drains runners first on a
 /// live host and brings them back), then doctor.
 pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     let st = crate::ui::Style::detect();
@@ -311,7 +311,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     Ok(code)
 }
 
-/// The command `update --host` runs on the host: the update, then doctor, under one sudo.
+/// The command `prepare` runs on the host: the update, then doctor, under one sudo.
 fn update_command(flags: &str) -> String {
     format!(
         "sudo sh -c \"bash {SRC}/host/run-update.sh --prebuilt '$HOME/.runyard-incoming'{flags} || exit {UPDATE_FAILED}; echo; runyard doctor || exit {DOCTOR_FAILED}\""
@@ -323,7 +323,7 @@ const UPDATE_FAILED: i32 = 90;
 /// The exit of the remote command when the update was done and doctor reported a problem.
 const DOCTOR_FAILED: i32 = 91;
 
-/// The last line of `update --host`/`init --host`, from the remote command's exit: what was done
+/// The last line of `init --host` (and of an old host's update), from the remote command's exit: what was done
 /// and what was not, so that it can be trusted alone.
 fn verdict(host: &str, code: i32, st: crate::ui::Style) -> String {
     let ok = st.green(if st.unicode { "✓" } else { "ok" });
@@ -337,7 +337,7 @@ fn verdict(host: &str, code: i32, st: crate::ui::Style) -> String {
             "{bad} {host} was updated, but doctor reported a problem; see above (again: runyard doctor --host {host})"
         ),
         n => format!(
-            "{bad} no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there: runyard update --host {host} --follow"
+            "{bad} no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there: runyard sync --host {host} --follow"
         ),
     }
 }
@@ -462,17 +462,6 @@ fn fetch_once(
         return Err(format!("could not clone or update {SRC} on {host}"));
     }
     Ok(Fetched::Done(current))
-}
-
-/// `update --follow` and `update --cancel`: act on the update unit that runs on the host.
-pub fn update_control(host: &str, what: &str) -> Result<i32, String> {
-    let st = crate::ui::Style::detect();
-    st.header(host, &format!("update {what}"));
-    let cmd = format!(
-        "sudo bash {SRC}/host/run-update.sh {what}; rc=$?; echo; sudo runyard status; exit $rc"
-    );
-    let status = Interactive::ssh(host, &cmd).status()?;
-    Ok(status.code().unwrap_or(1))
 }
 
 pub fn passthrough(host: &str, args: Vec<String>) -> Result<i32, String> {
@@ -725,7 +714,7 @@ mod tests {
         let v = verdict("host-a", 1, st);
         assert!(
             v.contains("no result from host-a (sudo or ssh ended with exit 1)")
-                && v.ends_with("runyard update --host host-a --follow"),
+                && v.ends_with("runyard sync --host host-a --follow"),
             "{v}"
         );
     }

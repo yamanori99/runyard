@@ -498,14 +498,14 @@ fn check_hook(host: &Host, file: &str) -> Check {
             Level::Warn,
             &name,
             format!(
-                "{abs} is the bash hook of a version before 0.7.0; update the host (runyard update --host <host>)"
+                "{abs} is the bash hook of a version before 0.7.0; update the host (runyard sync)"
             ),
         ),
         Ok(_) => c(
             Level::Warn,
             &name,
             format!(
-                "{abs} is not the entry point this runyard installs; update the host (runyard update --host <host> --full)"
+                "{abs} is not the entry point this runyard installs; repair the host (runyard init --host <host>)"
             ),
         ),
         Err(e) => c(Level::Fail, &name, format!("cannot read {abs}: {e}")),
@@ -527,7 +527,7 @@ fn check_version() -> Check {
             Level::Warn,
             "version",
             format!(
-                "runyard {v} is a development build (of the default branch), not a release; to put the latest release here: runyard update, then runyard update --host <this host>, on your machine"
+                "runyard {v} is a development build (of the default branch), not a release; to put the latest release here: channel = \"release\" for this host in your declaration, then runyard sync"
             ),
         )
     }
@@ -562,7 +562,7 @@ fn check_release(host: &Host) -> Check {
             Level::Fail,
             "release",
             format!(
-                "{e}: runyard-master, runyard-wreck and runyard-clerk must be links to the program of release {id}; update the host (runyard update --host <host> --full)"
+                "{e}: runyard-master, runyard-wreck and runyard-clerk must be links to the program of release {id}; repair the host (runyard init --host <host>)"
             ),
         );
     }
@@ -581,7 +581,7 @@ fn check_release(host: &Host) -> Check {
             Level::Warn,
             "release",
             format!(
-                "/usr/local/bin/runyard differs from the program of release {id}; update the host (runyard update --host <host> --full)"
+                "/usr/local/bin/runyard differs from the program of release {id}; repair the host (runyard init --host <host>)"
             ),
         ),
     }
@@ -691,7 +691,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             Level::Warn,
             name,
             format!(
-                "{} do not wait for a seat (their drop-in predates 0.8.0): more runners than the limit stay online and jobs may wait for a slot. Update the host: runyard update --host <host>",
+                "{} do not wait for a seat (their drop-in predates 0.8.0): more runners than the limit stay online and jobs may wait for a slot. Update the host: runyard sync",
                 old.join(", ")
             ),
         );
@@ -733,7 +733,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
         }
     } else if chk.level == Level::Warn {
         chk.detail = format!(
-            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-wreck.timer starts it within 2 minutes; or update the host (runyard update --host <host>)",
+            "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-wreck.timer starts it within 2 minutes; or update the host (runyard sync)",
             chk.detail
         );
     }
@@ -1001,7 +1001,7 @@ fn check_runner_package(host: &Host) -> Check {
             Level::Fail,
             "package",
             format!(
-                "no actions-runner tarball in {}; reinstall it with runyard update --host <this host> from your machine",
+                "no actions-runner tarball in {}; reinstall it with runyard init --host <this host> from your machine",
                 sys::DIST
             ),
         )

@@ -379,6 +379,12 @@ fn last_rc(sp: &SyncPaths) -> i32 {
 /// `host sync-follow`.
 pub fn follow() -> i32 {
     let host = super::hostname();
+    // runyard is installed before the sync's job starts: that comes first
+    if let Some(c) = crate::host::update::follow::follow_running()
+        && (c != 0 || !running())
+    {
+        return c;
+    }
     if running() {
         return follow_here(&host);
     }
@@ -395,8 +401,30 @@ pub fn cancel() -> i32 {
         eprintln!("runyard: host sync-cancel must run as root");
         return 1;
     }
+    // runyard is installed before the sync's job starts: stop that too
+    use crate::host::update::run_update;
+    let mut stopped = false;
+    if run_update::unit_running("runyard-install.service") {
+        say("stopping the install of runyard ...");
+        let _ = sys::capture("systemctl", &["stop", "runyard-install.service"]);
+        stopped = true;
+    }
+    if run_update::unit_running("runyard-update.service") {
+        run_update::main(run_update::Opts {
+            follow: false,
+            cancel: true,
+            detach: false,
+            supervise: None,
+            color: false,
+            utf8: false,
+            args: vec![],
+        });
+        stopped = true;
+    }
     if !running() {
-        say("no sync is running; nothing to cancel");
+        if !stopped {
+            say("no sync is running; nothing to cancel");
+        }
         return 0;
     }
     say("stopping the sync after the step that is running (a registration is not cut off) ...");
