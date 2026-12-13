@@ -3,9 +3,9 @@
 //! updated by the sync itself), and the newer program must work with what the older one left:
 //! its commands, its settings and its units.
 //!
-//! For each older build, the newest release and the newest development build that are not newer
-//! than this commit (a host never goes back; on a release branch, main's builds are newer): a
-//! fresh container (the image of systemd-test, systemd as PID 1) is set up as a host by that
+//! For each older build (a host never goes back): the newest release older than this commit, for
+//! a patch also the first release of its line (X.Y.0), and the newest development build unless it
+//! is newer (on a release branch, main's builds are): a fresh container (the image of systemd-test, systemd as PID 1) is set up as a host by that
 //! build's own `runyard init --host`, which downloads it from GitHub and verifies it as
 //! on a real host. Then this checkout's runyard runs `sync --yes` with a declaration that pins
 //! the development build of this commit, laid out on disk as GitHub publishes one
@@ -68,16 +68,20 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
 
     let this = semver_of(&new_version)?;
     let mut olds = vec![];
-    // A host never goes back to an older build, so an older build here is one no newer than this
-    // commit: on a release branch, the newest release of that line, and no build of main.
+    // A host never goes back to an older build, so an older build here is one older than this
+    // commit: the newest release, and on a release branch (a patch) also the line's X.Y.0;
+    // main's development builds are newer there and skipped.
     if from != From::Dev {
-        match newest_release(&api("releases?per_page=100")?, &this) {
-            Some(release) => olds.push(download(
+        let releases = releases_to_start(&api("releases?per_page=100")?, &this);
+        if releases.is_empty() {
+            println!("skew-test: no release is older than this commit; skipped");
+        }
+        for release in releases {
+            olds.push(download(
                 &work,
                 &release,
                 &format!("runyard-{release}-{TARGET}"),
-            )?),
-            None => println!("skew-test: no release is older than this commit; skipped"),
+            )?);
         }
     }
     let dev = if from == From::Release {
@@ -437,19 +441,37 @@ fn newer(old: &Old, this: &semver::Version) -> R<bool> {
     Ok(semver_of(&version_of(&old.program)?)? > *this)
 }
 
-/// The tag of the newest release (not a pre-release) that is no newer than `this`.
-fn newest_release(list: &serde_json::Value, this: &semver::Version) -> Option<String> {
-    list.as_array()?
-        .iter()
-        .filter_map(|r| {
-            let t = r.get("tag_name")?.as_str()?;
-            let pre = r.get("prerelease")?.as_bool()?;
-            let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
-            let v = semver::Version::parse(t.strip_prefix('v')?).ok()?;
-            (!pre && !draft && v <= *this).then(|| (v, t.to_string()))
+/// The releases (not pre-releases) a host is set up by before this commit syncs it: the newest
+/// one older than `this`, and for a patch (X.Y.Z, Z > 0) also X.Y.0, the first of its line.
+fn releases_to_start(list: &serde_json::Value, this: &semver::Version) -> Vec<String> {
+    let older: Vec<(semver::Version, String)> = list
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| {
+                    let t = r.get("tag_name")?.as_str()?;
+                    let pre = r.get("prerelease")?.as_bool()?;
+                    let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
+                    let v = semver::Version::parse(t.strip_prefix('v')?).ok()?;
+                    (!pre && !draft && v < *this).then(|| (v, t.to_string()))
+                })
+                .collect()
         })
-        .max()
-        .map(|(_, t)| t)
+        .unwrap_or_default();
+    let mut out = vec![];
+    if this.patch > 0
+        && let Some((_, t)) = older
+            .iter()
+            .find(|(v, _)| v.major == this.major && v.minor == this.minor && v.patch == 0)
+    {
+        out.push(t.clone());
+    }
+    if let Some((_, t)) = older.iter().max()
+        && !out.contains(t)
+    {
+        out.push(t.clone());
+    }
+    out
 }
 
 /// The newest development build: its tag and commit.
@@ -520,28 +542,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_release_branch_starts_from_its_own_line() {
+    fn a_patch_starts_from_its_line_s_first_release_and_the_newest_older_one() {
         let list = serde_json::json!([
             {"tag_name": "dev-a430a12b6f4b", "prerelease": true, "draft": false},
             {"tag_name": "v0.22.0", "prerelease": false, "draft": false},
+            {"tag_name": "v0.21.2", "prerelease": false, "draft": false},
             {"tag_name": "v0.21.1", "prerelease": false, "draft": false},
             {"tag_name": "v0.21.0", "prerelease": false, "draft": false},
-            {"tag_name": "v0.21.2", "prerelease": false, "draft": true},
+            {"tag_name": "v0.21.3", "prerelease": false, "draft": true},
         ]);
         let v = |s: &str| semver::Version::parse(s).unwrap();
-        assert_eq!(
-            newest_release(&list, &v("0.21.2-DEV")).as_deref(),
-            Some("v0.21.1")
-        );
-        assert_eq!(
-            newest_release(&list, &v("0.21.1")).as_deref(),
-            Some("v0.21.1")
-        );
-        assert_eq!(
-            newest_release(&list, &v("0.23.0-DEV.3")).as_deref(),
-            Some("v0.22.0")
-        );
-        assert_eq!(newest_release(&list, &v("0.20.0")), None);
+        let starts = |s: &str| releases_to_start(&list, &v(s));
+        // a patch on release-0.21: the line's first release and the patch before it
+        assert_eq!(starts("0.21.3-DEV"), ["v0.21.0", "v0.21.2"]);
+        assert_eq!(starts("0.21.3"), ["v0.21.0", "v0.21.2"]);
+        assert_eq!(starts("0.21.1"), ["v0.21.0"]);
+        // main: the newest release
+        assert_eq!(starts("0.23.0-DEV.3"), ["v0.22.0"]);
+        assert!(starts("0.20.0").is_empty());
     }
 
     #[test]
