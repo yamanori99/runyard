@@ -105,6 +105,25 @@ jobs:
       - name: tests
         run: cargo test --locked --workspace
 
+  msrv:
+    name: builds with the declared rust-version
+    needs: changes
+    if: needs.changes.outputs.program == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: check with the rust-version of Cargo.toml
+        run: |
+          set -euo pipefail
+          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          test -n "$v"
+          rustup toolchain install "$v" --profile minimal
+          cargo +"$v" check --locked --workspace --all-targets
+
   skew:
     name: older hosts synced by this commit (skew-test)
     needs: changes

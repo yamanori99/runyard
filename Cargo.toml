@@ -2,7 +2,7 @@
 name = "runyard"
 version = "0.21.0-DEV"
 edition = "2024"
-rust-version = "1.88"
+rust-version.workspace = true
 description = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines"
 authors = ["Takanori Yamamoto"]
 license = "MIT"
@@ -46,3 +46,7 @@ codegen-units = 1
 
 [workspace]
 members = ["runyard-scheduler", "xtask", "testkit"]
+
+# The oldest Rust that builds runyard: CI checks it (lint.yml, msrv)
+[workspace.package]
+rust-version = "1.100"

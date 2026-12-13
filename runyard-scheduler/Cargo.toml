@@ -4,7 +4,7 @@ name = "runyard-scheduler"
 # runyard's (the program's version is the release).
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 description = "The decisions of runyard's host scheduler, as pure functions: who gets a job slot, which runner gives its seat up, what a job may use"
