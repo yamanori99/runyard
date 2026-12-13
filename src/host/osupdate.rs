@@ -289,7 +289,7 @@ fn upgradable(out: &mut dyn Out) -> Result<Vec<String>, String> {
 }
 
 /// An update or OS maintenance runs, or unattended-upgrades installs updates.
-fn busy(p: &Paths) -> bool {
+pub fn busy(p: &Paths) -> bool {
     sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
         || maint::lock_holder(p).is_some()
         || super::unattended_upgrade_running()

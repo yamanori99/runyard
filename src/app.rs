@@ -93,6 +93,10 @@ struct SyncArgs {
     /// Stop the sync that is running on the hosts, after the step it is in.
     #[arg(long)]
     cancel: bool,
+    /// Have each host look for a new build of runyard now, as it does in its OS maintenance
+    /// window (setting follow), and install it if there is one.
+    #[arg(long, conflicts_with_all = ["follow", "cancel", "apply", "yes"])]
+    now: bool,
     /// How long a host waits for a runner's job before it gives up its removal (until the next
     /// sync): 90, 90s, 30m, 6h, 1h30m.
     #[arg(long = "job-wait", alias = "wait-timeout", value_name = "DURATION", default_value = "6h", value_parser = duration)]
@@ -261,6 +265,8 @@ enum HostCmd {
     },
     /// Show the running sync, or how the last one ended.
     SyncFollow,
+    /// `sync --now`: look for a new build of runyard now (setting follow) and install it.
+    FollowNow,
     /// Stop the running sync after its current step.
     SyncCancel,
     /// As the runner user: copy bin/runsvc.sh to where the runner unit runs it.
@@ -600,6 +606,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             yes: a.yes,
             follow: a.follow,
             cancel: a.cancel,
+            now: a.now,
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,
         });
@@ -844,6 +851,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SeatCheck { unit } => host::seats::check(&unit),
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow => host::sync_job::follow(),
+        HostCmd::FollowNow => host::follow::now(),
         HostCmd::SyncCancel => host::sync_job::cancel(),
         HostCmd::PrepareRunner => host::instances::prepare_runner()?,
         HostCmd::ForgetService => host::instances::forget_service()?,
@@ -1201,6 +1209,7 @@ fn update_here(u: UpdateArgs) -> Result<i32, String> {
             yes: false,
             follow: false,
             cancel: false,
+            now: false,
             wait_timeout: 6 * 3600,
             no_fetch: false,
         })?;
