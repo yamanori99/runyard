@@ -602,9 +602,19 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
                         from.map_or("its record".to_string(), |s| s.describe())
                     ));
                 }
-                weights::Running { key, peak: 0 }
+                weights::Running {
+                    key,
+                    peak: 0,
+                    series: super::series::Series::new(super::uptime()),
+                }
             });
             r.peak = r.peak.max(current);
+            let now = super::uptime();
+            if r.series.due(now)
+                && let Some(l) = super::series::look(&d)
+            {
+                r.series.add(now, l);
+            }
             identify(t, u, out);
         }
     }
@@ -626,6 +636,9 @@ fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: 
             && let Some(k) = r.key
             && r.peak > 0
         {
+            if let Err(e) = super::series::keep(&p.var_lib, &k, demand::now_epoch(), &r.series) {
+                out.line(&format!("{u}: its job's series could not be kept: {e}"));
+            }
             let b = book.get_or_insert_with(|| weights::load(&p.var_lib));
             weights::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
             changed = true;

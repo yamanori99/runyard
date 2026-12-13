@@ -348,6 +348,8 @@ pub fn read_expect(unit: &str) -> u64 {
 pub struct Running {
     pub key: Option<String>,
     pub peak: u64,
+    /// What it did over time (series.rs).
+    pub series: super::series::Series,
 }
 
 #[cfg(test)]
