@@ -1747,17 +1747,16 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
     }
     let env = crate::instance::read_untrusted(&i.home.join("actions-runner/.env"), 1 << 20)
         .unwrap_or_default();
-    let hooks_set = env
-        .contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh")
-        && env.contains("ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh");
-    out.push(if hooks_set {
-        c(Level::Ok, &name, "cleanup hooks configured in .env")
-    } else {
-        c(
+    out.push(match crate::host::runner::listener::env_intact(&env) {
+        Ok(()) => c(Level::Ok, &name, "actions-runner/.env is as registered (runyard's hooks)"),
+        Err(e) => c(
             Level::Fail,
             &name,
-            "cleanup hooks missing from actions-runner/.env; jobs would not be cleaned up",
-        )
+            format!(
+                "actions-runner/.env: {e}; the runner is not started. Register it again: sudo runyard remove {} --purge, then runyard sync",
+                i.name
+            ),
+        ),
     });
     if !host.is_fake() {
         let o = sys::capture("id", &["-nG", &i.user()]);

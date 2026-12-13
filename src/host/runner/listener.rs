@@ -148,11 +148,64 @@ pub const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:
 /// the end of a job and the drain's next look, seen on a host with a busy queue). The seat, the
 /// share of memory and the thread count are also decided for each job. A stop by systemctl is
 /// never followed by a restart.
+///
+/// The runner's directory is read-only to the listener and its jobs (registration and the
+/// runner's updates happen outside the unit): what a job leaves there cannot change the next
+/// one. Only `_diag` (the listener's and the worker's logs, and the hooks' notes) stays
+/// writable. The listener otherwise writes there only when GitHub asks it to move its settings
+/// (`.runner`, `*_migrated`, src/Runner.Listener/RunnerConfigUpdater.cs); it catches the
+/// failure and goes on with the settings it has.
 pub fn direct_service_lines(runner_dir: &Path) -> String {
+    let d = runner_dir.display();
     format!(
-        "ExecStart={}/bin/Runner.Listener run --startuptype service --once\nEnvironment=PATH={PATH}\nKillSignal=SIGINT\nRestart=always\nRestartSec=5s\nRestartPreventExitStatus=1 5 7\n",
-        runner_dir.display()
+        "ExecStart={d}/bin/Runner.Listener run --startuptype service --once\nEnvironment=PATH={PATH}\nKillSignal=SIGINT\nRestart=always\nRestartSec=5s\nRestartPreventExitStatus=1 5 7\nReadOnlyPaths={d}\nReadWritePaths=-{d}/_diag\n",
     )
+}
+
+/// The lines of a runner's .env that runyard writes: the hooks, and the language.
+pub const ENV_LINES: [&str; 3] = [
+    "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh",
+    "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh",
+    "LANG=C.UTF-8",
+];
+
+/// The variables actions/runner's env.sh copies into .env when a runner is registered
+/// (src/Misc/layoutroot/env.sh), without those that load code into every process.
+const ENV_KEYS: [&str; 9] = [
+    "LANG",
+    "JAVA_HOME",
+    "ANT_HOME",
+    "M2_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "GRADLE_HOME",
+    "NVM_BIN",
+    "NVM_PATH",
+];
+
+/// Is a runner's .env as registration left it? It is read by the listener at its start and
+/// passed to every job, so a line a job added would reach the jobs after it: any other variable,
+/// or a hook other than runyard's, is refused (the runner is not started).
+pub fn env_intact(env: &str) -> Result<(), String> {
+    for line in env.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let key = line.split_once('=').map_or(line, |(k, _)| k).trim();
+        let ok = if key.starts_with("ACTIONS_RUNNER_HOOK_") {
+            ENV_LINES.contains(&line)
+        } else {
+            ENV_KEYS.contains(&key)
+        };
+        if !ok {
+            return Err(format!(
+                "its .env sets {key}, which runyard does not set there"
+            ));
+        }
+    }
+    for want in &ENV_LINES[..2] {
+        if !env.lines().any(|l| l.trim() == *want) {
+            return Err(format!("its .env lacks {want}"));
+        }
+    }
+    Ok(())
 }
 
 /// The [Unit] lines of a directly started runner. Each job is a start (run --once), and a start
@@ -786,6 +839,35 @@ mod tests {
         assert!(s.contains("Restart=always\n"));
         assert!(s.contains("KillSignal=SIGINT\n"));
         assert!(s.contains("RestartPreventExitStatus=1 5 7\n"));
+        assert!(s.contains("ReadOnlyPaths=/srv/runyard/a.b.1/actions-runner\n"));
+        assert!(s.contains("ReadWritePaths=-/srv/runyard/a.b.1/actions-runner/_diag\n"));
         assert!(!s.contains("runsvc"));
+    }
+
+    #[test]
+    fn a_runners_env_is_as_registration_left_it() {
+        let good = format!(
+            "LANG=C.UTF-8\nJAVA_HOME=/usr/lib/jvm\n{}\n{}\n",
+            ENV_LINES[0], ENV_LINES[1]
+        );
+        assert_eq!(env_intact(&good), Ok(()));
+        for (bad, why) in [
+            (format!("{good}LD_PRELOAD=/tmp/x.so\n"), "sets LD_PRELOAD"),
+            (
+                format!("{good}LD_LIBRARY_PATH=/tmp\n"),
+                "sets LD_LIBRARY_PATH",
+            ),
+            (
+                format!("{good}ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/x.sh\n"),
+                "sets ACTIONS_RUNNER_HOOK_JOB_STARTED",
+            ),
+            (
+                format!("LANG=C.UTF-8\n{}\n", ENV_LINES[0]),
+                "lacks ACTIONS_RUNNER_HOOK_JOB_COMPLETED",
+            ),
+        ] {
+            let e = env_intact(&bad).err().unwrap_or_default();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
     }
 }

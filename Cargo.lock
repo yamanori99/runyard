@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "runyard"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
  "clap",
  "libc",
@@ -788,6 +788,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "runyard-scheduler",
+ "semver",
  "serde_json",
 ]
 

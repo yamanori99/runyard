@@ -161,7 +161,7 @@ pub fn resolve(unit: &str, api: &dyn Api, host: &str, name: Option<String>) -> F
         return Found::NoHint;
     };
     let Some((repo, run_id, attempt)) =
-        crate::instance::read_untrusted(&home.join("actions-runner").join(HINT), 512)
+        crate::instance::read_untrusted(&home.join("actions-runner/_diag").join(HINT), 512)
             .ok()
             .and_then(|t| parse_hint(&t, &rn.target))
     else {
