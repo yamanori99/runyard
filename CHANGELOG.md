@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- When systemd re-executed itself in the middle of an update (a package upgrade or needrestart does that during apt), the view of the update ended and `sync` reported that the update had stopped without a result, while it went on. The view now waits for systemd to answer, and takes a unit as ended only once it has read so for 10 s (systemd can call a running unit inactive while it re-executes).
 - A runner started again after its job kept its seat without the memory check, so a runner that ran a light job could come back for a heavy one: four heavy jobs ran on a budget for two. It now keeps its seat only if there is room for the job it may take next; if not, it waits and goes online first when room is made.
 - `status` without sudo says it cannot read the read tokens instead of saying there are none.
 
