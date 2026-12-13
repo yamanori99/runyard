@@ -125,7 +125,7 @@ fn scenario(
     // address has used up its limit. A host set up before has them too.
     if let Some(keys) = github_ssh_keys() {
         must(&format!(
-            "install -d -m 700 -o ops -g ops /home/ops/.ssh && printf '%b' '{keys}' > /home/ops/.ssh/known_hosts && chown ops:ops /home/ops/.ssh/known_hosts"
+            "install -d -m 700 -o ops -g ops ~ops/.ssh && printf '%b' '{keys}' > ~ops/.ssh/known_hosts && chown ops:ops ~ops/.ssh/known_hosts"
         ))?;
     }
 
