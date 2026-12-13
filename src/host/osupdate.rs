@@ -288,6 +288,13 @@ fn upgradable(out: &mut dyn Out) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// An update or OS maintenance runs, or unattended-upgrades installs updates.
+fn busy(p: &Paths) -> bool {
+    sys::capture("systemctl", &["is-active", "-q", "runyard-update.service"]).ok
+        || maint::lock_holder(p).is_some()
+        || super::unattended_upgrade_running()
+}
+
 pub fn main(o: Opts) -> i32 {
     let p = Paths::get();
     let testing = super::testing();
@@ -313,12 +320,23 @@ pub fn main(o: Opts) -> i32 {
     };
     let t = now();
     let (window_id, end) = if o.scheduled {
-        if !pl.enabled {
-            return 0;
-        }
         let Some((id, _mine, end)) = window_at(&pl, t) else {
             return 0;
         };
+        // First runyard itself (setting follow, host/follow.rs), then the OS: a new build of
+        // runyard is installed by an update of its own, and the OS updates wait for the next
+        // check (they do not run while it does).
+        if !busy(&p)
+            && matches!(
+                super::follow::run(&p, &conf, &id, &mut |l| say(l)),
+                super::follow::Outcome::Started
+            )
+        {
+            return 0;
+        }
+        if !pl.enabled {
+            return 0;
+        }
         if fs::read_to_string(p.os_dir.join("done")).is_ok_and(|d| d.trim() == id) {
             return 0;
         }

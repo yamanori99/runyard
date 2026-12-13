@@ -757,6 +757,14 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
         };
         out.push(c(level, name, line));
     }
+    if !host.is_fake() {
+        let (line, problem) = crate::host::follow::summary(&crate::host::Paths::get(), conf);
+        out.push(c(
+            if problem { Level::Warn } else { Level::Ok },
+            "follow",
+            line,
+        ));
+    }
     // An automatic reboot by unattended-upgrades would not wait for running jobs.
     let o = sys::capture(
         "apt-config",

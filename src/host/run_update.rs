@@ -241,6 +241,8 @@ fn plain(line: &str) -> String {
 pub struct Opts {
     pub follow: bool,
     pub cancel: bool,
+    /// Start it and return without showing its output.
+    pub detach: bool,
     pub color: bool,
     pub utf8: bool,
     pub args: Vec<String>,
@@ -311,6 +313,12 @@ pub fn main(o: Opts) -> i32 {
         .as_ref()
         .is_ok_and(|f| unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0);
     if !locked || running() {
+        if o.detach {
+            say(&format!(
+                "an update is already running on {host}; nothing was started"
+            ));
+            return 1;
+        }
         say(&format!(
             "an update is already running on {host}; showing it instead of starting another."
         ));
@@ -366,6 +374,10 @@ pub fn main(o: Opts) -> i32 {
         .args(&target);
     let started = cmd.status().map(|s| s.success()).unwrap_or(false);
     drop(lock);
+    if !started && o.detach {
+        eprintln!("runyard: could not start runyard-update.service with systemd-run");
+        return 1;
+    }
     if !started {
         eprintln!(
             "runyard: could not start runyard-update.service with systemd-run; running the bootstrap in this session instead"
@@ -375,6 +387,13 @@ pub fn main(o: Opts) -> i32 {
         };
         let st = std::process::Command::new(prog).args(args).status();
         return st.ok().and_then(|s| s.code()).unwrap_or(1);
+    }
+    if o.detach {
+        say(&format!(
+            "the update runs on {host} as {UNIT}; its output: {}",
+            p.update_out.display()
+        ));
+        return 0;
     }
     match follow(&p, &host, 0) {
         Ok(()) => finish(&p, &host),

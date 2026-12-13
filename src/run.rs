@@ -81,6 +81,12 @@ impl Captured {
         }
     }
 
+    /// With an environment variable set for it.
+    pub fn env(mut self, key: &str, value: &str) -> Captured {
+        self.cmd.env(key, value);
+        self
+    }
+
     /// Its output, with no input.
     pub fn output(mut self) -> Result<Output, String> {
         let what = self.what.clone();

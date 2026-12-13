@@ -438,6 +438,11 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         println!("OS maintenance: {line}");
     }
     if !host.is_fake() {
+        let (line, problem) = crate::host::follow::summary(&crate::host::Paths::get(), &conf);
+        let line = format!("follow: {line}");
+        println!("{}", if problem { st.yellow(&line) } else { line });
+    }
+    if !host.is_fake() {
         if let Some(line) = crate::host::sync_job::summary() {
             println!("{line}");
         }
