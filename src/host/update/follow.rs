@@ -32,7 +32,12 @@ pub enum Channel {
 
 impl Channel {
     pub fn of(conf: &sys::Conf) -> Channel {
-        match conf.values.get("RUNYARD_FOLLOW").map(String::as_str) {
+        // RUNYARD_FOLLOW: its name before 0.21, until the update renames it (migrate_conf)
+        let v = conf
+            .values
+            .get("RUNYARD_CHANNEL")
+            .or_else(|| conf.values.get("RUNYARD_FOLLOW"));
+        match v.map(String::as_str) {
             Some("dev") => Channel::Dev,
             Some("off") => Channel::Off,
             _ => Channel::Release,
@@ -77,7 +82,7 @@ pub enum Decision {
 /// release's tag (Release) or the newest development build's commit (Dev).
 pub fn decide(ch: Channel, cur: &Current, published: Result<&str, &str>) -> Decision {
     let published = match (ch, published) {
-        (Channel::Off, _) => return Decision::Stay("follow is off".into()),
+        (Channel::Off, _) => return Decision::Stay("channel is off".into()),
         (_, Err(e)) => return Decision::Stay(format!("cannot tell what is published: {e}")),
         (_, Ok(p)) => p,
     };
@@ -112,7 +117,7 @@ pub fn decide(ch: Channel, cur: &Current, published: Result<&str, &str>) -> Deci
                 Decision::Take(Build::Dev(published.to_string()))
             }
         }
-        Channel::Off => Decision::Stay("follow is off".into()),
+        Channel::Off => Decision::Stay("channel is off".into()),
     }
 }
 
@@ -124,7 +129,7 @@ pub fn not_older(says: &str, cur: &Current) -> Result<(), String> {
     match version_of(says) {
         Some(v) if v >= cur.version => Ok(()),
         Some(v) => Err(format!(
-            "the build says {v}, older than {} that this host runs; follow never goes back (version = \"X.Y.Z\" in your declaration, then runyard sync, does)",
+            "the build says {v}, older than {} that this host runs; a channel never goes back (version = \"X.Y.Z\" in your declaration, then runyard sync, does)",
             cur.version
         )),
         None => Err(format!("cannot read the version of '{}'", says.trim())),
@@ -208,7 +213,7 @@ fn published(ch: Channel) -> Result<String, String> {
     match ch {
         Channel::Release => builds::latest_tag(),
         Channel::Dev => builds::dev_commit(builds::HOST_TARGET),
-        Channel::Off => Err("follow is off".into()),
+        Channel::Off => Err("channel is off".into()),
     }
 }
 
@@ -293,7 +298,7 @@ pub fn run(
     let job_wait = match until.map(|u| job_wait(u, super::osupdate::epoch_now())) {
         Some(None) => {
             say(&format!(
-                "follow {}: too little of the window left to wait for jobs; the next window looks again",
+                "channel {}: too little of the window left to wait for jobs; the next window looks again",
                 ch.name()
             ));
             record(
@@ -323,7 +328,7 @@ pub fn run(
     };
     let build = match d {
         Decision::Stay(why) => {
-            say(&format!("follow {}: {why}", ch.name()));
+            say(&format!("channel {}: {why}", ch.name()));
             if offer.is_ok() {
                 record(p, "ok", &why);
                 mark_done(p, window);
@@ -335,7 +340,7 @@ pub fn run(
         Decision::Take(b) => b,
     };
     say(&format!(
-        "follow {}: {} is newer than {} ({}); installing it",
+        "channel {}: {} is newer than {} ({}); installing it",
         ch.name(),
         build.token(),
         cur.version,
@@ -348,7 +353,7 @@ pub fn run(
             Outcome::Started
         }
         Err(Stop::Failed(e)) => {
-            say(&format!("follow {}: {e}; nothing was changed", ch.name()));
+            say(&format!("channel {}: {e}; nothing was changed", ch.name()));
             record(
                 p,
                 "failed",
@@ -359,7 +364,7 @@ pub fn run(
         }
         Err(Stop::Blocked(e)) => {
             let d = blocked_detail(&build, &cur, &e);
-            say(&format!("follow {}: {d}", ch.name()));
+            say(&format!("channel {}: {d}", ch.name()));
             record(p, "blocked", &d);
             mark_done(p, window);
             Outcome::Stay
@@ -940,7 +945,7 @@ mod tests {
     fn off_and_unknown_stay() {
         assert!(matches!(
             decide(Channel::Off, &cur("0.20.0"), Ok("v9.0.0")),
-            Decision::Stay(w) if w == "follow is off"
+            Decision::Stay(w) if w == "channel is off"
         ));
         assert!(matches!(
             decide(Channel::Release, &cur("0.20.0"), Err("offline")),
@@ -955,7 +960,7 @@ mod tests {
         assert!(not_older("runyard 0.21.0 (abc1234)", &c).is_ok());
         assert!(not_older("runyard 0.22.0-DEV (abc1234, dev build)", &c).is_ok());
         let e = not_older("runyard 0.20.0 (abc1234)", &c).unwrap_err();
-        assert!(e.contains("follow never goes back"), "{e}");
+        assert!(e.contains("a channel never goes back"), "{e}");
         assert!(not_older("garbage", &c).is_err());
     }
 
@@ -963,6 +968,7 @@ mod tests {
     fn the_channel_comes_from_the_setting() {
         let c = |t: &str| sys::Conf::parse(t);
         assert_eq!(Channel::of(&c("")), Channel::Release);
+        assert_eq!(Channel::of(&c("RUNYARD_CHANNEL=dev\n")), Channel::Dev);
         assert_eq!(Channel::of(&c("RUNYARD_FOLLOW=dev\n")), Channel::Dev);
         assert_eq!(Channel::of(&c("RUNYARD_FOLLOW=off\n")), Channel::Off);
     }

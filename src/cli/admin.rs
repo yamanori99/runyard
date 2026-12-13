@@ -18,7 +18,6 @@ pub struct AddOpts {
     pub token_file: Option<PathBuf>,
     pub removal_token_file: Option<PathBuf>,
     pub reregister: bool,
-    pub allow_public: bool,
     /// Runners for this repository (instances <base>-1 ... <base>-N). None: the host's limit on
     /// concurrent jobs, so that one busy repository can use every slot.
     pub count: Option<u32>,
@@ -27,31 +26,19 @@ pub struct AddOpts {
 }
 
 /// Lab runners do not serve public repositories (see visibility.rs).
-fn refuse_public(target: &Target, allow: bool) -> Result<(), String> {
+fn refuse_public(target: &Target) -> Result<(), String> {
     use crate::cli::visibility::{Visibility, of_repo};
     let Target::Repo { owner, repo } = target else {
         return Ok(());
     };
     match of_repo(owner, repo) {
-        Visibility::Public if allow => {
-            eprintln!(
-                "runyard: WARNING: {owner}/{repo} is public; registering because of --allow-public. Make sure its workflows never run fork pull requests on this runner."
-            );
-            Ok(())
-        }
         Visibility::Public => Err(format!(
-            "{owner}/{repo} is a public repository; lab runners are for private repositories. Anyone can open a pull request from a fork of a public repository, and its jobs would run on this host; GitHub-hosted runners are free for public repositories. Nothing was changed. (To register anyway: --allow-public.)"
+            "{owner}/{repo} is a public repository; lab runners are for private repositories. Anyone can open a pull request from a fork of a public repository, and its jobs would run on this host; GitHub-hosted runners are free for public repositories. Nothing was changed."
         )),
         Visibility::NotPublic => Ok(()),
-        Visibility::Unknown(why) if allow => {
-            eprintln!(
-                "runyard: WARNING: could not check whether {owner}/{repo} is public ({why}); registering because of --allow-public"
-            );
-            Ok(())
-        }
         // Fail closed: a runner on a public repository can be reached by anyone's fork.
         Visibility::Unknown(why) => Err(format!(
-            "could not check whether {owner}/{repo} is public ({why}); not registering. Try again later (GitHub allows 60 such requests an hour per address), or, if you know it is private: --allow-public"
+            "could not check whether {owner}/{repo} is public ({why}); not registering. Try again later (GitHub allows 60 such requests an hour per address)"
         )),
     }
 }
@@ -112,7 +99,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         },
     };
     let url = o.target.url();
-    refuse_public(&o.target, o.allow_public)?;
+    refuse_public(&o.target)?;
     let maint = crate::cli::status::maintenance(host);
     if maint.present() && maint.live {
         return Err(format!(

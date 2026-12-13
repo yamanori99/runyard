@@ -452,7 +452,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     if !host.is_fake() {
         let (line, problem) =
             crate::host::update::follow::summary(&crate::host::Paths::get(), &conf);
-        let line = format!("follow: {line}");
+        let line = format!("channel: {line}");
         println!("{}", if problem { st.yellow(&line) } else { line });
     }
     if !host.is_fake() {

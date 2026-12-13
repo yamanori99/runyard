@@ -112,6 +112,22 @@ pub fn check(from: Option<&Version>, to: &Version, conf: &str) -> Report {
         if var == "RUNYARD_ROOT" {
             continue;
         }
+        if let Some((name, new_var, since)) = crate::config::renamed(var) {
+            let checked = crate::config::key(new_var).and_then(|k| crate::config::check(k, value));
+            match checked {
+                Ok(_) => r.auto.push(Item {
+                    what: format!("{at}: {var}"),
+                    change: format!("renamed to {name} ({new_var}) by the update, as in {since}"),
+                }),
+                Err(e) => r.human.push(Item {
+                    what: format!("{at}: {var} = {value}"),
+                    change: format!(
+                        "{to} does not take it ({e}); set {name} in the declaration and run runyard sync"
+                    ),
+                }),
+            }
+            continue;
+        }
         if let Some((name, _, why)) = crate::config::retired(var) {
             r.auto.push(Item {
                 what: format!("{at}: {var} ({name})"),
@@ -245,7 +261,7 @@ mod tests {
         let r = check(
             Some(&v("0.21.0")),
             &v("0.22.0"),
-            "# comment\n\nRUNYARD_ROOT=/opt/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_FOLLOW=dev\n",
+            "# comment\n\nRUNYARD_ROOT=/opt/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_CHANNEL=dev\n",
         );
         assert!(r.clear(), "{r:?}");
         assert!(r.auto.is_empty());
@@ -268,12 +284,32 @@ mod tests {
     }
 
     #[test]
-    fn a_value_the_new_version_does_not_take_needs_a_person() {
+    fn a_renamed_setting_is_renamed_by_the_update() {
+        let r = check(Some(&v("0.21.0")), &v("0.22.0"), "RUNYARD_FOLLOW=dev\n");
+        assert!(r.clear(), "{r:?}");
+        assert!(
+            r.auto
+                .iter()
+                .any(|i| i.what.contains("RUNYARD_FOLLOW")
+                    && i.change.contains("renamed to channel")),
+            "{r:?}"
+        );
+        // with a value the new name does not take, a person changes it first
         let r = check(Some(&v("0.21.0")), &v("0.22.0"), "RUNYARD_FOLLOW=nightly\n");
+        assert!(!r.clear(), "{r:?}");
+    }
+
+    #[test]
+    fn a_value_the_new_version_does_not_take_needs_a_person() {
+        let r = check(
+            Some(&v("0.21.0")),
+            &v("0.22.0"),
+            "RUNYARD_CHANNEL=nightly\n",
+        );
         assert!(!r.clear());
         let b = r.blockers();
         assert!(
-            b.contains("line 1: follow = nightly") && b.contains("run runyard sync"),
+            b.contains("line 1: channel = nightly") && b.contains("run runyard sync"),
             "{b}"
         );
     }

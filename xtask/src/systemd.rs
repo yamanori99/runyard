@@ -418,7 +418,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     must(&format!("/root/runyard host release switch {id}"))?;
     // the maintenance timers stay off: the test runs each job itself, when the scenario needs it.
     // In a container OnBootSec counts from the host's boot, so a timer the release enabled fires
-    // within its random delay, and runner-follow then swapped a runner under a later check.
+    // within its random delay, and runner-update then swapped a runner under a later check.
     must(
         "for t in $(systemctl list-unit-files 'runyard-*.timer' --no-legend | cut -d' ' -f1); do systemctl stop $t; systemctl disable -q $t 2>/dev/null; done; true",
     )?;
@@ -444,7 +444,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let after = must("cat /etc/runyard/runyard.conf")?;
     if !ok
         || !out.contains("rc=3")
-        || !out.contains("line 4: follow = nightly")
+        || !out.contains("line 4: RUNYARD_FOLLOW = nightly")
         || !after.contains("RUNYARD_FOLLOW=nightly")
     {
         return Err(format!(
@@ -1139,7 +1139,7 @@ fn names(c: &mut Check) -> R<()> {
 }
 
 /// A runner registered for runyard to keep its version (0.18): systemd runs its listener
-/// directly, and runner-follow moves it to a new actions/runner (a stand-in tarball checked
+/// directly, and runner-update moves it to a new actions/runner (a stand-in tarball checked
 /// against the digest of a stand-in release), or back to its files when it does not stay up.
 fn direct(c: &mut Check) -> R<()> {
     let out = must("runyard host names acme/Echo.jl 1")?;
@@ -1365,7 +1365,7 @@ fn direct(c: &mut Check) -> R<()> {
             listener(v, good)
         ))?;
     }
-    let (ok, out) = sh("runyard host runner-follow --release /tmp/release-2.340.0.json")?;
+    let (ok, out) = sh("runyard host runner-update --release /tmp/release-2.340.0.json")?;
     let rec = must(&format!("cat /etc/runyard/instances/{key}.json"))?;
     let have = must(&format!("cat {rd}/bin/VERSION; ls -a {rd}"))?;
     if !ok
@@ -1375,14 +1375,14 @@ fn direct(c: &mut Check) -> R<()> {
         || !have.contains(".runner")
     {
         return Err(format!(
-            "runner-follow did not move the runner to 2.340.0:\n{out}\n{rec}\n{have}"
+            "runner-update did not move the runner to 2.340.0:\n{out}\n{rec}\n{have}"
         ));
     }
     wait_for(&format!("{unit} is running again"), 30, &mut || {
         Ok(running()?.contains(&unit))
     })?;
-    c.ok("runner-follow checks a new actions/runner against GitHub's digest, swaps an idle runner's files as its user, tries it out and keeps the registration");
-    let (ok, out) = sh("runyard host runner-follow --release /tmp/release-2.341.0.json")?;
+    c.ok("runner-update checks a new actions/runner against GitHub's digest, swaps an idle runner's files as its user, tries it out and keeps the registration");
+    let (ok, out) = sh("runyard host runner-update --release /tmp/release-2.341.0.json")?;
     let rec = must(&format!("cat /etc/runyard/instances/{key}.json"))?;
     let have = must(&format!("cat {rd}/bin/VERSION"))?;
     let bad = must("cat /var/lib/runyard/runner/bad")?;
@@ -1399,7 +1399,7 @@ fn direct(c: &mut Check) -> R<()> {
     wait_for(&format!("{unit} runs its old files again"), 30, &mut || {
         Ok(running()?.contains(&unit))
     })?;
-    let (_, again) = sh("runyard host runner-follow --release /tmp/release-2.341.0.json")?;
+    let (_, again) = sh("runyard host runner-update --release /tmp/release-2.341.0.json")?;
     if !again.contains("staying on 2.340.0") {
         return Err(format!("a version that failed was tried again:\n{again}"));
     }

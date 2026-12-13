@@ -308,17 +308,22 @@ fn files_commit(p: &Paths, id: &str, st: &mut State, s: &mut Step) -> Result<(),
     enable_timers(s)
 }
 
-/// The units 0.19 renamed: stopped, turned off and removed, before their successors start. Both
-/// versions of runyard-master take the same lock, so the two never act at once meanwhile.
+/// The units 0.19 and 0.21 renamed: stopped, turned off and removed, before their successors
+/// start. Both versions of runyard-master take the same lock, so the two never act at once
+/// meanwhile.
 fn retire_legacy_units(p: &Paths, s: &mut dyn Out) {
-    for (name, _, _) in embedded::LEGACY_UNITS {
+    let units = embedded::LEGACY_UNITS
+        .iter()
+        .map(|u| (u, "0.19"))
+        .chain(embedded::RENAMED_021_UNITS.iter().map(|u| (u, "0.21")));
+    for ((name, _, _), since) in units {
         let f = p.systemd_dir.join(name);
         if !f.exists() {
             continue;
         }
         let _ = sys::capture("systemctl", &["disable", "--now", name]);
         match std::fs::remove_file(&f) {
-            Ok(()) => s.note(&format!("removed {name} (renamed in 0.19)")),
+            Ok(()) => s.note(&format!("removed {name} (renamed in {since})")),
             Err(e) => s.note(&format!("could not remove {}: {e}", f.display())),
         }
     }
@@ -329,7 +334,7 @@ fn enable_timers(s: &mut dyn Out) -> Result<(), String> {
         "runyard-cleanup.timer",
         "runyard-wreck.timer",
         "runyard-os-update.timer",
-        "runyard-runner-follow.timer",
+        "runyard-runner-update.timer",
     ] {
         run_ok(&mut cmd("systemctl", &["enable", "--now", t]), s)?;
     }
@@ -385,25 +390,81 @@ pub fn units_match_release(p: &Paths, out: &mut dyn Out) {
         }
         out.line("put back runyard-balance.service and runyard-recover.timer: the release in use is from before 0.19");
     }
+    // a release from before 0.21: its runner timer and its name for the channel setting
+    if !has("runyard-runner-update.sh") && has("runyard-runner-follow.sh") {
+        for (name, text, _) in embedded::RENAMED_021_UNITS {
+            if let Err(e) =
+                crate::host::write_atomic(&p.systemd_dir.join(name), text.as_bytes(), 0o644)
+            {
+                out.line(&format!("could not write {name}: {e}"));
+            }
+        }
+        let _ = sys::capture("systemctl", &["daemon-reload"]);
+        if !sys::capture(
+            "systemctl",
+            &["enable", "--now", "runyard-runner-follow.timer"],
+        )
+        .ok
+        {
+            out.line("systemctl enable --now runyard-runner-follow.timer failed");
+        }
+        if let Ok(text) = std::fs::read_to_string(&p.conf) {
+            let back = unmigrated(&text);
+            if back != text {
+                let _ = crate::config::write_atomic(&p.conf, &back);
+            }
+        }
+        out.line("put back runyard-runner-follow.timer and the setting RUNYARD_FOLLOW: the release in use is from before 0.21");
+    }
+}
+
+/// The settings file `text` with the renamed settings under their old names again, for a release
+/// from before they were renamed (after a rollback).
+pub fn unmigrated(text: &str) -> String {
+    let conf = sys::Conf::parse(text);
+    let mut new = text.to_string();
+    for (_, old_var, _, var, _) in crate::config::RENAMED {
+        if let Some(v) = conf.values.get(*var) {
+            new = crate::config::without(&new, var);
+            new = crate::config::edit(&new, old_var, v);
+        }
+    }
+    new
 }
 
 /// Settings a file written by an earlier version may hold: retired ones are removed
-/// (config::RETIRED);
+/// (config::RETIRED); renamed ones take their new name, with their value (config::RENAMED).
 pub fn migrate_conf(p: &Paths, s: &mut dyn Out) {
     let Ok(text) = std::fs::read_to_string(&p.conf) else {
         return;
     };
-    let conf = sys::Conf::parse(&text);
-    let mut new = text.clone();
+    let new = migrated(&text, s);
+    if new != text {
+        let _ = crate::config::write_atomic(&p.conf, &new);
+    }
+}
+
+/// The settings file `text` as this version writes it (see [`migrate_conf`]).
+pub fn migrated(text: &str, s: &mut dyn Out) -> String {
+    let conf = sys::Conf::parse(text);
+    let mut new = text.to_string();
+    for (old, old_var, name, var, _) in crate::config::RENAMED {
+        let Some(v) = conf.values.get(*old_var) else {
+            continue;
+        };
+        new = crate::config::without(&new, old_var);
+        if !conf.values.contains_key(*var) {
+            new = crate::config::edit(&new, var, v);
+        }
+        s.note(&format!("renamed the setting {old} to {name} ({v})"));
+    }
     for (name, var, why) in crate::config::RETIRED {
         if conf.values.contains_key(*var) {
             new = crate::config::without(&new, var);
             s.note(&format!("removed the setting {name}: {why}"));
         }
     }
-    if new != text {
-        let _ = crate::config::write_atomic(&p.conf, &new);
-    }
+    new
 }
 
 fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
@@ -766,4 +827,43 @@ pub fn rollback(drain_timeout: u64) -> i32 {
     let rc = finish(&p, &mut ui, rc, None, "rollback");
     drop(lock);
     rc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Said(Vec<String>);
+    impl Out for Said {
+        fn line(&mut self, s: &str) {
+            self.0.push(s.to_string());
+        }
+    }
+
+    #[test]
+    fn a_renamed_setting_keeps_its_value_under_the_new_name() {
+        let mut said = Said(vec![]);
+        let t =
+            "# c\nRUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_FOLLOW=dev\nRUNYARD_PAUSE_WHEN_FULL=on\n";
+        assert_eq!(
+            migrated(t, &mut said),
+            "# c\nRUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_CHANNEL=dev\n"
+        );
+        assert!(
+            said.0
+                .iter()
+                .any(|l| l.contains("renamed the setting follow to channel (dev)"))
+        );
+        // the new name already set wins; the old line goes
+        let t = "RUNYARD_CHANNEL=release\nRUNYARD_FOLLOW=dev\n";
+        assert_eq!(migrated(t, &mut said), "RUNYARD_CHANNEL=release\n");
+        // after a rollback to a release from before the rename: the old name again
+        assert_eq!(
+            unmigrated("A=1\nRUNYARD_CHANNEL=dev\n"),
+            "A=1\nRUNYARD_FOLLOW=dev\n"
+        );
+        // nothing to do: the text is kept as it is
+        let t = "RUNYARD_CHANNEL=dev";
+        assert_eq!(migrated(t, &mut said), t);
+    }
 }

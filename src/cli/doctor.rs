@@ -194,7 +194,7 @@ fn rows_of(
         // A runner's checks share one name: all well, they collapse to one line.
         // (the checks about all runners, "runner version" and the like, keep their own detail)
         if first.name.starts_with("runner ")
-            && !["runner version", "runner follow timer"].contains(&first.name.as_str())
+            && !["runner version", "runner update timer"].contains(&first.name.as_str())
             && !verbose
         {
             let n = rest.iter().take_while(|c| c.name == first.name).count();
@@ -379,8 +379,8 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     }
     out.push(check_unit_active("runyard-wreck.timer", "wreck timer"));
     out.push(check_unit_active(
-        "runyard-runner-follow.timer",
-        "runner follow timer",
+        "runyard-runner-update.timer",
+        "runner update timer",
     ));
     out.push(check_runner_versions(host));
     out.push(check_last_online(host));
@@ -773,7 +773,7 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
             crate::host::update::follow::summary(&crate::host::Paths::get(), conf);
         out.push(c(
             if problem { Level::Warn } else { Level::Ok },
-            "follow",
+            "channel",
             line,
         ));
     }
@@ -831,7 +831,7 @@ fn check_job_network(conf: &sys::Conf) -> Check {
 
 /// How the runners start and which actions/runner they run (host/listener.rs): those registered
 /// before 0.18 update themselves until a sync registers them again; the others get new versions
-/// from runyard-runner-follow. One that GitHub turned away as too old (exit status 7) fails.
+/// from runyard-runner-update. One that GitHub turned away as too old (exit status 7) fails.
 fn check_runner_versions(host: &Host) -> Check {
     use crate::host::runner::listener::{self, Start, Version};
     let dir = host.p(sys::RECORDS);
@@ -899,7 +899,7 @@ fn check_runner_versions(host: &Host) -> Check {
             Level::Fail,
             "runner version",
             format!(
-                "GitHub turned {} away as too old (exit status 7); runyard-runner-follow installs {t} within the hour (sudo systemctl start runyard-runner-follow.service does it now)",
+                "GitHub turned {} away as too old (exit status 7); runyard-runner-update installs {t} within the hour (sudo systemctl start runyard-runner-update.service does it now)",
                 refused.join(", ")
             ),
         );
@@ -919,7 +919,7 @@ fn check_runner_versions(host: &Host) -> Check {
             Level::Warn,
             "runner version",
             format!(
-                "{} not on actions/runner {t} yet; each moves when idle (runyard-runner-follow, hourly)",
+                "{} not on actions/runner {t} yet; each moves when idle (runyard-runner-update, hourly)",
                 behind.join(", ")
             ),
         );

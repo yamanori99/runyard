@@ -11,7 +11,7 @@
 //! and update themselves until a sync registers them again (src/admin.rs).
 //!
 //! GitHub refuses runners that are too old: a new version must be installed within 30 days, and
-//! after a critical update at once (the listener then exits with 7). So `runyard-runner-follow`
+//! after a critical update at once (the listener then exits with 7). So `runyard-runner-update`
 //! (hourly) asks GitHub for the latest actions/runner, downloads it once into /opt/runyard/dist,
 //! checks it against the SHA-256 that GitHub publishes with the asset, and swaps the files of
 //! each idle runner (as the runner's own user; root never writes in its directory). The first
@@ -138,7 +138,7 @@ pub const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:
 /// The [Service] lines that start a runner directly, as the upstream service wrapper does
 /// (actions/runner src/Misc/layoutbin/RunnerService.js, checked 2026-12-12): SIGINT to stop
 /// (the wrapper turns SIGTERM into SIGINT); no restart after 1 (terminated), 5 (session conflict)
-/// or 7 (version deprecated: runner-follow installs a newer one).
+/// or 7 (version deprecated: runner-update installs a newer one).
 ///
 /// One job per start (`run --once`): the listener takes one job, leaves any other job request for
 /// another runner (src/Runner.Listener/Runner.cs: `skipMessageDeletion` once its job is received)
@@ -202,7 +202,7 @@ pub fn parse_target(text: &str) -> Option<Pick> {
     valid_sha(&sha256).then_some(Pick { version, sha256 })
 }
 
-/// The version runners get here: the newest of runner.lock and what runner-follow downloaded,
+/// The version runners get here: the newest of runner.lock and what runner-update downloaded,
 /// unless a canary failed with it.
 pub fn target(p: &Paths) -> Result<Pick, String> {
     let pin = pinned()?;
@@ -387,7 +387,7 @@ fn own_runner_dir() -> Result<PathBuf, String> {
     Ok(home.join("actions-runner"))
 }
 
-// ---- as root: runyard-runner-follow -----------------------------------------------------------
+// ---- as root: runyard-runner-update -----------------------------------------------------------
 
 /// Ask GitHub for the latest actions/runner: with a read token of this host if there is one (the
 /// API allows 60 requests an hour per address without one, and a university's addresses are
@@ -578,7 +578,7 @@ pub struct FollowOpts {
     pub release: Option<PathBuf>,
 }
 
-/// `host runner-follow` (runyard-runner-follow.timer, hourly).
+/// `host runner-update` (runyard-runner-update.timer, hourly).
 pub fn follow(o: &FollowOpts) -> i32 {
     let p = Paths::get();
     let mut out = crate::host::Stdout;

@@ -55,12 +55,12 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-wreck.timer"),
     ),
     (
-        "runyard-runner-follow.service",
-        include_str!("../../host/systemd/runyard-runner-follow.service"),
+        "runyard-runner-update.service",
+        include_str!("../../host/systemd/runyard-runner-update.service"),
     ),
     (
-        "runyard-runner-follow.timer",
-        include_str!("../../host/systemd/runyard-runner-follow.timer"),
+        "runyard-runner-update.timer",
+        include_str!("../../host/systemd/runyard-runner-update.timer"),
     ),
     (
         "runyard-os-update.service",
@@ -78,7 +78,7 @@ pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-clock.timer", "runyard-clock.sh"),
     ("runyard-wreck.timer", "runyard-wreck.sh"),
     ("runyard-os-update.timer", "runyard-os-update.sh"),
-    ("runyard-runner-follow.timer", "runyard-runner-follow.sh"),
+    ("runyard-runner-update.timer", "runyard-runner-update.sh"),
     ("runyard-master.service", "runyard-master.sh"),
 ];
 
@@ -101,6 +101,22 @@ pub const LEGACY_UNITS: &[(&str, &str, &str)] = &[
         "runyard-recover.timer",
         include_str!("../../host/systemd/legacy/runyard-recover.timer"),
         "runyard-recover.sh",
+    ),
+];
+
+/// The units 0.21 renamed (runyard-runner-follow became runyard-runner-update), as
+/// [`LEGACY_UNITS`]: an update removes them; `host rollback` to a release from before writes them
+/// back.
+pub const RENAMED_021_UNITS: &[(&str, &str, &str)] = &[
+    (
+        "runyard-runner-follow.service",
+        include_str!("../../host/systemd/legacy/runyard-runner-follow.service"),
+        "runyard-runner-follow.sh",
+    ),
+    (
+        "runyard-runner-follow.timer",
+        include_str!("../../host/systemd/legacy/runyard-runner-follow.timer"),
+        "runyard-runner-follow.sh",
     ),
 ];
 
