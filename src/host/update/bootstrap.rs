@@ -308,15 +308,10 @@ fn files_commit(p: &Paths, id: &str, st: &mut State, s: &mut Step) -> Result<(),
     enable_timers(s)
 }
 
-/// The units 0.19 and 0.21 renamed: stopped, turned off and removed, before their successors
-/// start. Both versions of runyard-master take the same lock, so the two never act at once
-/// meanwhile.
+/// The units 0.21 renamed: stopped, turned off and removed, before their successors start.
 fn retire_legacy_units(p: &Paths, s: &mut dyn Out) {
-    let units = embedded::LEGACY_UNITS
-        .iter()
-        .map(|u| (u, "0.19"))
-        .chain(embedded::RENAMED_021_UNITS.iter().map(|u| (u, "0.21")));
-    for ((name, _, _), since) in units {
+    for (name, _, _) in embedded::RENAMED_021_UNITS {
+        let since = "0.21";
         let f = p.systemd_dir.join(name);
         if !f.exists() {
             continue;
@@ -355,8 +350,7 @@ fn enable_timers(s: &mut dyn Out) -> Result<(), String> {
 
 /// After a rollback: a timer or service whose entry point the release in use does not have (an
 /// older release) would fail at every run, so it is turned off until an update brings it. When
-/// that release is from before 0.19 (it has runyard-balance.sh, not runyard-master.sh), the units
-/// of its time are written back and started in their place.
+/// that release is from before 0.21, the runner timer of its time is written back.
 pub fn units_match_release(p: &Paths, out: &mut dyn Out) {
     for (timer, script) in embedded::TIMERS {
         if !p.opt.join("maintenance").join(script).is_file()
@@ -368,28 +362,6 @@ pub fn units_match_release(p: &Paths, out: &mut dyn Out) {
         }
     }
     let has = |script: &str| p.opt.join("maintenance").join(script).is_file();
-    if !has("runyard-master.sh") && has("runyard-balance.sh") {
-        for (name, text, _) in embedded::LEGACY_UNITS {
-            if let Err(e) =
-                crate::host::write_atomic(&p.systemd_dir.join(name), text.as_bytes(), 0o644)
-            {
-                out.line(&format!("could not write {name}: {e}"));
-            }
-        }
-        let _ = sys::capture("systemctl", &["daemon-reload"]);
-        for (unit, args) in [
-            ("runyard-recover.timer", &["enable", "--now"][..]),
-            ("runyard-balance.service", &["enable"][..]),
-            ("runyard-balance.service", &["restart"][..]),
-        ] {
-            let mut a = args.to_vec();
-            a.push(unit);
-            if !sys::capture("systemctl", &a).ok {
-                out.line(&format!("systemctl {} failed", a.join(" ")));
-            }
-        }
-        out.line("put back runyard-balance.service and runyard-recover.timer: the release in use is from before 0.19");
-    }
     // a release from before 0.21: its runner timer and its name for the channel setting
     if !has("runyard-runner-update.sh") && has("runyard-runner-follow.sh") {
         for (name, text, _) in embedded::RENAMED_021_UNITS {
@@ -637,19 +609,6 @@ pub fn main(o: Opts) -> i32 {
             );
             return 1;
         }
-    }
-    // runyard before 0.16 lived under the name lab-runner. Installed beside it, both would run
-    // their own allocator, timers and seats for the same runners: refuse, and say how to move.
-    let legacy = match crate::host::test_env("RUNYARD_LEGACY_OPT") {
-        Some(d) => Some(d),
-        None if testing => None,
-        None => Some("/opt/lab-runner".to_string()),
-    };
-    if let Some(legacy) = legacy.filter(|d| Path::new(d).exists()) {
-        eprintln!(
-            "runyard: {legacy} is runyard before 0.16, under its old name lab-runner. This version does not take it over: remove the runners (runyard remove --purge) and the old installation (/opt, /etc, /var/lib, /var/log and /srv lab-runner, the lab-runner-* units) first, then install this one. Nothing was changed"
-        );
-        return 1;
     }
     let log = p.log_dir.join(format!(
         "bootstrap-{}.log",

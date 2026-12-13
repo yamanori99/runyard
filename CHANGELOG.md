@@ -6,6 +6,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: an update takes over hosts of 0.20.0 and later. A host on an older version must be installed again (its runners removed, the old installation deleted); `runyard sync` stops before it changes anything there and says so. Support for releases before 0.19 (`runyard-balance`, `runyard-recover`) and for an installation under the old name lab-runner is gone.
+
 ### Fixed
 
 - When systemd re-executed itself in the middle of an update (a package upgrade or needrestart does that during apt), the view of the update ended and `sync` reported that the update had stopped without a result, while it went on. The view now waits for systemd to answer, and takes a unit as ended only once it has read so for 10 s (systemd can call a running unit inactive while it re-executes).

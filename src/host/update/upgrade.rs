@@ -16,9 +16,9 @@ use crate::sys;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-/// The oldest version whose host this version takes over. Older ones lived under another name
-/// (lab-runner) and are installed again: runners removed, the old installation deleted.
-pub const OLDEST_FROM: (u64, u64, u64) = (0, 16, 0);
+/// The oldest version whose host this version takes over: the release before it. Older hosts are
+/// installed again (runners removed, the old installation deleted); no older minor gets fixes.
+pub const OLDEST_FROM: (u64, u64, u64) = (0, 20, 0);
 
 /// One thing that differs between the versions on this host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn a_retired_setting_is_removed_by_the_update() {
         let r = check(
-            Some(&v("0.18.0")),
+            Some(&v("0.20.0")),
             &v("0.22.0"),
             "RUNYARD_SLOT_WAIT_SECONDS=60\n",
         );
@@ -331,10 +331,10 @@ mod tests {
 
     #[test]
     fn a_host_too_old_to_take_over_needs_a_person() {
-        let r = check(Some(&v("0.15.2")), &v("0.22.0"), "");
+        let r = check(Some(&v("0.19.2")), &v("0.22.0"), "");
         assert!(!r.clear());
         assert!(r.blockers().contains("install it again"));
-        assert!(check(Some(&v("0.16.0")), &v("0.22.0"), "").clear());
+        assert!(check(Some(&v("0.20.0")), &v("0.22.0"), "").clear());
         // nothing installed yet: nothing to take over
         assert!(check(None, &v("0.22.0"), "").clear());
     }
