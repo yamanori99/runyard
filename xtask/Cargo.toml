@@ -8,4 +8,5 @@ description = "Development tasks of runyard (cargo xtask): export and check the 
 
 [dependencies]
 runyard-scheduler = { path = "../runyard-scheduler" }
+semver = "1"
 serde_json = "1"
