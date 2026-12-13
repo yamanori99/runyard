@@ -17,6 +17,8 @@ struct H {
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
+    /// The event of a push to a private repository (GITHUB_EVENT_PATH).
+    event: String,
 }
 
 fn touch(p: &Path) {
@@ -98,10 +100,17 @@ impl H {
             t.path().join("outside"),
             work.join("repo/repo/link-to-outside"),
         );
+        let event = t.path().join("push-private.json");
+        let _ = fs::write(
+            &event,
+            r#"{"ref":"refs/heads/main","repository":{"full_name":"me/repo","private":true}}"#,
+        );
+        let event = event.to_string_lossy().into_owned();
         let h = H {
             root,
             home,
             work,
+            event,
             t,
         };
         h.conf("");
@@ -267,7 +276,7 @@ fn job_started_refuses_forks_and_public_repositories_and_a_full_disk() {
     );
     let same = ev(
         "same.json",
-        r#"{"pull_request":{"head":{"repo":{"full_name":"me/repo"}}}}"#,
+        r#"{"pull_request":{"head":{"repo":{"full_name":"me/repo"}}},"repository":{"private":true}}"#,
     );
     let deleted = ev("deleted.json", r#"{"pull_request":{"head":{"repo":null}}}"#);
     let wr_fork = ev(
@@ -276,11 +285,11 @@ fn job_started_refuses_forks_and_public_repositories_and_a_full_disk() {
     );
     let wr_own = ev(
         "wr-own.json",
-        r#"{"workflow_run":{"event":"push","head_repository":{"full_name":"me/repo","fork":false}}}"#,
+        r#"{"workflow_run":{"event":"push","head_repository":{"full_name":"me/repo","fork":false}},"repository":{"private":true}}"#,
     );
     let push = ev(
         "push.json",
-        r#"{"ref":"refs/heads/main","repository":{"full_name":"me/repo"}}"#,
+        r#"{"ref":"refs/heads/main","repository":{"full_name":"me/repo","private":true,"visibility":"private"}}"#,
     );
     let public = ev(
         "public.json",
@@ -297,6 +306,14 @@ fn job_started_refuses_forks_and_public_repositories_and_a_full_disk() {
         h.hook("job-started", &env)
     };
     let r = run("push", None);
+    assert!(
+        !r.ok()
+            && r.out
+                .contains("does not say whether the repository is public"),
+        "an event that does not say is refused: {}",
+        r.out
+    );
+    let r = run("push", Some(&push));
     assert!(r.ok(), "push runs: {}", r.out);
     assert!(
         !h.home.join(".gitconfig").exists()
@@ -327,7 +344,6 @@ fn job_started_refuses_forks_and_public_repositories_and_a_full_disk() {
         run("workflow_run", Some(&wr_own)).ok(),
         "workflow_run from this repository runs"
     );
-    assert!(run("push", Some(&push)).ok(), "push with its event runs");
     let r = run("push", Some(&public));
     assert!(
         !r.ok() && r.out.contains("repository is public"),
@@ -351,14 +367,15 @@ fn job_started_refuses_forks_and_public_repositories_and_a_full_disk() {
             h.root.display()
         ),
     );
-    let r = run("push", None);
+    let r = run("push", Some(&push));
     assert!(!r.ok() && r.out.contains("below the minimum"), "{}", r.out);
 }
 
-fn push_env<'a>(more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+fn push_env<'a>(h: &'a H, more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut v = vec![
         ("GITHUB_EVENT_NAME", "push"),
         ("GITHUB_REPOSITORY", "me/repo"),
+        ("GITHUB_EVENT_PATH", h.event.as_str()),
     ];
     v.extend_from_slice(more);
     v
@@ -368,7 +385,7 @@ fn push_env<'a>(more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
 fn a_job_runs_only_on_a_runner_that_holds_a_seat() {
     let h = H::new("seats");
     h.conf("RUNYARD_MAX_CONCURRENT_JOBS=2\n");
-    let r = h.hook("job-started", &push_env(&[]));
+    let r = h.hook("job-started", &push_env(&h, &[]));
     assert!(
         r.ok()
             && r.out
@@ -378,7 +395,7 @@ fn a_job_runs_only_on_a_runner_that_holds_a_seat() {
     );
     // no seat: the job is refused with the reason, before anything of it runs
     let _ = fs::remove_file(h.p(&format!("seats/seat.{UNIT}")));
-    let r = h.hook("job-started", &push_env(&[]));
+    let r = h.hook("job-started", &push_env(&h, &[]));
     assert!(
         !r.ok()
             && r.out.contains(&format!(
@@ -390,7 +407,7 @@ fn a_job_runs_only_on_a_runner_that_holds_a_seat() {
     );
     // no limit: no seat is needed
     h.conf("RUNYARD_MAX_CONCURRENT_JOBS=0\n");
-    let r = h.hook("job-started", &push_env(&[]));
+    let r = h.hook("job-started", &push_env(&h, &[]));
     assert!(
         r.ok() && r.out.contains("no limit on concurrent jobs"),
         "{}",
@@ -412,7 +429,7 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
     };
     events(1);
     let cgs = cg.to_string_lossy().into_owned();
-    let env = push_env(&[("RUNYARD_CGROUP_DIR", &cgs)]);
+    let env = push_env(&h, &[("RUNYARD_CGROUP_DIR", &cgs)]);
     let r = h.hook("job-started", &env);
     assert!(
         r.ok()
