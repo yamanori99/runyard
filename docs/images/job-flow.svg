@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 400" width="1040" height="400" role="img" aria-labelledby="t d">
   <title id="t">runyard: how a job reaches a host</title>
-  <desc id="d">The same blocks as the overview, with those this flow does not use dimmed. 1: you push (a pull request from a fork never runs here). 2: GitHub queues the job for the labels in CI_RUNS_ON; runyard-master gets the queue with a read-only token, or lets runners take turns without one. 3: it gives a free seat to a runner of that repository, which comes online. 4: the runner gets the job from GitHub and runs it; runyard-clerk checks it before and cleans up after. 5: the log and result go back to GitHub. Arrows point where things go; the host opens every connection itself, out to GitHub.</desc>
+  <desc id="d">The same blocks as the overview, with those this flow does not use dimmed. 1: you push (a pull request from a fork never runs here). 2: GitHub queues the job for the labels in CI_RUNS_ON; runyard-scout gets the queue with a read-only token for runyard-master, which lets runners take turns without one. 3: runyard-master gives a free seat to a runner of that repository, which comes online. 4: the runner gets the job from GitHub and runs it; runyard-clerk checks it before and cleans up after. 5: the log and result go back to GitHub. Arrows point where things go; the host opens every connection itself, out to GitHub.</desc>
   <style>
     svg { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#6e7781;
           --you:#0969da; --you-bg:#ddf4ff; --gh:#59636e; --gh-bg:#f6f8fa; --host:#1a7f37; --host-bg:#dafbe1; --card:#ffffff; }
@@ -44,7 +44,7 @@
     <text class="s" x="58" y="156">the one command you use</text>
     <rect class="card" x="44" y="180" width="240" height="56" rx="8"/>
     <text class="m" x="58" y="204">~/.config/runyard</text>
-    <text class="s" x="58" y="224">your declaration (fleet.toml)</text>
+    <text class="s" x="58" y="224">your declaration (runyard.toml)</text>
     <rect class="card" x="44" y="248" width="240" height="56" rx="8"/>
     <text class="m" x="58" y="272">gh</text>
     <text class="s" x="58" y="292">admin rights stay here</text>
@@ -59,7 +59,7 @@
     <text class="s" x="434" y="156">binaries, SHA-256, provenance</text>
     <rect class="card" x="420" y="180" width="240" height="56" rx="8"/>
     <text class="b" x="434" y="204">configuration repository</text>
-    <text class="s" x="434" y="224">fleet.toml, private (optional)</text>
+    <text class="s" x="434" y="224">runyard.toml, private (optional)</text>
   </g>
   <rect class="card" x="420" y="248" width="240" height="56" rx="8"/>
   <text class="b" x="434" y="272">your private repositories</text>
@@ -72,7 +72,7 @@
   <text class="s" x="776" y="96">Ubuntu, like ubuntu-latest</text>
   <rect class="card" x="776" y="112" width="200" height="56" rx="8"/>
   <text class="m" x="790" y="136">runyard-master</text>
-  <text class="s" x="790" y="156">seats, memory, safety</text>
+  <text class="s" x="790" y="156">seats; with scout, observe</text>
   <rect class="standby" x="776" y="180" width="200" height="56" rx="8"/>
   <text class="b" x="790" y="204" style="fill:var(--muted)">runners on standby</text>
   <text class="s" x="790" y="224">offline until given a seat</text>
@@ -84,7 +84,7 @@
   <path class="flow f-you" d="M304,276 L414,276" marker-end="url(#a-you)"/>
   <circle class="dot-you" cx="352" cy="276" r="12"/><text class="num" x="352" y="281" text-anchor="middle">1</text><text class="s" x="352" y="258" text-anchor="middle">git push</text>
 
-  <!-- 2: the queue goes to runyard-master (as "queue" in the overview) -->
+  <!-- 2: the queue goes to runyard-master, through runyard-scout (as "queue" in the overview) -->
   <path class="flow f-host" d="M660,256 L690,256 L690,156 L776,156" marker-end="url(#a-host)"/>
   <circle class="dot-host" cx="690" cy="206" r="12"/><text class="num" x="690" y="211" text-anchor="middle">2</text><text class="s" x="708" y="211">queue</text>
 
