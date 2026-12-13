@@ -242,11 +242,13 @@ fn scenario(
         "  ok  sync brought the host from {} to this commit",
         old.what
     );
-    // the last line names the version the host now runs; a newer build is not "going back"
-    // (the check's own line, not a commit subject that mentions it)
-    if !out.contains(&format!("{new_version}, ")) || out.contains(" in use, newer than ") {
+    // the last line names the version the host now runs, as sync names a version
+    // ("0.22.0-DEV.25 (4ef53f7)"); a newer build is not "going back" (the check's own line, not
+    // a commit subject that mentions it)
+    let named = format!("{}, as declared", version_name(new_version));
+    if !out.contains(&named) || out.contains(" in use, newer than ") {
         return Err(format!(
-            "the sync's output does not name '{new_version}' as what the host runs, or calls the update going back (above)"
+            "the sync's output does not say '{named}' of the host, or calls the update going back (above)"
         ));
     }
     println!("  ok  the sync says the host runs {new_version}, an update forward");
@@ -537,9 +539,31 @@ fn download(work: &Path, tag: &str, name: &str) -> R<Old> {
     })
 }
 
+/// A version as sync names it (builds::version_name): "runyard 0.22.0-DEV.25 (4ef53f7, dev
+/// build)" is "0.22.0-DEV.25 (4ef53f7)".
+fn version_name(says: &str) -> String {
+    let v = says.trim();
+    let v = v.strip_prefix("runyard ").unwrap_or(v);
+    match v.split_once(' ') {
+        Some((ver, rest)) if ver.contains("-DEV") => {
+            format!("{ver} {}", rest.replace(", dev build)", ")"))
+        }
+        _ => v.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_is_named_as_sync_names_it() {
+        assert_eq!(
+            version_name("runyard 0.22.0-DEV.25 (4ef53f7, dev build)"),
+            "0.22.0-DEV.25 (4ef53f7)"
+        );
+        assert_eq!(version_name("runyard 0.21.1 (f4dfa27)"), "0.21.1 (f4dfa27)");
+    }
 
     #[test]
     fn a_patch_starts_from_its_line_s_first_release_and_the_newest_older_one() {
