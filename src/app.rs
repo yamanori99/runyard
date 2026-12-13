@@ -239,6 +239,12 @@ enum HostCmd {
         #[arg(long)]
         once: bool,
     },
+    /// runyard-observe.service: look at the runner units, the CPU, memory and disk left, for
+    /// runyard-master; keep what each job did. Also run as runyard-observe.
+    Observe {
+        #[arg(long)]
+        once: bool,
+    },
     /// Set the clock from GitHub when it is wrong (runyard-clock.timer).
     Clock,
     /// Remove what jobs left behind (runyard-cleanup.timer).
@@ -617,6 +623,7 @@ pub fn main() -> ! {
 pub const ROLES: &[(&str, &[&str])] = &[
     ("runyard-master", &["host", "master"]),
     ("runyard-scout", &["host", "scout"]),
+    ("runyard-observe", &["host", "observe"]),
     ("runyard-wreck", &["host", "wreck"]),
     ("runyard-clerk", &["hook"]),
 ];
@@ -853,6 +860,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::Wreck => host::update::timers::wreck(),
         HostCmd::Master { once } => host::master::main(once),
         HostCmd::Scout { once } => host::scout::main(once),
+        HostCmd::Observe { once } => host::observe::main(once),
         HostCmd::Rollback { drain_timeout } => host::update::bootstrap::rollback(drain_timeout),
         HostCmd::Clock => host::update::timers::clock(),
         HostCmd::Cleanup => host::update::timers::cleanup(),

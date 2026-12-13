@@ -29,6 +29,7 @@ pub mod network;
 pub mod seats;
 pub mod share;
 
+use crate::host::observe::look::{self, Observation};
 use crate::host::{Out, Paths};
 use crate::sys;
 use runyard_scheduler::seats::Look;
@@ -93,8 +94,10 @@ pub struct Turns {
     cgroups: BTreeMap<String, PathBuf>,
     /// CPU admission (runyard_scheduler::cpu).
     cpu: runyard_scheduler::cpu::Gate,
-    /// The jobs running now, to learn how heavy they are (job_sizes.rs).
-    running: BTreeMap<String, self::job_sizes::Running>,
+    /// What runyard-observe saw last (observe/look.rs; read again at every look).
+    observed: Option<Observation>,
+    /// The units seen busy at the last fresh look, to see their jobs end.
+    was_busy: BTreeSet<String>,
     /// The units whose job ended, and since when (uptime): what is left in their `job` is ended.
     leftover_since: BTreeMap<String, f64>,
 }
@@ -156,6 +159,11 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         demand::now_epoch(),
     );
     let known = t.demand.as_ref().and_then(|s| s.fresh(demand::now_epoch()));
+    // what runyard-observe saw: a seat is given only on a fresh look
+    let seen = t
+        .observed
+        .clone()
+        .and_then(|o| o.fresh(demand::now_epoch()));
     // runners of a repository that is public now: an idle one goes on standby, none goes online
     let public: BTreeSet<String> = t
         .demand
@@ -196,14 +204,16 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         // job it may take next, the heaviest of its repository first (job_sizes.rs)
         let mut plan = QueuePlan::new(p, &conf, known.as_ref());
         let mut jobs = 0;
-        for u in online.iter().chain(granted.iter().map(|g| &g.0)) {
-            let busy = self::share::unit_cgroup(u).is_some_and(|d| self::share::busy(&d));
-            jobs += usize::from(busy);
-            plan.idle(u, busy);
-        }
-        // CPU admission: how much the runners' tasks wait for CPU (runyard.slice)
         let now = crate::host::uptime();
-        t.cpu.look(now, self::share::cpu_pressure());
+        if let Some(seen) = &seen {
+            for u in online.iter().chain(granted.iter().map(|g| &g.0)) {
+                let busy = seen.busy(u);
+                jobs += usize::from(busy);
+                plan.idle(u, busy);
+            }
+            // CPU admission: how much the runners' tasks wait for CPU (runyard.slice)
+            t.cpu.look(now, seen.cpu);
+        }
         plan.forget_others(&online, &granted);
         let mut starting: Vec<(String, u64)> = granted
             .iter()
@@ -213,8 +223,11 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         // what jobs may reach is not known to hold
         let mut order: Vec<String> = vec![];
         let memory = if free > 0 && !waiters.is_empty() {
-            match self::network::state() {
-                self::network::State::Ok => {
+            match (self::network::state(), &seen) {
+                (self::network::State::Ok, None) => {
+                    Err(look::why_not(t.observed.as_ref(), demand::now_epoch()))
+                }
+                (self::network::State::Ok, Some(seen)) => {
                     let mut said = t.cpu.admit(now, jobs);
                     let ranked = if said.is_ok() {
                         seats::first_ranked(&d, seats::ranked(&waiters, &holders, known.as_ref()))
@@ -223,7 +236,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
                     };
                     for u in ranked.into_iter().take(free) {
                         let next = plan.next(&u);
-                        match self::share::admission_for(&conf, &online, &starting, next) {
+                        match self::share::admission_for(&conf, seen, &online, &starting, next) {
                             Ok(()) => {
                                 plan.take(&u);
                                 starting.push((u.clone(), next));
@@ -237,8 +250,8 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
                     }
                     if order.is_empty() { said } else { Ok(()) }
                 }
-                self::network::State::Fail(e) => Err(format!("network: {e}")),
-                self::network::State::Unknown => Err("network: not checked yet".into()),
+                (self::network::State::Fail(e), _) => Err(format!("network: {e}")),
+                (self::network::State::Unknown, _) => Err("network: not checked yet".into()),
             }
         } else {
             Ok(())
@@ -355,7 +368,7 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .into_iter()
         .map(|x| x.0)
         .collect();
-    learn(p, t, &online, self::share::of_host(&conf).budget, out);
+    ended(t, &online);
     sweep(t, &online, out);
     if !maintenance(p) {
         shed(p, t, &conf, &online, out);
@@ -429,98 +442,23 @@ impl<'a> QueuePlan<'a> {
     }
 }
 
-/// How heavy each job is (job_sizes.rs): a job that starts gets what it is known to need written
-/// down for M1; while it runs its unit's most is kept; when it ends that is recorded.
-fn learn(p: &Paths, t: &mut Turns, online: &[String], budget: Option<u64>, out: &mut dyn Out) {
-    use self::job_sizes;
-    let mut book: Option<job_sizes::Book> = None;
-    let mut changed = false;
-    for u in online {
-        let Some(d) = self::share::unit_cgroup(u) else {
-            continue;
-        };
-        let busy = self::share::busy(&d);
-        let current = self::share::working_set(&d).unwrap_or(0);
-        if busy {
-            let r = t.running.entry(u.clone()).or_insert_with(|| {
-                let key = job_sizes::running_job(u).map(|j| job_sizes::key(u, &j));
-                let b = book.get_or_insert_with(|| job_sizes::load(&p.var_lib));
-                // what it is counted to need until it shows its size: its record, the same job
-                // under another name, its repository's most, or half the budget (job_sizes.rs)
-                let (need, from) = match (key.as_deref(), budget) {
-                    (Some(k), Some(bu)) => {
-                        let (n, s) = job_sizes::estimate(b, k, bu);
-                        (n, Some(s))
-                    }
-                    (Some(k), None) => (job_sizes::expected(b, k), None),
-                    // the job's name could not be read: its repository's most, or half
-                    (None, Some(bu)) => {
-                        let (n, s) = job_sizes::estimate(b, &job_sizes::key(u, ""), bu);
-                        (n, Some(s))
-                    }
-                    (None, None) => (0, None),
-                };
-                if need > 0 {
-                    let _ = fs::write(job_sizes::expect_file(u), need.to_string());
-                    out.line(&format!(
-                        "{u}: {} is counted as {:.1} GiB ({}); that room is kept for it",
-                        key.as_deref()
-                            .and_then(|k| k.split_once('\t'))
-                            .map_or("its job", |x| x.1),
-                        need as f64 / self::share::GIB as f64,
-                        from.map_or("its record".to_string(), |s| s.describe())
-                    ));
-                }
-                job_sizes::Running {
-                    key,
-                    peak: 0,
-                    series: crate::host::observe::series::Series::new(crate::host::uptime()),
-                }
-            });
-            r.peak = r.peak.max(current);
-            let now = crate::host::uptime();
-            if r.series.due(now)
-                && let Some(l) = crate::host::observe::series::look(&d)
-            {
-                r.series.add(now, l);
-            }
-        }
+/// The jobs that ended since the last fresh look (runyard-observe saw them busy, and no longer):
+/// what they leave in their unit is ended by [`sweep`]. Without a fresh look nothing is taken as
+/// ended.
+fn ended(t: &mut Turns, online: &[String]) {
+    let Some(seen) = t
+        .observed
+        .clone()
+        .and_then(|o| o.fresh(demand::now_epoch()))
+    else {
+        return;
+    };
+    let busy: BTreeSet<String> = online.iter().filter(|u| seen.busy(u)).cloned().collect();
+    let now = crate::host::uptime();
+    for u in t.was_busy.difference(&busy) {
+        t.leftover_since.insert(u.clone(), now);
     }
-    let ended: Vec<String> = t
-        .running
-        .keys()
-        .filter(|u| {
-            !online.contains(u)
-                || self::share::unit_cgroup(u).is_none_or(|d| !self::share::busy(&d))
-        })
-        .cloned()
-        .collect();
-    for u in ended {
-        let _ = fs::remove_file(job_sizes::expect_file(&u));
-        crate::host::clerk::job_link::forget(&u);
-        t.leftover_since.insert(u.clone(), crate::host::uptime());
-        if let Some(r) = t.running.remove(&u)
-            && let Some(k) = r.key
-            && r.peak > 0
-        {
-            if let Err(e) =
-                crate::host::observe::series::keep(&p.var_lib, &k, demand::now_epoch(), &r.series)
-            {
-                out.line(&format!("{u}: its job's series could not be kept: {e}"));
-            }
-            let b = book.get_or_insert_with(|| job_sizes::load(&p.var_lib));
-            job_sizes::record(b, &k, r.peak, demand::now_epoch().max(0) as u64);
-            changed = true;
-            out.line(&format!(
-                "{u}: {} used up to {:.1} GiB; kept for its next runs",
-                k.split_once('\t').map_or(k.as_str(), |x| x.1),
-                r.peak as f64 / self::share::GIB as f64
-            ));
-        }
-    }
-    if changed && let Some(b) = &book {
-        job_sizes::save(&p.var_lib, b);
-    }
+    t.was_busy = busy;
 }
 
 /// What a finished job left in its unit (processes in `job` that the listener did not start,
@@ -632,6 +570,8 @@ pub fn main(once: bool) -> i32 {
         }
         // what runyard-scout found out: a look too old counts as none (State::fresh)
         turns.demand = demand::load(&demand::state_path());
+        // what runyard-observe saw: a look too old gives no seat (Observation::fresh)
+        turns.observed = look::load(&look::path());
         // a ping after every stage: a missing ping means a stage that hangs
         step(&p, &mut turns, &mut out);
         alive();
@@ -657,6 +597,7 @@ fn alive() {
 ///   standby would stay offline: it is started again, and the journal says so.
 /// - runyard-scout: without it the demand and the network check grow old, and runyard-master
 ///   falls back to turns and, later, keeps runners offline. It is started again too.
+/// - runyard-observe: without it runyard-master gives no seat. It is started again too.
 pub fn revive(p: &Paths, out: &mut dyn Out) {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     if maintenance(p) {
@@ -672,6 +613,11 @@ pub fn revive(p: &Paths, out: &mut dyn Out) {
             "runyard-scout.service",
             true,
             "without it runyard-master knows no queued jobs and, after 15 minutes, no network check",
+        ),
+        (
+            "runyard-observe.service",
+            true,
+            "without it runyard-master gives no seat",
         ),
     ] {
         let installed = sys::capture("systemctl", &["is-enabled", unit]).ok;

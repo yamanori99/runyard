@@ -81,6 +81,7 @@ impl S {
     /// active, or inactive on standby.
     fn gate(&self, n: &str) -> Run {
         self.state(n, "activating");
+        self.observe(&[]);
         let r = self.s.run(BIN, &["host", "seat-check", &u(n)], &[]);
         self.state(n, if r.ok() { "active" } else { "inactive" });
         r
@@ -109,8 +110,20 @@ impl S {
         v.sort();
         v.join(" ")
     }
+    /// One look of runyard-observe at the stand-ins, as on a host before runyard-master's.
+    fn observe(&self, extra: &[(&str, &str)]) -> Run {
+        let r = self.s.run(BIN, &["host", "observe", "--once"], extra);
+        assert!(r.ok(), "{}", r.out);
+        r
+    }
+    /// runyard-observe's look, then runyard-master's: what both said.
     fn master(&self, extra: &[(&str, &str)]) -> Run {
-        self.s.run(BIN, &["host", "master", "--once"], extra)
+        let seen = self.observe(extra);
+        let m = self.s.run(BIN, &["host", "master", "--once"], extra);
+        Run {
+            code: m.code,
+            out: format!("{}{}", seen.out, m.out),
+        }
     }
     /// The verbs of start, stop and freeze in the log, in order.
     fn verbs(&self) -> String {
@@ -156,6 +169,51 @@ fn runyard_master_starts_a_runner_on_standby_when_a_seat_is_free() {
     assert!(s.gate("c-1").ok(), "the granted runner takes its seat");
     assert_eq!(s.seated(), "b-1 c-1");
     assert!(!s.standing_by("c-1"));
+}
+
+/// runyard-observe's look is an input like the demand (observe/look.rs): a seat is given only on
+/// a fresh one. Missing, or older than 10 s, no runner goes online and none takes a seat, and the
+/// journal says why; the runners online stay.
+#[test]
+fn no_seat_is_given_without_a_fresh_look_at_the_host() {
+    let s = S::new("unseen");
+    s.gate("a-1");
+    s.gate("b-1");
+    s.gate("c-1");
+    s.state("a-1", "inactive");
+    // the look runyard-observe left is a minute old
+    s.observe(&[]);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        - 60;
+    let mut old: serde_json::Value =
+        serde_json::from_str(&s.s.get("seats/observation.json")).unwrap_or_else(|e| panic!("{e}"));
+    old["at"] = at.into();
+    s.s.set("seats/observation.json", &old.to_string());
+    let r = s.s.run(BIN, &["host", "master", "--once"], &[]);
+    assert!(!s.logged(&format!("start {}", u("c-1"))), "{}", r.out);
+    assert!(
+        r.out.contains("observation: the last look is 6"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("is runyard-observe.service running?"),
+        "{}",
+        r.out
+    );
+    // none at all: the runner's own start is refused too
+    fs::remove_file(s.s.p("seats/observation.json")).unwrap_or_else(|e| panic!("{e}"));
+    s.state("c-1", "activating");
+    let r = s.s.run(BIN, &["host", "seat-check", &u("c-1")], &[]);
+    assert!(!r.ok(), "{}", r.out);
+    assert!(
+        r.out.contains("runyard-observe has written none"),
+        "{}",
+        r.out
+    );
+    assert_eq!(s.seated(), "b-1");
 }
 
 #[test]
@@ -515,6 +573,7 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
         ("RUNYARD_CGROUP_ROOT", cg.as_str()),
     ];
     for n in ["a-1", "b-1", "c-1", "d-1"] {
+        s.observe(&env);
         let r = s.s.run(BIN, &["host", "seat-check", &u(n)], &env);
         assert!(r.ok(), "{n}: {}", r.out);
         s.state(n, "active");
@@ -596,6 +655,7 @@ fn memory_is_still_shared_while_an_update_drains_the_runners() {
         ("RUNYARD_CGROUP_ROOT", cg.as_str()),
     ];
     for n in ["a-1", "b-1"] {
+        s.observe(&env);
         let r = s.s.run(BIN, &["host", "seat-check", &u(n)], &env);
         assert!(r.ok(), "{n}: {}", r.out);
         s.state(n, "active");
@@ -656,6 +716,7 @@ fn what_a_finished_job_left_behind_is_ended() {
         ("RUNYARD_CGROUP_ROOT", cg.as_str()),
         ("RUNYARD_LEFTOVER_GRACE", "0"),
         ("RUNYARD_MASTER_POLL", "0.2"),
+        ("RUNYARD_OBSERVE_POLL", "0.2"),
     ];
     assert!(s.gate("a-1").ok());
     s.s.set(&format!("cgroup-{}", u("a-1")), "/r/a-1");
@@ -686,6 +747,13 @@ fn what_a_finished_job_left_behind_is_ended() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap_or_else(|e| panic!("{e}"));
+    // runyard-observe beside it, as on a host: runyard-master sees the job end in its looks
+    let mut observe =
+        s.s.command(BIN, &["host", "observe"], &env)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
     std::thread::sleep(std::time::Duration::from_millis(1000));
     let _ = worker.kill();
     let _ = worker.wait();
@@ -699,6 +767,8 @@ fn what_a_finished_job_left_behind_is_ended() {
     let _ = std::process::Command::new("kill")
         .arg(master.id().to_string())
         .status();
+    let _ = observe.kill();
+    let _ = observe.wait();
     let o = master.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
     if ended.is_none() {
         let _ = left.kill();

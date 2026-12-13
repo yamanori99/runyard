@@ -533,8 +533,9 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         )
     };
     must(&format!(
-        "printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-scout.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-scout.service runyard-master.service",
+        "printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-observe.service && printf '{}' > /etc/systemd/system/runyard-scout.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-scout.service runyard-observe.service runyard-master.service",
         unit("master", "RUNYARD_SEAT_DWELL=5"),
+        unit("observe", ""),
         unit(
             "scout",
             &format!(
@@ -555,6 +556,14 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         })?;
         c.ok("runyard-scout checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
     }
+    // runyard-observe writes what it sees for runyard-master, with the time
+    wait_for("runyard-observe writes its look", 20, &mut || {
+        Ok(
+            must("cat /run/runyard-seats/observation.json 2>/dev/null || true")?
+                .contains("\"at\":"),
+        )
+    })?;
+    c.ok("runyard-observe writes its look at the runners and the host for runyard-master (observation.json)");
     // Type=notify and the watchdog: it said it is ready and pings; stuck (SIGSTOP), it is
     // stopped and started again by systemd without anyone looking
     wait_for("runyard-master pings the watchdog", 20, &mut || {

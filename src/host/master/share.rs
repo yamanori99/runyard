@@ -16,7 +16,9 @@
 //! root), with `systemctl set-property --runtime`: they follow the settings and the number of
 //! seats in effect at that moment and need no file per unit. A runner that is online keeps the
 //! share it got until it next takes a seat.
+use crate::host::observe::look::Observation;
 use crate::sys::{self, Conf};
+use runyard_scheduler::fresh::Fresh;
 use runyard_scheduler::memory as rule;
 pub use runyard_scheduler::memory::{
     GIB, Job, MIN_USEFUL, Memory, Share, compute, describe, parse_memory, properties,
@@ -179,13 +181,18 @@ pub fn observe(units: &[String]) -> Vec<Job> {
                 } else {
                     super::job_sizes::read_queue(u)
                 },
-                waiting: fs::read_to_string(d.join("memory.pressure"))
-                    .ok()
-                    .and_then(|t| rule::parse_pressure(&t))
-                    .is_some_and(|p| p >= rule::PRESSURE),
+                waiting: waiting(&d),
             })
         })
         .collect()
+}
+
+/// Do the tasks of this cgroup wait for memory (its memory pressure is high)?
+pub fn waiting(d: &Path) -> bool {
+    fs::read_to_string(d.join("memory.pressure"))
+        .ok()
+        .and_then(|t| rule::parse_pressure(&t))
+        .is_some_and(|p| p >= rule::PRESSURE)
 }
 
 /// Does a job run in this runner unit (its cgroup directory): is Runner.Worker there?
@@ -209,11 +216,11 @@ pub fn stopped_file(unit: &str) -> std::path::PathBuf {
     super::seats::dir().join(format!("stopped.{unit}"))
 }
 
-/// M1: may a runner go online now, given the online ones (`others`)? Ok when memory is not
-/// divided or cannot be read. Also the disk: the free space a job needs to start
+/// M1: may a runner go online now, given the online ones (`others`), on what runyard-observe saw
+/// last (only a fresh look gets here)? Ok when memory is not divided or was not read. Also the disk: the free space a job needs to start
 /// (runyard_scheduler::disk).
-pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
-    admission_for(conf, others, &[], 0)
+pub fn admission(conf: &Conf, seen: &Fresh<Observation>, others: &[String]) -> Result<(), String> {
+    admission_for(conf, seen, others, &[], 0)
 }
 
 /// M1 with method E: may a runner whose next job is expected to need `next` go online, given
@@ -221,18 +228,20 @@ pub fn admission(conf: &Conf, others: &[String]) -> Result<(), String> {
 /// with what its next job is expected to need? A share at least is counted for each.
 pub fn admission_for(
     conf: &Conf,
+    seen: &Fresh<Observation>,
     others: &[String],
     starting: &[(String, u64)],
     next: u64,
 ) -> Result<(), String> {
-    if let Some((free, _)) = crate::sys::disk_space(std::path::Path::new(&conf.runner_root())) {
+    if let Some(free) = seen.disk_free {
         runyard_scheduler::disk::admit(free, conf.min_free_gib())?;
     }
     let s = of_host(conf);
-    let (Some(share), Some(budget), Some(avail)) = (s.memory, s.budget, memory_available()) else {
+    let (Some(share), Some(budget), Some(avail)) = (s.memory, s.budget, seen.memory_available)
+    else {
         return Ok(());
     };
-    let mut jobs = observe(others);
+    let mut jobs = seen.jobs(others);
     jobs.extend(starting.iter().map(|(u, w)| Job {
         unit: u.clone(),
         current: 0,
