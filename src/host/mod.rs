@@ -15,7 +15,7 @@ pub mod update;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Test mode: only when RUNYARD_TESTING=1 *and* this program does not run from an installed
@@ -172,8 +172,47 @@ pub fn uptime() -> f64 {
 
 // ---- output ---------------------------------------------------------------------------------
 
+/// This process writes events (JSON lines) for the machine that runs sync, not text.
+static EVENTS: AtomicBool = AtomicBool::new(false);
+
+pub fn write_events() {
+    EVENTS.store(true, Ordering::SeqCst);
+}
+
+pub fn writes_events() -> bool {
+    EVENTS.load(Ordering::SeqCst)
+}
+
+/// An event, or for a person its line.
+pub fn tell(e: crate::report::Event) {
+    if writes_events() {
+        crate::report::Report::json_stdout().emit(e);
+    } else {
+        let mut buf: Vec<u8> = vec![];
+        {
+            let mut r = crate::report::Report::new(
+                crate::report::Form::Human { verbose: true },
+                crate::ui::Style::detect(),
+                0,
+                Box::new(&mut buf),
+            );
+            r.emit(e);
+        }
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(&buf);
+        let _ = o.flush();
+    }
+}
+
 /// Print a line; a terminal that has gone away is not an error (the log keeps everything).
+/// Writing events, the line is a step's own output (and an empty one is left out).
 pub fn say(s: &str) {
+    if writes_events() {
+        if !s.trim().is_empty() {
+            tell(crate::report::Event::Output { text: s.into() });
+        }
+        return;
+    }
     let mut o = std::io::stdout().lock();
     let _ = writeln!(o, "{s}");
     let _ = o.flush();

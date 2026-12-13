@@ -652,6 +652,8 @@ pub struct HostState {
     pub follow_last: Option<String>,
     /// Its program has `host install` (a build sent from here is installed by it).
     pub can_install: bool,
+    /// Its sync writes events (JSON lines) that this machine lays out.
+    pub events: bool,
     /// Every repository the host has served (owner/repo, lower case).
     pub served: BTreeSet<String>,
     /// The repositories whose jobs warn that their README lacks the keep-private badge; None:
@@ -706,6 +708,7 @@ if systemctl is-active -q runyard-sync.service 2>/dev/null; then
 fi
 echo "RUNYARD-FOLLOW $(head -c 2000 /var/lib/runyard/follow/last 2>/dev/null | tr -d '\n')"
 if runyard host install --help >/dev/null 2>&1; then echo RUNYARD-INSTALL; fi
+if runyard host sync-follow --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-EVENTS; fi
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo RUNYARD-CONF
@@ -752,6 +755,8 @@ pub fn parse_state(text: &str) -> HostState {
             st.unbadged = Some(t.split_whitespace().map(str::to_ascii_lowercase).collect());
         } else if line == "RUNYARD-INSTALL" {
             st.can_install = true;
+        } else if line == "RUNYARD-EVENTS" {
+            st.events = true;
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
         } else if line == "RUNYARD-CONF" {
@@ -1483,9 +1488,8 @@ fn control(o: &Opts) -> Result<i32, String> {
     let (_, fleet, _) = load(o)?;
     let mut code = 0;
     for h in chosen(&fleet, o) {
-        let prog = read_state(&h.name)
-            .map(|s| s.program())
-            .unwrap_or("runyard");
+        let state = read_state(&h.name);
+        let prog = state.as_ref().map(|s| s.program()).unwrap_or("runyard");
         let cmd = if o.cancel {
             format!("sudo {prog} host sync-cancel")
         } else {
@@ -1493,7 +1497,10 @@ fn control(o: &Opts) -> Result<i32, String> {
         };
         println!();
         println!("{}", Style::detect().bold(&h.name));
-        let st = Interactive::ssh(&h.name, &cmd).status()?;
+        let st = match &state {
+            Ok(s) if !o.cancel => follow_sync(&h.name, s, &mut Report::stdout(o.verbose))?,
+            _ => Interactive::ssh(&h.name, &cmd).status()?,
+        };
         if !st.success() {
             code = 1;
         }
@@ -2036,8 +2043,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
     for l in &started {
-        let cmd = format!("{} host sync-follow", l.state.program());
-        let s = Interactive::ssh(&l.spec.name, &cmd).status()?;
+        rp.flush();
+        let s = follow_sync(&l.spec.name, &l.state, &mut rp)?;
         let made = made(l, l.plan.steps.len());
         results.push(match s.code() {
             Some(0) => (l.spec.name.clone(), Outcome::Done, made),
@@ -2281,6 +2288,8 @@ fn start_host(
         steps,
         wait_timeout,
         received: 0,
+        // a host updated in this sync is newer still; one of before gets text
+        events: l.state.events,
     };
     let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
     let path = remote::upload_private(host, &text)?;
@@ -2334,6 +2343,24 @@ fn start_host(
         )),
         _ => Err("the sync could not be started there (see above); nothing was changed".into()),
     }
+}
+
+/// Show the sync that runs on `host` to its end: its events laid out here, as this machine's own
+/// (a host of before writes text, shown as it is). Closing the view (Ctrl-C) leaves it running.
+fn follow_sync(
+    host: &str,
+    s: &HostState,
+    rp: &mut Report,
+) -> Result<std::process::ExitStatus, String> {
+    if !s.events {
+        let cmd = format!("{} host sync-follow", s.program());
+        return Interactive::ssh(host, &cmd).status();
+    }
+    let cmd = format!("{} host sync-follow --events", s.program());
+    let mut relay = crate::report::Relay::default();
+    let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
+    relay.end(rp);
+    Ok(st)
 }
 
 fn print_host(rp: &mut Report, h: &HostSpec, s: &HostState, p: &HostPlan) {
@@ -3170,6 +3197,28 @@ name = "other/old"
         assert!(
             !parse_state("RUNYARD-VERSION runyard 0.20.0 (abc1234)\nRUNYARD-CONF\n").can_install
         );
+    }
+
+    #[test]
+    fn a_host_says_whether_its_sync_writes_events() {
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.22.0-DEV.30 (abc1234)\nRUNYARD-INSTALL\nRUNYARD-EVENTS\nRUNYARD-CONF\n",
+        );
+        assert!(st.events);
+        // one of before is sent a job without the field, which it would refuse
+        assert!(
+            !parse_state(
+                "RUNYARD-VERSION runyard 0.21.1 (abc1234)\nRUNYARD-INSTALL\nRUNYARD-CONF\n"
+            )
+            .events
+        );
+        let job = crate::host::sync_job::Job {
+            steps: vec![],
+            wait_timeout: 60,
+            received: 0,
+            events: false,
+        };
+        assert!(!serde_json::to_string(&job).unwrap().contains("events"));
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! /var/lib/runyard/deregister for the next sync to delete on GitHub with gh.
 
 use super::{Paths, say};
+use crate::report::Event;
 use crate::sys;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -74,6 +75,10 @@ pub struct Job {
     /// When the host received the job (set by sync-start).
     #[serde(default)]
     pub received: i64,
+    /// Write events (JSON lines) for the machine that runs sync, which lays them out. Sent only
+    /// to a host that says it can (RUNYARD-EVENTS): one of before refuses the job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub events: bool,
 }
 
 impl JobStep {
@@ -379,19 +384,31 @@ pub fn start(file: &Path, follow: bool) -> i32 {
             }
         ));
     }
-    if follow { follow_here(&host) } else { 0 }
+    if follow { follow_here(&host, false) } else { 0 }
 }
 
-fn follow_here(host: &str) -> i32 {
+/// `events`: the sync's events as they are; else laid out for a person here.
+fn follow_here(host: &str, events: bool) -> i32 {
     let sp = paths();
-    match crate::host::update::run_update::follow_unit(
-        UNIT,
-        &sp.out,
-        0,
-        &format!(
-            "view closed; the sync continues on {host}. Watch: runyard sync --host {host} --watch   Result: runyard status --host {host}"
-        ),
-    ) {
+    let closed = format!(
+        "view closed; the sync continues on {host}. Watch: runyard sync --host {host} --watch   Result: runyard status --host {host}"
+    );
+    let res = if events {
+        crate::host::update::run_update::follow_unit(UNIT, &sp.out, 0, &closed)
+    } else {
+        let mut rp = crate::report::Report::stdout(false);
+        let mut relay = crate::report::Relay::default();
+        let r = crate::host::update::run_update::follow_unit_with(UNIT, &sp.out, 0, &mut |b| {
+            relay.feed(&mut rp, b)
+        });
+        relay.end(&mut rp);
+        if r.is_err() {
+            say("");
+            say(&closed);
+        }
+        r
+    };
+    match res {
         Ok(()) => last_rc(&sp),
         Err(c) => c,
     }
@@ -405,7 +422,7 @@ fn last_rc(sp: &SyncPaths) -> i32 {
 }
 
 /// `host sync-follow`.
-pub fn follow() -> i32 {
+pub fn follow(events: bool) -> i32 {
     let host = super::hostname();
     // runyard is installed before the sync's job starts: that comes first
     if let Some(c) = crate::host::update::channel::follow_running()
@@ -414,14 +431,21 @@ pub fn follow() -> i32 {
         return c;
     }
     if running() {
-        return follow_here(&host);
+        return follow_here(&host, events);
     }
     // ended before this look (a short one): what it did, then how it ended
     let sp = paths();
-    if let Ok(out) = fs::read_to_string(&sp.out)
-        && !out.trim().is_empty()
+    if let Ok(out) = fs::read(&sp.out)
+        && !out.trim_ascii().is_empty()
     {
-        print!("{out}");
+        if events {
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), &out);
+        } else {
+            let mut rp = crate::report::Report::stdout(false);
+            let mut relay = crate::report::Relay::default();
+            relay.feed(&mut rp, &out);
+            relay.end(&mut rp);
+        }
     }
     match summary() {
         Some(s) => say(&format!("{host}: {s}")),
@@ -486,9 +510,29 @@ fn step_cmd(args: &[&str]) -> Command {
 }
 
 /// Run a step's command to its end, also after a signal (a registration is not cut off);
-/// its output goes to ours. The exit code, or None if it could not run.
+/// its output goes to ours (writing events: each of its lines as the step's output). The exit
+/// code, or None if it could not run.
 fn run_step(args: &[&str]) -> Option<i32> {
-    let mut child = step_cmd(args).spawn().ok()?;
+    let mut cmd = step_cmd(args);
+    if super::writes_events() {
+        let (reader, writer) = std::io::pipe().ok()?;
+        cmd.stdout(writer.try_clone().ok()?).stderr(writer);
+        let mut child = cmd.spawn().ok()?;
+        // the pipe ends when the program (and what it left running) has closed it
+        drop(cmd);
+        for line in std::io::BufRead::lines(std::io::BufReader::new(reader)).map_while(Result::ok) {
+            match serde_json::from_str::<Event>(&line) {
+                Ok(e) => super::tell(e),
+                Err(_) => say(&line),
+            }
+        }
+        return wait_through_signals(&mut child);
+    }
+    let mut child = cmd.spawn().ok()?;
+    wait_through_signals(&mut child)
+}
+
+fn wait_through_signals(child: &mut std::process::Child) -> Option<i32> {
     loop {
         match child.try_wait() {
             Ok(Some(st)) => return Some(st.code().unwrap_or(1)),
@@ -519,12 +563,21 @@ pub fn run(file: &Path) -> i32 {
             return 1;
         }
     };
-    say(&format!(
-        "runyard sync on {} at {}: {} step(s)",
+    if job.events {
+        super::write_events();
+    }
+    let events = job.events;
+    let started = format!(
+        "runyard sync on {} at {}: {}",
         super::hostname(),
         super::now_utc("%Y-%m-%d %H:%M:%S UTC"),
-        job.steps.len()
-    ));
+        crate::report::count(job.steps.len(), "step", "steps")
+    );
+    if events {
+        super::tell(Event::Detail { text: started });
+    } else {
+        say(&started);
+    }
     let total = job.steps.len();
     let mut failed: Vec<String> = vec![];
     // repositories whose runners could not be added: their old runners are kept
@@ -536,8 +589,14 @@ pub fn run(file: &Path) -> i32 {
             break;
         }
         let what = step.describe();
-        say("");
-        say(&format!("==> [{}/{total}] {what}", i + 1));
+        if events {
+            super::tell(Event::Step {
+                text: format!("[{}/{total}] {what}", i + 1),
+            });
+        } else {
+            say("");
+            say(&format!("==> [{}/{total}] {what}", i + 1));
+        }
         set_state(&sp, &format!("step {}/{total}: {what}", i + 1));
         let ok = match step {
             JobStep::Config { key, value } => run_step(&["config", "set", key, value]) == Some(0),
@@ -615,6 +674,13 @@ pub fn run(file: &Path) -> i32 {
                 st.is_some_and(|s| s.success())
             }
         };
+        if events {
+            super::tell(if ok {
+                Event::Ok { text: what.clone() }
+            } else {
+                Event::Fail { text: what.clone() }
+            });
+        }
         if !ok {
             failed.push(what);
         }
@@ -632,7 +698,19 @@ pub fn run(file: &Path) -> i32 {
             format!("{} step(s) failed: {}", failed.len(), failed.join("; ")),
         )
     };
-    say(&format!("sync {text}"));
+    if events {
+        // how each step ended is said; the machine that runs sync says how the sync did
+        super::tell(match rc {
+            130 => Event::Warn {
+                text: "sync cancelled".into(),
+            },
+            _ => Event::Detail {
+                text: format!("sync {text}"),
+            },
+        });
+    } else {
+        say(&format!("sync {text}"));
+    }
     finish(&sp, rc, &text);
     rc
 }
@@ -677,10 +755,16 @@ fn remove(
             Some(0) => return Ok(()),
             Some(crate::cli::admin::KEPT_BUSY) => {
                 if !said {
-                    say(&format!(
+                    let text = format!(
                         "{inst} is running a job; it is removed when the job has ended (waiting at most {} min)",
                         job.wait_timeout / 60
-                    ));
+                    );
+                    // said at once, while the step waits
+                    if job.events {
+                        super::tell(Event::Aside { text });
+                    } else {
+                        say(&text);
+                    }
                     said = true;
                 }
                 set_state(

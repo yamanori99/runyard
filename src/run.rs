@@ -174,6 +174,29 @@ impl Interactive {
             .status()
             .map_err(|e| format!("cannot run {what}: {e}"))
     }
+
+    /// Its output in pieces as they come, to `f` (your keys still reach it, its errors your
+    /// terminal): over `ssh -t`, a prompt there comes as a piece too.
+    pub fn each_piece(mut self, mut f: impl FnMut(&[u8])) -> Result<ExitStatus, String> {
+        let what = self.what.clone();
+        let mut child = self
+            .cmd
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run {what}: {e}"))?;
+        if let Some(mut out) = child.stdout.take() {
+            let mut buf = [0u8; 4096];
+            loop {
+                match std::io::Read::read(&mut out, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => f(buf.get(..n).unwrap_or_default()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        child.wait().map_err(|e| format!("{what}: {e}"))
+    }
 }
 
 #[cfg(test)]

@@ -7,8 +7,9 @@
 //! shown once for all the repositories that need it, numbers agree with their nouns, and long
 //! lines are wrapped on a terminal. `--verbose` shows every event as it is.
 //!
-//! The same events can be written as JSON lines (one object a line), which is how a host will
-//! tell this machine what it does (output-design, stage 2).
+//! The same events can be written as JSON lines (one object a line): that is how a host tells
+//! this machine what a sync does there, and [`Relay`] lays them out here like this machine's own.
+//! A line that is not an event (a host of before, a password prompt) is shown as it is.
 
 use crate::ui::Style;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,14 @@ pub enum Event {
     Aside {
         text: String,
     },
+    /// A step begins (shown with --verbose; its end is an Ok or a Fail).
+    Step {
+        text: String,
+    },
+    /// A line a step's program wrote itself: shown with --verbose, or when its section failed.
+    Output {
+        text: String,
+    },
     /// The last line: whether things are as declared, and what to do if not.
     Verdict {
         ok: bool,
@@ -94,9 +103,7 @@ pub enum Event {
 pub enum Form {
     /// For a person: grouped, coloured and wrapped as the style says.
     Human { verbose: bool },
-    /// One JSON object a line, as it is. A host is to write its events this way for the machine
-    /// that runs sync (output-design, stage 2); until then only the tests write it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// One JSON object a line, as it is: how a host tells the machine that runs sync.
     Json,
 }
 
@@ -111,6 +118,19 @@ pub struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
+    /// To stdout as JSON lines.
+    pub fn json_stdout() -> Report<'static> {
+        Report::new(
+            Form::Json,
+            Style {
+                color: false,
+                unicode: false,
+            },
+            0,
+            Box::new(std::io::stdout()),
+        )
+    }
+
     /// To stdout, for a person, as this terminal allows.
     pub fn stdout(verbose: bool) -> Report<'static> {
         let st = Style::detect();
@@ -144,6 +164,7 @@ impl<'a> Report<'a> {
             Form::Json => {
                 if let Ok(line) = serde_json::to_string(&e) {
                     let _ = writeln!(self.out, "{line}");
+                    let _ = self.out.flush();
                 }
             }
             Form::Human { .. } => {
@@ -235,7 +256,17 @@ impl<'a> Report<'a> {
         let mut said_runners = false;
         let mut said_vars: Vec<&str> = vec![];
         let mut said_notes: Vec<(&str, &Option<String>)> = vec![];
+        // a program's own lines are kept out of the way unless something failed
+        let failed = events.iter().any(|e| matches!(e, Event::Fail { .. }));
+        // a step's lines go under the line that says how it ended
+        let mut output: Vec<String> = vec![];
         for e in events {
+            if !matches!(e, Event::Output { .. }) && !matches!(e, Event::Step { .. }) {
+                let ends = matches!(e, Event::Ok { .. } | Event::Fail { .. });
+                if !ends {
+                    lines.append(&mut output);
+                }
+            }
             match e {
                 Event::Heading { title, detail } => {
                     if self.started {
@@ -313,12 +344,18 @@ impl<'a> Report<'a> {
                 Event::Plan { verb, text } => {
                     lines.push(format!("  {verb:<7} {text}"));
                 }
-                Event::Ok { text } => lines.push(mark_ok(st, text)),
+                Event::Ok { text } => {
+                    lines.push(mark_ok(st, text));
+                    lines.append(&mut output);
+                }
                 Event::Warn { text } => lines.push(format!("  {} {text}", st.yellow("!"))),
-                Event::Fail { text } => lines.push(format!(
-                    "  {} {text}",
-                    st.red(if st.unicode { "✗" } else { "XX" })
-                )),
+                Event::Fail { text } => {
+                    lines.push(format!(
+                        "  {} {text}",
+                        st.red(if st.unicode { "✗" } else { "XX" })
+                    ));
+                    lines.append(&mut output);
+                }
                 Event::Note { text, paste, .. } => {
                     if said_notes.contains(&(text.as_str(), paste)) {
                         continue;
@@ -347,6 +384,17 @@ impl<'a> Report<'a> {
                     }
                 }
                 Event::Aside { text } => lines.push(format!("  {}", st.dim(text))),
+                Event::Step { text } => {
+                    if verbose {
+                        lines.push(format!("  {}", st.dim(&format!("... {text}"))));
+                    }
+                }
+                Event::Output { text } => {
+                    if verbose || failed {
+                        // as the program wrote it: not wrapped again
+                        output.push(format!("\u{0}      {}", st.dim(text)));
+                    }
+                }
                 Event::Verdict { ok, text, next } => {
                     // ✓ and ✗ always: the last line is read alone, also in a log
                     lines.push(String::new());
@@ -358,6 +406,7 @@ impl<'a> Report<'a> {
                 }
             }
         }
+        lines.append(&mut output);
         let mut text = String::new();
         for l in lines {
             if let Some(raw) = l.strip_prefix('\u{0}') {
@@ -371,6 +420,65 @@ impl<'a> Report<'a> {
             }
         }
         text
+    }
+}
+
+/// A host's output as it comes (bytes, in pieces): its event lines go to the report, which lays
+/// them out as it does this machine's own; anything else is written as it is, at once (a prompt
+/// has no newline yet). A section ends, and is shown, when a step ends or something is said.
+#[derive(Default)]
+pub struct Relay {
+    rest: Vec<u8>,
+}
+
+impl Relay {
+    pub fn feed(&mut self, rp: &mut Report, bytes: &[u8]) {
+        self.rest.extend_from_slice(bytes);
+        while let Some(i) = self.rest.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.rest.drain(..=i).collect();
+            self.line(rp, &line);
+        }
+        // a part of a line that is not an event: a prompt that waits for an answer
+        if !self.rest.is_empty() && !self.rest.starts_with(b"{") {
+            let part = std::mem::take(&mut self.rest);
+            rp.flush();
+            rp.raw(&part);
+        }
+    }
+
+    /// The end of the output: what is left, and the last section.
+    pub fn end(&mut self, rp: &mut Report) {
+        let rest = std::mem::take(&mut self.rest);
+        if !rest.is_empty() {
+            self.line(rp, &rest);
+        }
+        rp.flush();
+    }
+
+    fn line(&mut self, rp: &mut Report, line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        let text = text.trim_end_matches(['\n', '\r']);
+        match serde_json::from_str::<Event>(text) {
+            Ok(e) => {
+                let ends = !matches!(e, Event::Output { .. } | Event::Step { .. });
+                rp.emit(e);
+                if ends {
+                    rp.flush();
+                }
+            }
+            Err(_) => {
+                rp.flush();
+                rp.raw(format!("{text}\n").as_bytes());
+            }
+        }
+    }
+}
+
+impl Report<'_> {
+    /// Bytes written as they are (after what is held).
+    pub fn raw(&mut self, bytes: &[u8]) {
+        let _ = self.out.write_all(bytes);
+        let _ = self.out.flush();
     }
 }
 
@@ -571,6 +679,40 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(back, plan_of_one_host());
+    }
+
+    #[test]
+    fn a_hosts_events_are_laid_out_here_and_its_text_shown_as_it_is() {
+        let mut buf: Vec<u8> = vec![];
+        {
+            let mut r = Report::new(
+                Form::Human { verbose: false },
+                Style {
+                    color: false,
+                    unicode: true,
+                },
+                0,
+                Box::new(&mut buf),
+            );
+            let mut relay = Relay::default();
+            // a prompt (no newline yet), then events in pieces, as over ssh -t (CR LF)
+            for piece in [
+                "[sudo] password for ops: ".as_bytes(),
+                b"\r\nsync started on host-a (2 steps)\r\n{\"event\":\"step\",\"te",
+                b"xt\":\"[1/2] config set a 1\"}\r\n{\"event\":\"output\",\"text\":\"set\"}\r\n",
+                b"{\"event\":\"ok\",\"text\":\"config set a 1\"}\r\n",
+                b"{\"event\":\"output\",\"text\":\"cannot register\"}\r\n",
+                b"{\"event\":\"fail\",\"text\":\"add o/r\"}\r\n",
+                b"{\"event\":\"detail\",\"text\":\"sync 1 step(s) failed\"}",
+            ] {
+                relay.feed(&mut r, piece);
+            }
+            relay.end(&mut r);
+        }
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "[sudo] password for ops: \nsync started on host-a (2 steps)\n  ✓ config set a 1\n  ✗ add o/r\n      cannot register\n"
+        );
     }
 
     #[test]
