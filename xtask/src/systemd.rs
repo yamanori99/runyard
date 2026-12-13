@@ -1105,7 +1105,7 @@ fn names(c: &mut Check) -> R<()> {
     let cg = cg.trim().to_string();
     let hook_in = |what: &str, inside: bool| {
         sh(&format!(
-            "{}cd {home} && exec runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1",
+            "printf '{{\"repository\": {{\"full_name\": \"acme/Delta.jl\", \"private\": true}}}}' > /tmp/private.json && chmod 644 /tmp/private.json && {}cd {home} && exec runuser -u {user} -- env -i HOME={home} PATH=/usr/bin:/bin GITHUB_REPOSITORY=acme/Delta.jl GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH=/tmp/private.json GITHUB_JOB=test GITHUB_RUN_ID=1 /usr/local/bin/runyard hook {what} 2>&1",
             if inside {
                 format!("echo $$ > /sys/fs/cgroup{cg}/listener/cgroup.procs && ")
             } else {

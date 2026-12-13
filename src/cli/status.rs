@@ -439,6 +439,9 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         ) {
             println!("{}", st.red(&format!("organization runners: {o}")));
         }
+        if let Some(o) = crate::host::master::demand::public_summary(d.as_ref()) {
+            println!("{}", st.red(&o));
+        }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
             &host.p("/var/lib/runyard/token-expiry"),
             crate::host::master::demand::now_epoch(),
