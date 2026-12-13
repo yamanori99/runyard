@@ -139,6 +139,10 @@ pub fn window_at(pl: &Plan, now: i64) -> Option<(String, i64, i64)> {
     None
 }
 
+pub fn epoch_now() -> i64 {
+    now()
+}
+
 fn now() -> i64 {
     super::test_env("RUNYARD_TEST_NOW")
         .and_then(|v| v.parse().ok())
@@ -328,7 +332,7 @@ pub fn main(o: Opts) -> i32 {
         // check (they do not run while it does).
         if !busy(&p)
             && matches!(
-                super::follow::run(&p, &conf, &id, &mut |l| say(l)),
+                super::follow::run(&p, &conf, &id, Some(end), &mut |l| say(l)),
                 super::follow::Outcome::Started
             )
         {

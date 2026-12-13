@@ -280,11 +280,36 @@ pub enum Outcome {
 
 /// The look of the OS maintenance window `window` (once per window, unless GitHub could not be
 /// asked). `say` reports each line (the journal and the window's log).
-pub fn run(p: &Paths, conf: &sys::Conf, window: &str, say: &mut dyn FnMut(&str)) -> Outcome {
+pub fn run(
+    p: &Paths,
+    conf: &sys::Conf,
+    window: &str,
+    until: Option<i64>,
+    say: &mut dyn FnMut(&str),
+) -> Outcome {
     let ch = Channel::of(conf);
     if ch == Channel::Off || done_in(p, window) {
         return Outcome::Stay;
     }
+    // how long the update may wait for running jobs: the rest of the window, less the time the
+    // switch takes (none given: the update's own default, an hour)
+    let job_wait = match until.map(|u| job_wait(u, super::osupdate::epoch_now())) {
+        Some(None) => {
+            say(&format!(
+                "follow {}: too little of the window left to wait for jobs; the next window looks again",
+                ch.name()
+            ));
+            record(
+                p,
+                "skipped",
+                "too little of the window left; the next window looks again",
+            );
+            mark_done(p, window);
+            return Outcome::Stay;
+        }
+        Some(Some(s)) => Some(s),
+        None => None,
+    };
     let Some(cur) = Current::this_program() else {
         return Outcome::Stay;
     };
@@ -310,7 +335,7 @@ pub fn run(p: &Paths, conf: &sys::Conf, window: &str, say: &mut dyn FnMut(&str))
         cur.version,
         dist::short(&cur.commit)
     ));
-    match install(p, &build, &cur, say) {
+    match install(p, &build, &cur, job_wait, say) {
         Ok(()) => {
             record(p, "started", &format!("installing {}", build.token()));
             mark_done(p, window);
@@ -333,6 +358,7 @@ fn install(
     p: &Paths,
     build: &Build,
     cur: &Current,
+    job_wait: Option<u64>,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let token = gh_token()?;
@@ -376,7 +402,12 @@ fn install(
     })();
     let _ = fs::remove_dir_all(&inbox);
     let program = staged?;
-    let o = sys::capture(&program, &["host", "update", "--detach"]);
+    let wait = job_wait.map(|s| s.to_string());
+    let mut args = vec!["host", "update", "--detach"];
+    if let Some(w) = wait.as_deref() {
+        args.extend(["--drain-timeout", w]);
+    }
+    let o = sys::capture(&program, &args);
     for l in o.stdout.lines().chain(o.stderr.lines()) {
         say(&format!("  {l}"));
     }
@@ -389,6 +420,33 @@ fn install(
     } else {
         Err("could not start the update".into())
     }
+}
+
+/// The time the switch to a new build and the start of the runners take after the drain, kept
+/// free at the end of a window.
+pub const SWITCH_SECS: i64 = 15 * 60;
+/// Less than this to wait for jobs is not worth starting an update for.
+pub const MIN_WAIT_SECS: i64 = 10 * 60;
+
+/// How long an update started at `now` in a window ending at `until` may wait for running jobs:
+/// the rest of the window less [`SWITCH_SECS`]; None when that is under [`MIN_WAIT_SECS`].
+pub fn job_wait(until: i64, now: i64) -> Option<u64> {
+    let left = until - now - SWITCH_SECS;
+    (left >= MIN_WAIT_SECS).then_some(left as u64)
+}
+
+/// Does the build of `detail` ("installing <token>") run now? None: the detail names none.
+pub fn installed(detail: &str, cur: &Current) -> Option<bool> {
+    let token = detail
+        .strip_prefix("installing ")?
+        .split_whitespace()
+        .next()?;
+    Some(match token.split_once('@') {
+        Some((_, c)) => cur.commit.starts_with(c) || c.starts_with(&cur.commit),
+        None => {
+            semver::Version::parse(token.trim_start_matches('v')).is_ok_and(|v| v == cur.version)
+        }
+    })
 }
 
 /// One line for status and doctor, and whether it needs a look.
@@ -418,6 +476,21 @@ pub fn summary(p: &Paths, conf: &sys::Conf) -> (String, bool) {
             format!("{what}, installed by this host in its OS maintenance window (not looked yet)"),
             false,
         ),
+        // an update it started that is not running and did not take: a job ran past the wait,
+        // or the update failed; the next window tries again
+        Some((t, r, d))
+            if r == "started"
+                && !super::osupdate::busy(p)
+                && Current::this_program().is_some_and(|c| installed(&d, &c) == Some(false)) =>
+        {
+            (
+                format!(
+                    "{what}, installed by this host in its OS maintenance window; last look {t}: {d}, but it did not take (a job ran past the wait, or the update failed; log: {}); the next window tries again",
+                    p.update_out.display()
+                ),
+                true,
+            )
+        }
         Some((t, r, d)) => (
             format!(
                 "{what}, installed by this host in its OS maintenance window; last look {t}: {d}"
@@ -457,7 +530,9 @@ pub fn now() -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    match run(&p, &conf, &format!("now-{secs}"), &mut |l| println!("{l}")) {
+    match run(&p, &conf, &format!("now-{secs}"), None, &mut |l| {
+        println!("{l}")
+    }) {
         Outcome::Started => 0,
         Outcome::Stay => match last(&p) {
             Some((_, r, _)) if r == "failed" => 1,
@@ -475,6 +550,29 @@ mod tests {
             version: semver::Version::parse(v).unwrap_or_else(|_| semver::Version::new(0, 0, 0)),
             commit: "a".repeat(40),
         }
+    }
+
+    #[test]
+    fn the_update_waits_for_jobs_until_the_window_ends() {
+        // a window of 3 hours, looked at its start: 2 h 45 min for jobs, 15 min for the switch
+        assert_eq!(job_wait(3 * 3600, 0), Some(2 * 3600 + 45 * 60));
+        // 25 minutes left: 10 to wait; less than that is not worth it
+        assert_eq!(job_wait(25 * 60, 0), Some(600));
+        assert_eq!(job_wait(24 * 60, 0), None);
+        assert_eq!(job_wait(0, 100), None);
+    }
+
+    #[test]
+    fn an_update_that_did_not_take_is_told_apart() {
+        let c = Current {
+            version: semver::Version::new(0, 21, 0),
+            commit: "2c36742c98e131ef46143d88b2477978e11e6267".into(),
+        };
+        assert_eq!(installed("installing v0.21.0", &c), Some(true));
+        assert_eq!(installed("installing v0.22.0", &c), Some(false));
+        assert_eq!(installed("installing dev@2c36742c98e1", &c), Some(true));
+        assert_eq!(installed("installing dev@ec2195ca4114", &c), Some(false));
+        assert_eq!(installed("up to date", &c), None);
     }
 
     #[test]
