@@ -2,7 +2,9 @@
 
 All notable changes to runyard, as a user sees them. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a breaking change raises the minor version). The details are in the pull requests named under each release.
 
-To upgrade to any release: `runyard update`, then `runyard update --host <host>`. Extra steps are listed under the release.
+To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps are listed under the release.
+
+## [Unreleased]
 
 ## [0.20.0] - 2026-12-13
 
