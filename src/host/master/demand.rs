@@ -470,12 +470,19 @@ pub fn need_of(api: &dyn Api, s: &Served, now: i64) -> Result<Need, ApiError> {
                 if let Some(n) = j.get("name").and_then(|x| x.as_str()) {
                     need.names.push(n.to_string());
                 }
-                if let Some(t) = j
+                let waited = j
                     .get("created_at")
                     .and_then(|x| x.as_str())
                     .and_then(epoch_of)
-                {
-                    need.oldest = need.oldest.max(now.saturating_sub(t).max(0) as u64);
+                    .map(|t| now.saturating_sub(t).max(0) as u64);
+                if let Some(w) = waited {
+                    need.oldest = need.oldest.max(w);
+                }
+                if let Some(u) = j.get("html_url").and_then(|x| x.as_str()) {
+                    need.jobs.push(runyard_scheduler::seats::Queued {
+                        url: u.to_string(),
+                        waited: waited.unwrap_or(0),
+                    });
                 }
             } else if labels.iter().any(|l| l.eq_ignore_ascii_case("self-hosted")) {
                 need.other_labels += 1;
@@ -1119,7 +1126,7 @@ mod tests {
         answers.insert(
             "/repos/acme/paper/actions/runs/7/jobs?filter=latest&per_page=100".to_string(),
             Ok(serde_json::json!({"jobs": [
-                {"status": "queued", "name": "build", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-12-11T10:00:00Z"},
+                {"status": "queued", "name": "build", "html_url": "https://github.com/acme/paper/actions/runs/7/job/70", "labels": ["self-hosted", "Linux", "X64", "lab"], "created_at": "2026-12-11T10:00:00Z"},
                 {"status": "queued", "labels": ["self-hosted", "gpu"], "created_at": "2026-12-11T10:00:00Z"},
                 {"status": "queued", "labels": ["ubuntu-latest"], "created_at": "2026-12-11T10:00:00Z"}
             ]})),
@@ -1144,6 +1151,10 @@ mod tests {
                 oldest: 120,
                 other_labels: 1,
                 names: vec!["build".into(), "test (1)".into()],
+                jobs: vec![runyard_scheduler::seats::Queued {
+                    url: "https://github.com/acme/paper/actions/runs/7/job/70".into(),
+                    waited: 60,
+                }],
             })
         );
     }

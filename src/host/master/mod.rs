@@ -159,6 +159,63 @@ pub struct Turns {
     /// The running jobs not yet confirmed on GitHub (job_link.rs): when to ask again, how often
     /// asked.
     unconfirmed: BTreeMap<String, (f64, u32)>,
+    /// Queued jobs already named in the journal as waiting too long (their URLs).
+    stuck_said: BTreeSet<String>,
+}
+
+/// A queued job that has waited this long while a runner of its repository is online here is
+/// named in the journal (seconds).
+const STUCK_SECS: u64 = 600;
+
+/// Name in the journal, once each, the queued jobs that wait too long: with a runner of their
+/// repository online and idle here (GitHub handed the job to another runner, one that is gone or
+/// offline, and waits for it), or with none online (and why not).
+fn stuck_jobs(t: &mut Turns, out: &mut dyn Out) {
+    let Some(st) = t.demand.as_ref().filter(|s| s.fallback.is_none()) else {
+        return;
+    };
+    let d = seats::dir();
+    let states = seats::unit_states();
+    let holders = seats::holders(&d, &states);
+    let held_back = fs::read_to_string(d.join("held-back")).unwrap_or_default();
+    let mut queued_now = BTreeSet::new();
+    for (group, need) in &st.groups {
+        let repo = st
+            .repos
+            .get(group)
+            .cloned()
+            .unwrap_or_else(|| group.clone());
+        let online: Vec<&String> = holders
+            .iter()
+            .map(|(u, _)| u)
+            .filter(|u| seats::group(u) == *group)
+            .collect();
+        for j in &need.jobs {
+            queued_now.insert(j.url.clone());
+            if j.waited < STUCK_SECS || t.stuck_said.contains(&j.url) {
+                continue;
+            }
+            let idle: Vec<&&String> = online.iter().filter(|u| !drain::busy_now(u)).collect();
+            let m = j.waited / 60;
+            out.line(&match (idle.first(), online.is_empty()) {
+                (Some(u), _) => format!(
+                    "{repo}: job {} has waited {m} min while {u} is online and idle: GitHub handed it to a runner that went offline or ended, and waits for that one",
+                    j.url
+                ),
+                (None, true) => format!(
+                    "{repo}: job {} has waited {m} min with no runner of it online here: {}",
+                    j.url,
+                    held_back.split_once(' ').map(|x| x.1.trim()).filter(|w| !w.is_empty()).unwrap_or("its runners wait for a seat")
+                ),
+                (None, false) => format!(
+                    "{repo}: job {} has waited {m} min; the runners of it here are busy",
+                    j.url
+                ),
+            });
+            t.stuck_said.insert(j.url.clone());
+        }
+    }
+    t.stuck_said.retain(|u| queued_now.contains(u));
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
@@ -244,6 +301,7 @@ pub fn refresh_demand(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     }
     demand::save(&demand::state_path(), &st);
     t.demand = Some(st);
+    stuck_jobs(t, out);
 }
 
 /// One look at the host: give a turn to a waiting runner if every seat is taken.
@@ -512,7 +570,7 @@ fn memory(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     learn(p, t, &online, self::share::of_host(&conf).budget, out);
     sweep(t, &online, out);
     if !maintenance(p) {
-        shed(p, &conf, &online, out);
+        shed(p, t, &conf, &online, out);
     }
     self::share::tick(&conf, &online, &mut t.memory, out);
 }
@@ -758,13 +816,14 @@ fn sweep(t: &mut Turns, online: &[String], out: &mut dyn Out) {
 /// M1 after the fact: when a job grows (or is known to grow) beyond what the online runners
 /// leave it, an idle runner gives its seat up, so that no job is slowed or stopped for a job
 /// that has not started. A runner with a job never does.
-fn shed(p: &Paths, conf: &sys::Conf, online: &[String], out: &mut dyn Out) {
+fn shed(p: &Paths, t: &Turns, conf: &sys::Conf, online: &[String], out: &mut dyn Out) {
     let s = self::share::of_host(conf);
     let (Some(share), Some(budget)) = (s.memory, s.budget) else {
         return;
     };
     let jobs = self::share::observe(online);
-    let Some(j) = runyard_scheduler::memory::shed(budget, &jobs, share) else {
+    let handing = handing(t);
+    let Some(j) = runyard_scheduler::memory::shed(budget, &jobs, share, &handing) else {
         return;
     };
     let u = j.unit.clone();
@@ -777,6 +836,26 @@ fn shed(p: &Paths, conf: &sys::Conf, online: &[String], out: &mut dyn Out) {
             "{u} gave its seat up while idle: the jobs that run are known to need the memory of its seat; it goes online again when they end"
         ));
     }
+}
+
+/// The idle runners GitHub may be handing a queued job to (runyard_scheduler::seats::HANDOFF):
+/// online, or done with a job, only seconds ago, while jobs of their repository are queued.
+/// Without the demand none is known, and none is kept.
+fn handing(t: &Turns) -> BTreeSet<String> {
+    let now = demand::now_epoch();
+    let Some(need) = t.demand.as_ref().and_then(|d| d.fresh(now)) else {
+        return BTreeSet::new();
+    };
+    let up = crate::host::uptime();
+    seats::holders(&seats::dir(), &seats::unit_states())
+        .into_iter()
+        .filter(|(u, since)| {
+            let idle = t.last_busy.get(u).copied().unwrap_or(0.0).max(*since);
+            let queued = need.get(&seats::group(u)).map_or(0, |n| n.queued);
+            runyard_scheduler::seats::handing(up, idle, queued)
+        })
+        .map(|x| x.0)
+        .collect()
 }
 
 struct Quiet;

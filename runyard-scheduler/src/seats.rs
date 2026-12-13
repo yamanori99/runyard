@@ -25,6 +25,16 @@ pub struct Need {
     /// weighs them by, method E).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    /// The same jobs on GitHub, with how long each has waited (for the journal, not for seats).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Queued>,
+}
+
+/// A queued job: its page on GitHub and how long it has waited (seconds).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Queued {
+    pub url: String,
+    pub waited: u64,
 }
 
 /// A runner that holds a seat or waits for one.
@@ -121,6 +131,17 @@ impl Look<'_> {
 
 /// A runner that just came online needs a moment to be handed the job it came for.
 pub const MIN_HOLD: f64 = 10.0;
+
+/// A runner that came online, or ended a job, this few seconds ago while jobs of its repository
+/// are queued may be the one GitHub is handing a job to. Stopped now, it leaves that job assigned
+/// to a runner that is gone: the job waits for it, and GitHub cancels it after about 25 minutes
+/// ("not acquired by Runner ... even after multiple attempts"). It keeps its seat this long.
+pub const HANDOFF: f64 = 120.0;
+
+/// May GitHub be handing a job to this idle runner (idle since `since`)? See [`HANDOFF`].
+pub fn handing(now: f64, since: f64, queued: u32) -> bool {
+    queued > 0 && now - since < HANDOFF
+}
 
 /// GitHub removes a self-hosted runner that has not connected for 14 days. A runner on standby
 /// this long (7 days) gets a seat for a while even when nothing asks for it, so that it signs in
@@ -220,7 +241,9 @@ pub fn decide(
     dwell: f64,
 ) -> Option<Decision> {
     if look.holders.len() > limit {
+        let queued = |g: &str| demand.and_then(|d| d.get(g)).map_or(0, |n| n.queued);
         let mut idle = look.idle();
+        idle.retain(|(since, s)| !handing(look.now, *since, queued(&s.group)));
         idle.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (_, s) = idle.first()?;
         return Some(Decision::Shed {
@@ -266,6 +289,7 @@ pub fn keepalive(
         .into_iter()
         .filter(|(since, _)| look.now - since >= if demand.is_some() { MIN_HOLD } else { dwell })
         .filter(|(_, s)| demand.is_none() || look.idle_of(&s.group) > queued(&s.group) as usize)
+        .filter(|(since, s)| !handing(look.now, *since, queued(&s.group)))
         .collect();
     idle.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.unit.cmp(&b.1.unit)));
     let (_, s) = idle.first()?;
@@ -357,6 +381,7 @@ pub fn by_demand(look: &Look, need: &BTreeMap<String, Need>) -> Option<Decision>
         .filter(|(_, s)| s.group != tg)
         .filter(|(since, _)| look.now - since >= MIN_HOLD)
         .filter(|(_, s)| look.idle_of(&s.group) > queued(&s.group) as usize)
+        .filter(|(since, s)| !handing(look.now, *since, queued(&s.group)))
         .map(|(since, s)| (queued(&s.group) > 0, since, s))
         .collect();
     idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -436,6 +461,7 @@ mod tests {
                         oldest: 5,
                         other_labels: 0,
                         names: vec![],
+                        jobs: vec![],
                     },
                 )
             })
@@ -489,6 +515,45 @@ mod tests {
         let n = need(&[("a", 2)]);
         assert_eq!(pick(&c, Some(&n), 100.0), None);
         assert!(pick(&c, Some(&n), 106.0).is_some());
+    }
+
+    #[test]
+    fn a_runner_github_may_be_handing_a_job_to_keeps_its_seat() {
+        // the limit came down to 2; b-1 came online at 50 s and a job of b is queued: GitHub may
+        // be handing it to b-1, so a-1 (online since 0, nothing queued for a) gives its seat up
+        let mut c = case();
+        c.holders = vec![seat("a-1", 0.0), seat("b-1", 50.0)];
+        let n = need(&[("b", 1)]);
+        let d = decide(&c.look(100.0), 1, Some(&n), 30.0);
+        assert_eq!(d.as_ref().map(|d| d.unit().to_string()), Some(s("a-1")));
+        // both may be handed a job: neither gives its seat up until HANDOFF has passed
+        let n = need(&[("a", 1), ("b", 1)]);
+        c.holders = vec![seat("a-1", 40.0), seat("b-1", 50.0)];
+        assert_eq!(decide(&c.look(100.0), 1, Some(&n), 30.0), None);
+        let later = 40.0 + HANDOFF;
+        assert_eq!(
+            decide(&c.look(later), 1, Some(&n), 30.0).map(|d| d.unit().to_string()),
+            Some(s("a-1"))
+        );
+        // a runner that just ended a job counts from then
+        c.holders = vec![seat("a-1", 0.0), seat("b-1", 0.0)];
+        c.last_busy.insert(s("a-1"), 290.0);
+        c.last_busy.insert(s("b-1"), 295.0);
+        assert_eq!(decide(&c.look(300.0), 1, Some(&n), 30.0), None);
+    }
+
+    #[test]
+    fn a_seat_for_demand_is_not_taken_from_a_runner_being_handed_a_job() {
+        let mut c = case();
+        c.busy.insert(s("a-1"));
+        // b has 1 queued and 2 idle runners online, one of them online for 5 s only (b-1 for long)
+        c.holders = vec![seat("a-1", 0.0), seat("b-1", 0.0), seat("b-3", 995.0)];
+        c.started.insert(s("b-3"));
+        let n = need(&[("a", 2), ("b", 1)]);
+        assert_eq!(pick(&c, Some(&n), 1000.0), Some(s("b-1")));
+        // both came online moments ago: GitHub may hand the job to either; nothing moves yet
+        c.holders = vec![seat("a-1", 0.0), seat("b-1", 990.0), seat("b-3", 995.0)];
+        assert_eq!(pick(&c, Some(&n), 1000.0), None);
     }
 
     #[test]

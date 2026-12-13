@@ -251,6 +251,28 @@ pub fn lock(d: &Path) -> Option<SeatLock> {
     (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(SeatLock(f))
 }
 
+/// The jobs of the unit's repository that wait on GitHub, as the journal names them when the
+/// runner goes on standby: "; queued: <url> (5 min), ..." (at most 3), or "".
+fn queued_here(unit: &str) -> String {
+    let Some(st) = super::demand::load(&super::demand::state_path()) else {
+        return String::new();
+    };
+    let Some(need) = st.groups.get(&group(unit)) else {
+        return String::new();
+    };
+    let jobs: Vec<String> = need
+        .jobs
+        .iter()
+        .take(3)
+        .map(|j| format!("{} ({} min)", j.url, j.waited / 60))
+        .collect();
+    if jobs.is_empty() {
+        String::new()
+    } else {
+        format!("; queued: {}", jobs.join(", "))
+    }
+}
+
 /// Give up a seat (the unit is stopped for a turn, or removed).
 pub fn release(d: &Path, unit: &str) {
     let _ = fs::remove_file(d.join(format!("seat.{unit}")));
@@ -277,7 +299,12 @@ pub fn check(unit: &str) -> i32 {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let states = unit_states();
     drop_stale(&d, &states, unit);
-    // a seat left from this unit's previous run (a restart after a crash) is taken again below
+    // A seat left from this unit's previous run: the listener ended after its job (run --once)
+    // or crashed, and systemd starts it again. It keeps the seat, without a new admission: a job
+    // GitHub handed it in the moment it ended waits in its queue for this runner to come back
+    // (actions/runner leaves that message for the next start), and goes nowhere else. Put on
+    // standby instead, that job waited until GitHub gave up ("not acquired"), seen 2026-12-13.
+    let again = mine_seat.exists();
     let _ = fs::remove_file(&mine_seat);
     let take = match (super::network::state(), super::enabled(&conf)) {
         // fail-closed: a job must not run where it could reach the LAN (network.rs)
@@ -291,6 +318,7 @@ pub fn check(unit: &str) -> i32 {
             Err("an update or OS maintenance runs; the runners start again when it ends".into())
         }
         (_, None) => Ok(()),
+        _ if again => Ok(()),
         (_, Some(limit)) => {
             let h = holders(&d, &states);
             let others: Vec<String> = grants(&d)
@@ -343,6 +371,11 @@ pub fn check(unit: &str) -> i32 {
                 .map(|x| x.0)
                 .filter(|u| u != unit)
                 .collect();
+            if again {
+                say(
+                    "started again after its job: keeps its seat (a job GitHub handed it meanwhile waits for it)",
+                );
+            }
             match super::share::apply(unit, &conf, &online) {
                 Ok(s) => say(&format!(
                     "took a seat: going online; a job here gets: {}",
@@ -356,7 +389,10 @@ pub fn check(unit: &str) -> i32 {
         }
         Err(why) => {
             standby(&d, unit);
-            say(&format!("on standby, offline on purpose: {why}"));
+            say(&format!(
+                "on standby, offline on purpose: {why}{}",
+                queued_here(unit)
+            ));
             1
         }
     }
@@ -439,6 +475,7 @@ mod tests {
                 oldest: 30,
                 other_labels: 0,
                 names: vec![],
+                jobs: vec![],
             },
         );
         d.insert(
