@@ -4,7 +4,7 @@
 
 | Command | What it does |
 |---|---|
-| `runyard sync [--file F] [--apply [--yes]] [--follow \| --cancel]` | from your machine: makes the hosts match your declaration file ([sync.md](sync.md)). Without `--apply` it only shows the plan |
+| `runyard sync [--file F] [--yes] [--follow \| --cancel]` | from your machine: makes the hosts match your declaration file ([sync.md](sync.md)): shows the plan, asks once (y/N), then changes the hosts; `--yes` does not ask. It ends with one line, `✓ ...` or `✗ ... Next: <what to type>`, which the exit code agrees with |
 | `runyard init --host <host> [--repo-url URL] [--verbose]` | from your machine: sets up SSH key login if needed (`ssh-copy-id`), clones or updates runyard's source in `/opt/runyard/src` (from `--repo-url`, by default the origin of your own checkout) with your ssh-agent forwarded for that step only (GitHub's host keys taken from `https://api.github.com/meta`), builds the program and runs its bootstrap (`host/bootstrap.sh`), then `runyard doctor` |
 | `runyard update [--release vX.Y.Z] [--all]` | on your machine (macOS too): installs the latest release (or the one named, also an older one) over this command, after checking the archive against the release's `SHA256SUMS`, its build provenance (`gh attestation verify`) and its `--version`; nothing is replaced if a check fails. `--all` then updates every host of your declaration file to that release and runs `sync --apply` (plan shown, one question; `--no-sync` skips it) |
 | `runyard update --dev [--all]` | the development build of `main` instead (built after each successful CI and published as the pre-release `dev-<commit>`; only the newest is kept), with the same checks as a release; `runyard update` goes back to the latest release. With `--all` the hosts get it too. Nothing is built here |
@@ -142,7 +142,7 @@ A runner takes one job at a time, so a repository with one runner runs its matri
 
 Runners added by 0.18 or later are registered with `--disableupdate`: they do not update themselves, systemd runs their listener directly, and runyard keeps their version. `runyard-runner-follow.timer` checks hourly for a new actions/runner, downloads it once, checks its SHA-256 against the one GitHub publishes, and moves each idle runner to it (the first one is tried out; a version it fails with is never used). Nothing is asked of you. `doctor` shows the versions (`runner version`); it warns while runners are behind and fails if GitHub turned one away as too old. `sudo systemctl start runyard-runner-follow.service` runs the check now.
 
-Runners registered earlier keep updating themselves; the next `runyard sync --apply` registers them again under the same names (each only while idle), shown in its plan as `switch`. Without a declaration file, `runyard add <owner/repo> --host <host>` does the same.
+Runners registered earlier keep updating themselves; the next `runyard sync` registers them again under the same names (each only while idle), shown in its plan as `switch`. Without a declaration file, `runyard add <owner/repo> --host <host>` does the same.
 
 ## OS maintenance
 
@@ -172,7 +172,7 @@ On a host with a fresh Ubuntu Server (the release behind `ubuntu-latest`) that y
 
 ```sh
 runyard init --host node-alpha
-runyard sync --apply          # after adding the host to your declaration file
+runyard sync                  # after adding the host to your declaration file
 ```
 
 `init` asks for the admin user's password at most twice: once for `ssh-copy-id` (only if key login is not set up yet) and once for sudo. The bootstrap installs packages (including avahi, so the host answers as `<name>.local`), `gh`, the runner package, hooks, cleanup and maintenance timers, time zone UTC, hardware clock in UTC, network time with an HTTPS fallback timer, `/` extended to the whole disk (LVM), console bell off, unattended upgrades, and the program itself (built with a temporary Rust toolchain that is deleted afterwards). Without a declaration file, `runyard add --host <host> <owner>/<repo> --set-runs-on` registers runners directly.

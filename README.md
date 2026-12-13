@@ -61,8 +61,7 @@ name = "<owner>/<repo>"
 Then let runyard show its plan, and apply it:
 
 ```sh
-runyard sync            # shows what would change; changes nothing
-runyard sync --apply    # registers the runners and sets CI_RUNS_ON in the repository
+runyard sync    # shows what would change, asks once, then registers the runners and sets CI_RUNS_ON
 ```
 
 **4. Point the workflow at the variable.** Replace `runs-on: ubuntu-latest` with:

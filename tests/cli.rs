@@ -1610,7 +1610,14 @@ fn sync_without_apply_only_shows_the_plan() {
     fake_sync(&f, &sync_state());
     let file = f.root().join("fleet.toml");
     let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap()]);
-    assert_eq!(code, 0, "{out}{err}");
+    // not as declared, and no terminal to ask: the plan, and a last line that says what to do
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.trim_end().ends_with(
+            "✗ 5 change(s) planned; nothing was changed (no terminal to ask). Next: runyard sync --yes"
+        ),
+        "{out}"
+    );
     for want in [
         "config  max-concurrent-jobs: 2 -> 3",
         "add     acme/BetaRun-dev: 3 runner(s) #1..3 (has #1)",
@@ -1866,9 +1873,13 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     let file = mine.join("fleet.toml");
     let sync = || f.run(&["sync", "--file", file.to_str().unwrap()]);
 
-    // up to date: the plan is shown
+    // up to date: the plan is shown (not applied: no terminal to ask)
     let (code, out, err) = sync();
-    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.contains("nothing was changed (no terminal to ask)"),
+        "{out}"
+    );
     assert!(out.contains("add     acme/BetaRun-dev"), "{out}");
 
     // another machine pushed a change to the default branch: fetched, and sync stops
@@ -1876,7 +1887,8 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     let (code, out, _) = sync();
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("1 commit(s) behind origin/main") && out.contains("nothing was changed"),
+        out.contains("1 commit(s) behind origin/main")
+            && out.contains("✗ nothing was changed: the declaration's checkout is not what was pushed. Next: fix it as said above, then runyard sync"),
         "{out}"
     );
     assert!(
@@ -1884,7 +1896,12 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
         "no plan from an old declaration: {out}"
     );
     git_in(&mine, &["pull", "-q", "--ff-only"]);
-    assert_eq!(sync().0, 0);
+    // up to date again: the plan, not a stop (1: changes planned, no terminal to ask)
+    let (code, out, _) = sync();
+    assert!(
+        code == 1 && out.contains("add     acme/BetaRun-dev") && out.contains("change(s) planned"),
+        "{out}"
+    );
 
     // a change to the declaration on another branch only
     change_and_push(&other, "config");
@@ -1898,7 +1915,12 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     );
     git_in(&mine, &["merge", "-q", "--ff-only", "origin/config"]);
     git_in(&mine, &["push", "-q", "origin", "main"]);
-    assert_eq!(sync().0, 0);
+    // up to date again: the plan, not a stop (1: changes planned, no terminal to ask)
+    let (code, out, _) = sync();
+    assert!(
+        code == 1 && out.contains("add     acme/BetaRun-dev") && out.contains("change(s) planned"),
+        "{out}"
+    );
 
     // the checkout follows another branch
     git_in(

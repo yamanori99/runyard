@@ -1017,6 +1017,29 @@ pub struct Opts {
     pub no_fetch: bool,
 }
 
+/// The last line of a sync: whether things are as declared, and if not, what to do next. A
+/// reader who skips everything above can act on it alone.
+fn verdict(st: Style, ok: bool, what: &str, next: Option<&str>) -> i32 {
+    println!();
+    if ok {
+        println!("{}", st.green(&format!("✓ {what}")));
+        0
+    } else {
+        let line = match next {
+            Some(n) => format!("✗ {what}. Next: {n}"),
+            None => format!("✗ {what}"),
+        };
+        println!("{}", st.red(&line));
+        1
+    }
+}
+
+/// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
+/// when there is no one to ask.
+fn wants_changes(o: &Opts) -> bool {
+    o.apply || o.yes || std::io::IsTerminal::is_terminal(&std::io::stdin())
+}
+
 struct Live<'a> {
     spec: &'a HostSpec,
     state: HostState,
@@ -1161,8 +1184,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 for s in &stop {
                     st.fail(s);
                 }
-                println!("nothing was changed");
-                return Ok(1);
+                return Ok(verdict(
+                    st,
+                    false,
+                    "nothing was changed: the declaration's checkout is not what was pushed",
+                    Some("fix it as said above, then runyard sync"),
+                ));
             }
         }
         None => {
@@ -1185,14 +1212,25 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             for b in &bad {
                 st.fail(b);
             }
-            println!("nothing was changed");
-            return Ok(1);
+            return Ok(verdict(
+                st,
+                false,
+                "nothing was changed: an owner's repositories could not be looked through",
+                Some("check gh (gh auth status), then runyard sync"),
+            ));
         }
     };
     if let Err(e) = fleet.expand(&found, &orgs) {
         st.fail(&format!("{}: {e}", file.display()));
-        println!("nothing was changed");
-        return Ok(1);
+        return Ok(verdict(
+            st,
+            false,
+            "nothing was changed",
+            Some(&format!(
+                "fix {} as said above, then runyard sync",
+                file.display()
+            )),
+        ));
     }
 
     // Every declared repository must be private (or internal) and visible to gh: a typo must not
@@ -1216,8 +1254,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         for b in &bad {
             st.fail(b);
         }
-        println!("nothing was changed");
-        return Ok(1);
+        return Ok(verdict(
+            st,
+            false,
+            "nothing was changed: a declared repository is public or cannot be seen",
+            Some(&format!(
+                "fix {} as said above, then runyard sync",
+                file.display()
+            )),
+        ));
     }
 
     let own = own_version();
@@ -1270,8 +1315,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             }
             Err(e) => {
                 st.fail(&format!("{}: {e}", r.full));
-                println!("nothing was changed");
-                return Ok(1);
+                return Ok(verdict(
+                    st,
+                    false,
+                    "nothing was changed: a runner group could not be read",
+                    Some("check gh's access to the organization, then runyard sync"),
+                ));
             }
         }
     }
@@ -1342,16 +1391,26 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         + undeclared.len()
         + pending
         + group_changes.iter().map(|(_, c)| c.len()).sum::<usize>();
-    println!();
     if n == 0 {
-        println!("{}", st.green("everything is as declared"));
-        return Ok(code);
+        return Ok(if code == 0 {
+            verdict(st, true, "everything is as declared", None)
+        } else {
+            verdict(
+                st,
+                false,
+                "a host could not be read (above); the others are as declared",
+                Some("runyard doctor --host <host>"),
+            )
+        });
     }
-    if !o.apply {
-        println!(
-            "{n} change(s) planned; nothing was changed. Run again with --apply to make them."
+    if !wants_changes(o) {
+        verdict(
+            st,
+            false,
+            &format!("{n} change(s) planned; nothing was changed (no terminal to ask)"),
+            Some("runyard sync --yes"),
         );
-        return Ok(code);
+        return Ok(1);
     }
     for l in &live {
         if l.plan.steps.is_empty() && l.state.pending.is_empty() {
@@ -1367,21 +1426,37 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 MIN_HOST_VERSION.2,
                 l.spec.name
             ));
-            println!("nothing was changed");
-            return Ok(1);
+            return Ok(verdict(
+                st,
+                false,
+                "nothing was changed",
+                Some(&format!(
+                    "runyard update --host {}, then runyard sync",
+                    l.spec.name
+                )),
+            ));
         }
         if let Some(s) = &l.state.sync_running {
             st.fail(&format!(
                 "a sync is running on {} ({s}); watch it with sync --follow --host {}",
                 l.spec.name, l.spec.name
             ));
-            println!("nothing was changed");
-            return Ok(1);
+            return Ok(verdict(
+                st,
+                false,
+                "nothing was changed: a sync is running",
+                Some(&format!("runyard sync --follow --host {}", l.spec.name)),
+            ));
         }
     }
+    println!();
     if !o.yes && !crate::admin::confirm(&format!("Make these {n} change(s)?"))? {
-        println!("cancelled; nothing was changed");
-        return Ok(1);
+        return Ok(verdict(
+            st,
+            false,
+            "cancelled; nothing was changed",
+            Some("runyard sync again when you want these changes"),
+        ));
     }
 
     println!();
@@ -1482,10 +1557,22 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
     println!();
-    println!(
-        "The sync runs on the host to its end, also if you close this terminal. Check with: runyard sync (shows what is left) or runyard status --host <host>"
-    );
-    Ok(code)
+    println!("The sync runs on the host to its end, also if you close this terminal.");
+    Ok(if code == 0 {
+        verdict(
+            st,
+            true,
+            "the changes were made; runyard sync again shows anything left",
+            None,
+        )
+    } else {
+        verdict(
+            st,
+            false,
+            "some changes failed (above)",
+            Some("runyard sync again: it plans only what is left"),
+        )
+    })
 }
 
 /// Delete a runner registration on GitHub by its name (gh on this machine).
