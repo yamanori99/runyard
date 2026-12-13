@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "runyard"
-version = "0.21.0-DEV"
+version = "0.21.0"
 dependencies = [
  "clap",
  "libc",
