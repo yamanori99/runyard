@@ -385,7 +385,8 @@ fn a_job_for_a_machine_that_lays_out_events_writes_events() {
     assert!(r.out.starts_with(&out), "{}", r.out);
     // without, they are laid out here: what was done, what failed (with its program's lines),
     // and a runner that waits for its job, said while it waits
-    let r = h.host(&["host", "sync-follow"], &[]);
+    // (the marks follow the locale: the same on every machine)
+    let r = h.host(&["host", "sync-follow"], &[("LC_ALL", "C")]);
     for want in [
         "  ok config set max-concurrent-jobs 3\n",
         "  XX add o/bad",
