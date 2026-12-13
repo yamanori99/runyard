@@ -347,10 +347,14 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         eprintln!("runyard: could not start {UNIT} with systemd-run; nothing was changed");
         return 1;
     }
-    say(&format!(
-        "sync started on {host} ({} step(s)); it goes on if this connection ends.",
-        job.steps.len()
-    ));
+    if job.steps.is_empty() {
+        say(&format!("nothing else to change on {host}"));
+    } else {
+        say(&format!(
+            "sync started on {host} ({} step(s)); it goes on if this connection ends.",
+            job.steps.len()
+        ));
+    }
     if follow { follow_here(&host) } else { 0 }
 }
 

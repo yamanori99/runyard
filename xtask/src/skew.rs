@@ -135,6 +135,13 @@ fn scenario(
         "  ok  sync brought the host from {} to this commit",
         old.what
     );
+    // the last line names the version the host now runs; a newer build is not "going back"
+    if !out.contains(&format!("{new_version}, ")) || out.contains("going back") {
+        return Err(format!(
+            "the sync's output does not name '{new_version}' as what the host runs, or calls the update going back (above)"
+        ));
+    }
+    println!("  ok  the sync says the host runs {new_version}, an update forward");
 
     let (ok, out) = cli(work, new, &["sync", "--file", &file, "--yes"], true)?;
     print!("{out}");

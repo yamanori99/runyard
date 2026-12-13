@@ -1850,7 +1850,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             st.bold(&format!("{}: starting the sync", l.spec.name))
         );
         match start_host(&fleet, l, &forget, o.wait_timeout) {
-            Ok(()) => started.push(l),
+            Ok(true) => started.push(l),
+            Ok(false) => results.push((
+                l.spec.name.clone(),
+                Outcome::Done,
+                made(l, l.plan.steps.len()) + " made",
+            )),
             // said once, with the other hosts' results below
             Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
         }
@@ -1860,12 +1865,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         println!("{}", st.bold(&format!("{}: sync", l.spec.name)));
         let cmd = format!("{} host sync-follow", l.state.program());
         let s = Interactive::ssh(&l.spec.name, &cmd).status()?;
-        let n = l.plan.steps.len();
-        let runyard = l.plan.steps.iter().find_map(|x| match x {
-            Step::Update { to, .. } => Some(format!("runyard {}, ", to.token())),
-            _ => None,
-        });
-        let made = format!("{}{n} change(s)", runyard.unwrap_or_default());
+        let made = made(l, l.plan.steps.len());
         results.push(match s.code() {
             Some(0) => (l.spec.name.clone(), Outcome::Done, format!("{made} made")),
             // the view was closed; the sync goes on
@@ -1988,7 +1988,36 @@ fn delete_on_github(p: &Pending) -> Result<(), String> {
 const INSTALL_FAILED: i32 = 90;
 
 /// Upload one host's job (and a token file per step that needs one) and start it.
-fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> Result<(), String> {
+/// What a sync made on a host, for its last line: "runyard 0.21.0-DEV.42 (abc1234, dev build), 3
+/// change(s)". The version is the one the host reports once updated (its build's token when it
+/// cannot be read).
+fn made(l: &Live, n: usize) -> String {
+    let runyard = l.plan.steps.iter().find_map(|x| match x {
+        Step::Update { to, .. } => Some(
+            Captured::ssh(&l.spec.name, "runyard --version")
+                .and_then(|c| c.output())
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|v| v.starts_with("runyard "))
+                .unwrap_or_else(|| format!("runyard {}", to.token())),
+        ),
+        _ => None,
+    });
+    match runyard {
+        Some(r) => format!("{r}, {n} change(s)"),
+        None => format!("{n} change(s)"),
+    }
+}
+
+/// Start the sync on one host. Ok says whether a step is left to follow after the update: an
+/// update alone (by bootstrap, which showed its output) leaves none.
+fn start_host(
+    fleet: &Fleet,
+    l: &Live,
+    forget: &[String],
+    wait_timeout: u64,
+) -> Result<bool, String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
     let mut files: Vec<TokenFile> = vec![];
@@ -2063,6 +2092,7 @@ fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> 
             if down { " --allow-older" } else { "" }
         );
     }
+    let rest = !steps.is_empty();
     let job = Job {
         steps,
         wait_timeout,
@@ -2092,7 +2122,7 @@ fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> 
         )?;
         drop(files);
         return match code {
-            0 => Ok(()),
+            0 => Ok(rest),
             INSTALL_FAILED => Err(format!(
                 "the update of {host} failed (see above); nothing else was changed there"
             )),
@@ -2113,7 +2143,8 @@ fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> 
     let status = Interactive::ssh(host, &cmd).status()?;
     drop(files);
     match status.code() {
-        Some(0) => Ok(()),
+        // `host install` shows its progress through the follow
+        Some(0) => Ok(rest || !install.is_empty()),
         Some(INSTALL_FAILED) => Err(format!(
             "runyard was not installed on {host} (see above); nothing else was changed there"
         )),
