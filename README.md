@@ -22,7 +22,7 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 
 runyard started in a small research group. A few office desktops had fallen out of use, and the question was whether, with Linux installed, they could run the CI of the group's private repositories. GitHub-hosted runners are convenient, but private repositories have a limited number of minutes, and the machines are small. What began as a few shell scripts on one machine became this tool.
 
-Its aim is runners that behave as closely as possible like `ubuntu-latest`:
+Its aim is runners that a workflow written for `ubuntu-latest` can use unchanged:
 
 - **Workflows stay as they are.** Only `runs-on` changes, and it reads a repository variable: delete the variable and your jobs go back to GitHub-hosted runners.
 - **Every job starts clean**, as on GitHub. Nothing a job leaves behind (caches, toolchains, files, processes) reaches the next one.
@@ -34,7 +34,7 @@ Its aim is runners that behave as closely as possible like `ubuntu-latest`:
 
 You need:
 
-- one or more machines with a fresh Ubuntu Server, the same release as `ubuntu-latest`, that you can reach with `ssh <host>` as a user who may use `sudo`;
+- one or more machines with a fresh Ubuntu Server (the release behind `ubuntu-latest` is recommended, and `doctor` warns when it differs) that you can reach with `ssh <host>` as a user who may use `sudo`;
 - on your workstation (Linux or macOS), the GitHub CLI `gh`, signed in as someone who administers the repositories;
 - private repositories (public ones are never served).
 
@@ -85,12 +85,13 @@ Most workflows run unchanged. A few things differ from GitHub-hosted runners:
 - **Toolchains come from `setup-*` actions** (`julia-actions/setup-julia`, `actions/setup-python`, `dtolnay/rust-toolchain`, ...). The host has only basic tools and `gh` preinstalled.
 - **Nothing is cached between jobs.** The home directory, the tool cache and the work area are emptied at the start and the end of every job. Use workflow caches (`actions/cache`, `julia-actions/cache`) for speed, as on GitHub ([docs/caching.md](docs/caching.md)).
 - **There is no `sudo`.** A package a job needs is added to the host's package list instead.
+- **A job's name cannot say where it runs.** GitHub evaluates the name before a runner is chosen, so a name such as `test - ubuntu-latest` (often from a matrix) stays the same on your hosts. Name jobs after what they do, such as the Julia version; the job's page shows the runner, and the first lines of its log say it is self-hosted, with the host's OS.
 
 Side by side:
 
 | | GitHub-hosted (`ubuntu-latest`) | runyard host |
 |---|---|---|
-| OS | the Ubuntu release behind `ubuntu-latest` | the same release, installed by you |
+| OS | the Ubuntu release behind `ubuntu-latest` | what the host's administrator installed; the same release is recommended |
 | Machine | a fresh virtual machine per job | the same machine is reused; all job state is removed at the start and end of each job ([design](docs/design.md), 2.2) |
 | `sudo` | available without a password | not available: add the packages a job needs to the host's package list instead |
 | Preinstalled tools | many (toolchains, Docker, browsers, ...) | basic tools and `gh` only; toolchains come from `setup-*` actions |
