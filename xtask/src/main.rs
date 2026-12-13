@@ -23,9 +23,12 @@
 //!   found. Gitleaks is $GITLEAKS, else `gitleaks` on PATH.
 //! - `systemd-test [--keep]`: runyard against the real systemd 259 of Ubuntu 26.04 in a Docker
 //!   container (systemd.rs).
+//! - `skew-test [--keep]`: this checkout's runyard syncs a host that the latest release and the
+//!   newest development build set up (skew.rs).
 //! - `sim [RUNS]`: the scheduler's policies side by side on simulated workloads (sim.rs).
 
 mod sim;
+mod skew;
 mod systemd;
 
 use std::fs;
@@ -53,9 +56,11 @@ fn main() -> ExitCode {
         ["check-public", dir] => check_public(Source::Dir(PathBuf::from(dir))),
         ["systemd-test"] => systemd::run(&root(), false),
         ["systemd-test", "--keep"] => systemd::run(&root(), true),
+        ["skew-test"] => skew::run(&root(), false),
+        ["skew-test", "--keep"] => skew::run(&root(), true),
         ["sim"] => sim::run(20),
         ["sim", n] => n.parse().map_err(|_| format!("sim: not a number of runs: {n}")).and_then(sim::run),
-        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]\n       cargo xtask sim [RUNS]".into()),
+        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]\n       cargo xtask skew-test [--keep]\n       cargo xtask sim [RUNS]".into()),
     };
     match r {
         Ok(0) => ExitCode::SUCCESS,
