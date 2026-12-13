@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const UNIT: &str = "runyard-update.service";
 
@@ -20,12 +21,26 @@ fn running() -> bool {
 
 /// Is a (transient) unit still there?
 pub fn unit_running(unit: &str) -> bool {
-    matches!(
-        sys::capture("systemctl", &["is-active", unit])
-            .stdout
-            .trim(),
-        "active" | "activating" | "deactivating" | "reloading"
-    )
+    // systemd answers with a state; no answer (systemd re-executing itself, as a package upgrade
+    // or needrestart makes it do in the middle of apt) is no reason to think the unit ended
+    for _ in 0..40 {
+        if let Some(running) =
+            unit_state_running(&sys::capture("systemctl", &["is-active", unit]).stdout)
+        {
+            return running;
+        }
+        crate::host::nap(0.5);
+    }
+    false
+}
+
+/// What `systemctl is-active` printed says: running, ended, or no answer (None).
+fn unit_state_running(said: &str) -> Option<bool> {
+    match said.trim() {
+        "active" | "activating" | "deactivating" | "reloading" | "refreshing" => Some(true),
+        "inactive" | "failed" | "maintenance" => Some(false),
+        _ => None,
+    }
 }
 
 fn read_result(p: &Paths) -> Option<(i32, String)> {
@@ -97,11 +112,15 @@ fn follow(p: &Paths, host: &str, from: u64) -> Result<(), i32> {
     )
 }
 
+/// How long a unit must be seen ended before the view takes it as the end.
+const SETTLE: Duration = Duration::from_secs(10);
+
 /// Show `out` from byte `from` on while `unit` runs; on a signal print `closed` and return
 /// Err(130) (the unit goes on).
 pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Result<(), i32> {
     crate::host::guard_signals();
     let mut view = View::new(std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    let mut gone_since: Option<Instant> = None;
     loop {
         let alive = unit_running(unit);
         if let Ok(mut f) = fs::File::open(out) {
@@ -121,7 +140,11 @@ pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Resul
             say(closed);
             return Err(130);
         }
-        if !alive {
+        // While systemd re-executes itself (a package's postinst during apt), it can say for a
+        // moment that a running unit is inactive: the end counts once it has held for a while.
+        if alive {
+            gone_since = None;
+        } else if gone_since.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
             print!("{}", view.end());
             return Ok(());
         }
@@ -445,7 +468,16 @@ pub fn run_logged(out: &str, cmd: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::View;
+    use super::{View, unit_state_running};
+
+    #[test]
+    fn no_answer_from_systemd_is_not_the_end_of_a_unit() {
+        assert_eq!(unit_state_running("active\n"), Some(true));
+        assert_eq!(unit_state_running("inactive\n"), Some(false));
+        assert_eq!(unit_state_running("failed"), Some(false));
+        assert_eq!(unit_state_running(""), None);
+        assert_eq!(unit_state_running("unknown"), None);
+    }
 
     #[test]
     fn on_a_terminal_a_step_that_ends_replaces_its_running_line() {
