@@ -167,6 +167,20 @@ pub fn ranked(
     runyard_scheduler::seats::ranked(&as_seats(waiters), &as_seats(holders), demand)
 }
 
+/// Marks a runner that ended after its job and found no room to come back (seat-check): a job
+/// GitHub handed it may wait for it, so it goes online first.
+fn first_file(d: &Path, unit: &str) -> PathBuf {
+    d.join(format!("first.{unit}"))
+}
+
+/// `ranked` with the runners marked by [`first_file`] in front (in their ranked order).
+pub fn first_ranked(d: &Path, ranked: Vec<String>) -> Vec<String> {
+    let (mut first, rest): (Vec<String>, Vec<String>) =
+        ranked.into_iter().partition(|u| first_file(d, u).exists());
+    first.extend(rest);
+    first
+}
+
 /// A grant not taken within this many seconds lapses (the start it was for did not happen).
 pub const GRANT_TTL: f64 = 120.0;
 
@@ -187,6 +201,11 @@ fn drop_stale(d: &Path, states: &BTreeMap<String, String>, me: &str) {
         );
         if u != me && !keep {
             let _ = fs::remove_file(d.join(format!("wait.{u}")));
+        }
+    }
+    for (u, _) in read_list(d, "first.") {
+        if u != me && !d.join(format!("wait.{u}")).exists() {
+            let _ = fs::remove_file(first_file(d, &u));
         }
     }
     let now = crate::host::uptime();
@@ -300,10 +319,12 @@ pub fn check(unit: &str) -> i32 {
     let states = unit_states();
     drop_stale(&d, &states, unit);
     // A seat left from this unit's previous run: the listener ended after its job (run --once)
-    // or crashed, and systemd starts it again. It keeps the seat, without a new admission: a job
-    // GitHub handed it in the moment it ended waits in its queue for this runner to come back
-    // (actions/runner leaves that message for the next start), and goes nowhere else. Put on
-    // standby instead, that job waited until GitHub gave up ("not acquired"), seen 2026-12-13.
+    // or crashed, and systemd starts it again. It keeps the seat if memory for the job it may
+    // take next can be had (M1, method E: the heaviest job queued for its repository), counted
+    // apart from the limit. Without that check a runner that ran a light job came back for a
+    // heavy one, and four heavy jobs ran on a budget for two (seen 2026-12-13). A job GitHub
+    // handed it in the moment it ended (actions/runner leaves that message for the next start)
+    // then waits until runyard-master starts it again, which it does first when room is made.
     let again = mine_seat.exists();
     let _ = fs::remove_file(&mine_seat);
     let take = match (super::network::state(), super::enabled(&conf)) {
@@ -318,7 +339,17 @@ pub fn check(unit: &str) -> i32 {
             Err("an update or OS maintenance runs; the runners start again when it ends".into())
         }
         (_, None) => Ok(()),
-        _ if again => Ok(()),
+        _ if again => {
+            let online: Vec<String> = holders(&d, &states)
+                .into_iter()
+                .map(|x| x.0)
+                .filter(|u| u != unit)
+                .collect();
+            let next = super::job_sizes::read_queue(unit);
+            super::share::admission_for(&conf, &online, &[], next).map_err(|e| {
+                format!("{e}; runyard-master starts this runner again first when there is room")
+            })
+        }
         (_, Some(limit)) => {
             let h = holders(&d, &states);
             let others: Vec<String> = grants(&d)
@@ -347,6 +378,7 @@ pub fn check(unit: &str) -> i32 {
     };
     match take {
         Ok(()) => {
+            let _ = fs::remove_file(first_file(&d, unit));
             let _ = fs::remove_file(&mine_wait);
             let _ = fs::remove_file(&mine_grant);
             let _ = crate::host::write_atomic(
@@ -373,7 +405,7 @@ pub fn check(unit: &str) -> i32 {
                 .collect();
             if again {
                 say(
-                    "started again after its job: keeps its seat (a job GitHub handed it meanwhile waits for it)",
+                    "started again after its job: keeps its seat (room for its next job can be had)",
                 );
             }
             match super::share::apply(unit, &conf, &online) {
@@ -389,6 +421,10 @@ pub fn check(unit: &str) -> i32 {
         }
         Err(why) => {
             standby(&d, unit);
+            if again {
+                // a job GitHub handed it may wait for it: it goes online first when there is room
+                let _ = crate::host::write_atomic(&first_file(&d, unit), b"1\n", 0o644);
+            }
             say(&format!(
                 "on standby, offline on purpose: {why}{}",
                 queued_here(unit)
@@ -408,6 +444,28 @@ fn cpus() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_that_found_no_room_after_its_job_goes_online_first() {
+        let d = std::env::temp_dir().join(format!("runyard-first-{}", std::process::id()));
+        let _ = fs::create_dir_all(&d);
+        let (a, b, c) = (
+            "runyard-runner@acme.alpha.1.service",
+            "runyard-runner@acme.beta.1.service",
+            "runyard-runner@acme.gamma.1.service",
+        );
+        let ranked = vec![a.to_string(), b.to_string(), c.to_string()];
+        assert_eq!(first_ranked(&d, ranked.clone()), ranked);
+        let _ = fs::write(first_file(&d, c), "1\n");
+        assert_eq!(
+            first_ranked(&d, ranked),
+            vec![c.to_string(), a.to_string(), b.to_string()]
+        );
+        // the mark goes with its standby
+        drop_stale(&d, &BTreeMap::new(), a);
+        assert!(!first_file(&d, c).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn the_reason_seats_are_held_back_keeps_its_first_time_and_goes_with_it() {

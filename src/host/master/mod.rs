@@ -397,7 +397,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
                 self::network::State::Ok => {
                     let mut said = t.cpu.admit(now, jobs);
                     let ranked = if said.is_ok() {
-                        seats::ranked(&waiters, &holders, known.as_ref())
+                        seats::first_ranked(&d, seats::ranked(&waiters, &holders, known.as_ref()))
                     } else {
                         vec![]
                     };
