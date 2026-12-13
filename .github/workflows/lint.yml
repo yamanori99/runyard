@@ -5,17 +5,59 @@
 # steps work on self-hosted and GitHub-hosted runners.
 # A public repository's CI runs on GitHub-hosted runners: never on self-hosted ones, which would
 # run code from anyone's pull request.
+# Runs once per change: on pull requests, and on pushes to main (whose success starts the
+# development build, dev.yml); a branch's push is checked by its pull request. A newer push to
+# the same pull request cancels the older run. A pull request that changes only documentation
+# (Markdown, docs/) skips the program's build and tests; the job then reports as skipped, which
+# the required checks accept. The other checks always run: documentation can leak too.
 name: Lint
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  # never cancel a run on main: its success is what publishes the development build
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      program: ${{ steps.what.outputs.program }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          program=true
+          if [[ "${EVENT}" == pull_request ]]; then
+            files="$(git diff --name-only "${BASE}...${HEAD}")"
+            echo "${files}"
+            # only Markdown and docs/: nothing the program is built or tested from
+            if [[ -n "${files}" ]] && ! grep -qvE '(\.md$|^docs/)' <<< "${files}"; then
+              program=false
+              echo "::notice::documentation only: the program's build and tests are skipped"
+            fi
+          fi
+          echo "program=${program}" >> "${GITHUB_OUTPUT}"
+
   lint:
     name: shellcheck, actionlint
     runs-on: ubuntu-latest
@@ -40,6 +82,8 @@ jobs:
 
   program:
     name: runyard (fmt, clippy, tests)
+    needs: changes
+    if: needs.changes.outputs.program == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
