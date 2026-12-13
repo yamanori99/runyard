@@ -1,5 +1,5 @@
 [package]
-name = "runyard-sched"
+name = "runyard-scheduler"
 # An internal crate of runyard, not published: its version stays 0.1.0 and does not follow
 # runyard's (the program's version is the release).
 version = "0.1.0"

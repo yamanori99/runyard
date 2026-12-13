@@ -1,10 +1,10 @@
-//! What runs on this host, against what is expected (runyard_sched::inventory), and a record of
+//! What runs on this host, against what is expected (runyard_scheduler::inventory), and a record of
 //! each look so that doctor also sees what changes over time.
 //!
 //! The record: /var/lib/runyard/inventory/<unix seconds>.json, written by runyard-wreck.timer
 //! at most once an hour, kept 7 days.
 
-use runyard_sched::inventory::{self, Class, Finding, Proc, Summary};
+use runyard_scheduler::inventory::{self, Class, Finding, Proc, Summary};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;

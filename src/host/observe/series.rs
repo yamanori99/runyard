@@ -78,7 +78,7 @@ pub fn look(d: &Path) -> Option<Look> {
         high: crate::host::master::share::read_bytes(&d.join("memory.high")).unwrap_or(u64::MAX),
         psi: fs::read_to_string(d.join("memory.pressure"))
             .ok()
-            .and_then(|t| runyard_sched::memory::parse_pressure(&t))
+            .and_then(|t| runyard_scheduler::memory::parse_pressure(&t))
             .unwrap_or(0.0),
         cpu_usec: fs::read_to_string(d.join("cpu.stat")).ok().and_then(|t| {
             t.lines()

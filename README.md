@@ -195,7 +195,7 @@ cargo xtask systemd-test            # the real systemd 259 in a container (needs
 ```
 src/cli/              the commands run on your workstation
 src/host/             what runs on a host: master (seats), update, clerk (hooks), runner, observe
-sched/                the scheduler's decisions as pure functions; no I/O
+runyard-scheduler/    the scheduler's decisions as pure functions; no I/O
 host/                 files for the host (units, default settings, packages); the program embeds them
 templates/workflows/  workflow examples
 docs/                 design, sync, testing

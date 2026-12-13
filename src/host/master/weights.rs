@@ -1,6 +1,6 @@
 //! How heavy each job is: what it used at most the last times it ran, by repository and job name
 //! (as GitHub names it, matrix values included). runyard-master learns it, so that a job known to
-//! grow far beyond its share keeps its room (M1 in runyard_sched::memory): another runner does not
+//! grow far beyond its share keeps its room (M1 in runyard_scheduler::memory): another runner does not
 //! go online while there is no room for both, instead of the heavy job being slowed or stopped.
 //!
 //! - When runyard-master first sees a job on a runner (Runner.Worker), it reads the job's name

@@ -13,7 +13,7 @@
 //!   a plain `systemctl start`) goes through it.
 //! - runyard-master (runyard-master.service, master.rs) is the only process that waits: it starts
 //!   a runner on standby when a seat is free for it, and moves a seat from an idle runner to one
-//!   on standby when another repository needs it. The decisions are runyard_sched::seats.
+//!   on standby when another repository needs it. The decisions are runyard_scheduler::seats.
 //! - A runner holding a seat has a job slot whenever it takes a job, because every online runner
 //!   holds a seat and there are as many seats as slots.
 //!
@@ -147,10 +147,10 @@ pub fn exists(d: &Path, unit: &str) -> bool {
     !gone
 }
 
-/// Seats as the scheduler sees them (runyard_sched::seats).
-pub fn as_seats(v: &[(String, f64)]) -> Vec<runyard_sched::seats::Seat> {
+/// Seats as the scheduler sees them (runyard_scheduler::seats).
+pub fn as_seats(v: &[(String, f64)]) -> Vec<runyard_scheduler::seats::Seat> {
     v.iter()
-        .map(|(u, t)| runyard_sched::seats::Seat {
+        .map(|(u, t)| runyard_scheduler::seats::Seat {
             unit: u.clone(),
             group: group(u),
             since: *t,
@@ -158,13 +158,13 @@ pub fn as_seats(v: &[(String, f64)]) -> Vec<runyard_sched::seats::Seat> {
         .collect()
 }
 
-/// The waiters in the order they get seats (runyard_sched::seats::ranked).
+/// The waiters in the order they get seats (runyard_scheduler::seats::ranked).
 pub fn ranked(
     waiters: &[(String, f64)],
     holders: &[(String, f64)],
     demand: Option<&BTreeMap<String, super::demand::Need>>,
 ) -> Vec<String> {
-    runyard_sched::seats::ranked(&as_seats(waiters), &as_seats(holders), demand)
+    runyard_scheduler::seats::ranked(&as_seats(waiters), &as_seats(holders), demand)
 }
 
 /// A grant not taken within this many seconds lapses (the start it was for did not happen).
@@ -330,8 +330,8 @@ pub fn check(unit: &str) -> i32 {
             // listener (EnvironmentFile of the template); a workflow's env: still wins
             let online = holders(&d, &states).iter().filter(|x| x.0 != unit).count() as u32 + 1;
             let slots = super::enabled(&conf).unwrap_or(0);
-            let n = runyard_sched::threads::threads(cpus(), online, slots);
-            let env: String = runyard_sched::threads::environment(n)
+            let n = runyard_scheduler::threads::threads(cpus(), online, slots);
+            let env: String = runyard_scheduler::threads::environment(n)
                 .into_iter()
                 .map(|(k, v)| format!("{k}={v}\n"))
                 .collect();
