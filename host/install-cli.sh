@@ -69,8 +69,9 @@ if [[ -n "${prebuilt}" ]]; then
   install -m 0755 "${tmp}/${name}/runyard" "${out}.new"
   got="$("${out}.new" --version 2>/dev/null || true)"
   if [[ "${tag}" == dev@* ]]; then
-    # a pre-release version (0.21.0-DEV), the checkout's commit, and "dev build"
-    dev_re="^runyard [0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+ \(${head:0:7}, dev build\)$"
+    # a version (a pre-release, 0.21.0-DEV, except on a release pull request's commit before
+    # its tag), the checkout's commit, and "dev build"
+    dev_re="^runyard [0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)? \(${head:0:7}, dev build\)$"
     [[ "${got}" =~ ${dev_re} ]] || { rm -f "${out}.new"; die "the program of ${tag} says '${got}', expected a development build of ${head:0:7}; nothing was changed"; }
   elif [[ "${got}" != "${expect}" ]]; then
     rm -f "${out}.new"
