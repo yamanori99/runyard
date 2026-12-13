@@ -215,6 +215,80 @@ pub fn estimate(b: &Book, key: &str, budget: u64) -> (u64, Source) {
     (margin.max(lean), source)
 }
 
+/// Method E: what the queued jobs of a group are expected to need ([`estimate`], by the records
+/// of the repository of `unit`, one of the group's runners), heaviest first.
+pub fn queued_needs(b: &Book, unit: &str, names: &[String], budget: u64) -> Vec<u64> {
+    let mut v: Vec<u64> = names
+        .iter()
+        .map(|n| estimate(b, &key(unit, n), budget).0)
+        .collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v
+}
+
+/// Method E for one look of runyard-master: each group's queued jobs ([`queued_needs`], weighed
+/// by the records of the repository of the first runner of the group asked about), and how many
+/// of them the group's runners already stand for (an idle runner, or one given a seat, stands
+/// for the heaviest queued job not yet stood for; one beyond them, for nothing known: 0).
+pub struct Queue<'a> {
+    book: Book,
+    budget: u64,
+    known: &'a std::collections::BTreeMap<String, super::demand::Need>,
+    needs: std::collections::BTreeMap<String, Vec<u64>>,
+    taken: std::collections::BTreeMap<String, usize>,
+}
+
+impl<'a> Queue<'a> {
+    pub fn new(
+        book: Book,
+        budget: u64,
+        known: &'a std::collections::BTreeMap<String, super::demand::Need>,
+    ) -> Self {
+        Queue {
+            book,
+            budget,
+            known,
+            needs: Default::default(),
+            taken: Default::default(),
+        }
+    }
+
+    /// What the next runner of `unit`'s group stands for (0: nothing known).
+    pub fn next(&mut self, unit: &str) -> u64 {
+        let g = super::seats::group(unit);
+        let (book, budget, known) = (&self.book, self.budget, self.known);
+        let needs = self.needs.entry(g.clone()).or_insert_with(|| {
+            known
+                .get(&g)
+                .map(|n| queued_needs(book, unit, &n.names, budget))
+                .unwrap_or_default()
+        });
+        let i = self.taken.get(&g).copied().unwrap_or(0);
+        needs.get(i).copied().unwrap_or(0)
+    }
+
+    /// `unit` stands for the next queued job of its group; what it stands for is returned.
+    pub fn take(&mut self, unit: &str) -> u64 {
+        let w = self.next(unit);
+        *self.taken.entry(super::seats::group(unit)).or_default() += 1;
+        w
+    }
+}
+
+/// Where runyard-master writes what the queued job an idle runner may take next is expected to
+/// need (method E), for M1 and for giving seats up: <seat dir>/queue.<unit>.
+pub fn queue_file(unit: &str) -> PathBuf {
+    super::seats::dir().join(format!("queue.{unit}"))
+}
+
+/// What [`queue_file`] says (0: nothing).
+pub fn read_queue(unit: &str) -> u64 {
+    fs::read_to_string(queue_file(unit))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// Add a run of the job.
 pub fn record(b: &mut Book, key: &str, peak: u64, now: u64) {
     let r = b.entry(key.to_string()).or_default();
@@ -279,6 +353,36 @@ pub struct Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_runners_stand_for_the_heaviest_queued_jobs_of_their_repository() {
+        let gib = 1u64 << 30;
+        let unit = |n: u32| format!("runyard-runner@acme.paper.{n}.service");
+        let mut b = Book::new();
+        for (name, peak) in [("studies", 12 * gib), ("lint", gib), ("test", 6 * gib)] {
+            for _ in 0..KEEP {
+                record(&mut b, &key(&unit(1), name), peak, 1);
+            }
+        }
+        let mut known = std::collections::BTreeMap::new();
+        known.insert(
+            "runyard-runner@acme.paper".to_string(),
+            super::super::demand::Need {
+                queued: 3,
+                names: vec!["lint".into(), "studies".into(), "test".into()],
+                ..Default::default()
+            },
+        );
+        let mut q = Queue::new(b, 16 * gib, &known);
+        // heaviest first, one per runner; beyond the queued jobs nothing is known
+        assert_eq!(q.take(&unit(2)), 12 * gib);
+        assert_eq!(q.next(&unit(3)), 6 * gib);
+        assert_eq!(q.take(&unit(3)), 6 * gib);
+        assert_eq!(q.take(&unit(4)), gib);
+        assert_eq!(q.take(&unit(5)), 0);
+        // another repository with nothing queued
+        assert_eq!(q.next("runyard-runner@acme.other.1.service"), 0);
+    }
 
     const G: u64 = 1 << 30;
 

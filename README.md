@@ -140,7 +140,7 @@ The host decides what each job may use; a workflow asks for nothing and cannot t
 
 - **Seats.** At most `max-concurrent-jobs` jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online on GitHub; the others are on standby, with no process. `runyard-master` gives a free seat to a repository whose jobs are waiting (with a read-only token; without one, the runners take turns). A runner with a job keeps its seat until the job ends.
 - **Memory.** The host keeps a reserve for the OS, the runners' listeners and runyard, and divides the rest into one share per seat. `runyard-master` keeps to four rules:
-  1. *Admission.* A runner goes online only if what the running jobs are known to need (from their past runs) and one more share fit, and enough memory is free.
+  1. *Admission.* A runner goes online only if what the running jobs are known to need (from their past runs) and what the queued job it may take is known to need (a share at least) fit, and enough memory is free.
   2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares; a runner without a job holds only what it uses.
   3. *Giving back.* When another job needs its share, a job beyond its share is slowed until it is back within it. It is not stopped.
   4. *Stopping.* Only if memory is nearly used up and a job within its share keeps waiting for it, the job furthest beyond its share is stopped, with the reason in its log. A job within its share is never stopped.

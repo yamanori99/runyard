@@ -77,6 +77,7 @@ fn host() -> impl Strategy<Value = Host> {
                                     queued: q,
                                     oldest: o,
                                     other_labels: 0,
+                                    names: vec![],
                                 },
                             )
                         })
@@ -276,7 +277,7 @@ fn jobs_strategy() -> impl Strategy<Value = (Vec<Job>, u64, u64)> {
                     high: (h * MIB).max(share),
                     busy,
                     waiting,
-                    expected: if busy { e * MIB } else { 0 },
+                    expected: e * MIB,
                 })
                 .collect();
             (jobs, share, budget)
@@ -328,6 +329,12 @@ proptest! {
         let need: u64 = jobs.iter().map(|j| memory::committed(j, share)).sum();
         if memory::admit(avail * MIB, budget, &jobs, share).is_ok() {
             prop_assert!(need + share <= budget);
+        }
+        // method E: a runner counted as the queued job it stands for, a share at least
+        for next in [0, share / 2, share * 2, budget] {
+            if memory::admit_one(avail * MIB, budget, &jobs, share, next).is_ok() {
+                prop_assert!(need + next.max(share) <= budget);
+            }
         }
         if let Some(s) = memory::shed(budget, &jobs, share) {
             prop_assert!(!s.busy && need > budget);
