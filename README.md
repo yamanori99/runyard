@@ -11,7 +11,7 @@ runyard runs self-hosted GitHub Actions runners on your own Linux machines, so t
 > [!CAUTION]
 > Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/failure-modes.md](docs/failure-modes.md)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python, R and Lean: problems seen only with other toolchains may take longer to fix.
 
-<p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the five steps listed below; each arrow starts where the connection starts"></a></p>
+<p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the five steps listed below; arrows point where things go"></a></p>
 
 1. **Install** runyard on your workstation (the machine you work at) from its GitHub releases (checked before it is installed).
 2. **`runyard init`** prepares each host over SSH.
