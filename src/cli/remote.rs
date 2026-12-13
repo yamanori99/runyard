@@ -475,16 +475,13 @@ pub struct RemoteAdd {
     pub labels: Option<String>,
     pub set_runs_on: bool,
     pub reregister: bool,
-    pub allow_public: bool,
     pub count: Option<u32>,
 }
 
 pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
     // Ask GitHub here, with the user's own gh, before a registration token is requested; the host
     // checks again without credentials.
-    if let Target::Repo { owner, repo } = &o.target
-        && !o.allow_public
-    {
+    if let Target::Repo { owner, repo } = &o.target {
         let out = Captured::gh(&[
             "api",
             &format!("repos/{owner}/{repo}"),
@@ -500,7 +497,7 @@ pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
         }
         if out.status.success() && vis == "public" {
             return Err(format!(
-                "{owner}/{repo} is a public repository; lab runners are for private repositories. Anyone can open a pull request from a fork of a public repository, and its jobs would run on {host}; GitHub-hosted runners are free for public repositories. Nothing was changed. (To register anyway: --allow-public.)"
+                "{owner}/{repo} is a public repository; lab runners are for private repositories. Anyone can open a pull request from a fork of a public repository, and its jobs would run on {host}; GitHub-hosted runners are free for public repositories. Nothing was changed."
             ));
         }
     }
@@ -542,9 +539,6 @@ pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
     }
     if o.reregister {
         args.push("--reregister".into());
-    }
-    if o.allow_public {
-        args.push("--allow-public".into());
     }
     if let Some(n) = o.count {
         args.extend(["--count".into(), n.to_string()]);

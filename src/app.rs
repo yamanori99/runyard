@@ -359,9 +359,10 @@ enum HostCmd {
         #[arg(long)]
         allowed: Vec<std::net::IpAddr>,
     },
-    /// runyard-runner-follow.timer: install a new actions/runner on idle runners that start
-    /// directly (a canary first).
-    RunnerFollow {
+    /// runyard-runner-update.timer: install a new actions/runner on idle runners that start
+    /// directly (a canary first). (runner-follow: its name before 0.21.)
+    #[command(alias = "runner-follow")]
+    RunnerUpdate {
         /// GitHub's answer for the latest release, from a file (tests).
         #[arg(long)]
         release: Option<PathBuf>,
@@ -514,9 +515,9 @@ struct AddArgs {
     /// With --host: also set the repository variable CI_RUNS_ON so its jobs go to these runners.
     #[arg(long)]
     set_runs_on: bool,
-    /// Register to a public repository anyway. Refused by default: on a public repository anyone
-    /// can open a pull request from a fork, and its jobs would run on this host.
-    #[arg(long)]
+    /// Removed in 0.21: runyard never registers a runner to a public repository (anyone can open
+    /// a pull request from a fork, and its jobs would run on the host). Said so, and refused.
+    #[arg(long, hide = true)]
     allow_public: bool,
     /// Read the registration token from this private file and delete it (used by --host).
     #[arg(long, value_name = "FILE", hide = true)]
@@ -692,6 +693,7 @@ fn run(cli: Cli) -> Result<i32, String> {
     }
     let host = sys::Host::new(cli.root);
     match cli.cmd {
+        Cmd::Add(a) if a.allow_public => Err(ALLOW_PUBLIC_GONE.into()),
         Cmd::Add(a) => admin::add(
             &host,
             &admin::AddOpts {
@@ -702,7 +704,6 @@ fn run(cli: Cli) -> Result<i32, String> {
                 removal_token_file: a.removal_token_file,
                 count: a.count,
                 reregister: a.reregister,
-                allow_public: a.allow_public,
                 from_sync: a.from_sync,
             },
         ),
@@ -993,7 +994,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                 }
             }
         }
-        HostCmd::RunnerFollow { release } => {
+        HostCmd::RunnerUpdate { release } => {
             host::runner::listener::follow(&host::runner::listener::FollowOpts { release })
         }
         HostCmd::Preflight { disk, network } => {
@@ -1020,11 +1021,15 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
     })
 }
 
+/// What `add --allow-public` says since 0.21.
+const ALLOW_PUBLIC_GONE: &str = "--allow-public was removed in 0.21: runyard never registers a runner to a public repository (anyone can open a pull request from a fork, and its jobs would run on the host). GitHub-hosted runners are free for public repositories";
+
 fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
     match cmd {
         Cmd::Scratch(_) => Err(
             "scratch runs where you are; log in to the host and run `runyard scratch` there".into(),
         ),
+        Cmd::Add(a) if a.allow_public => Err(ALLOW_PUBLIC_GONE.into()),
         Cmd::Add(a) => {
             if a.token_file.is_some() || a.removal_token_file.is_some() {
                 return Err(
@@ -1041,7 +1046,6 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                     labels: a.labels,
                     set_runs_on: a.set_runs_on,
                     reregister: a.reregister,
-                    allow_public: a.allow_public,
                     count: a.count,
                 },
             )

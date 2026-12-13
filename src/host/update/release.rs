@@ -47,9 +47,9 @@ pub const ENTRY_POINTS: &[(&str, &str, &str, &str)] = &[
     ("maintenance", "runyard-master.sh", "runyard-master", ""),
     (
         "maintenance",
-        "runyard-runner-follow.sh",
+        "runyard-runner-update.sh",
         "runyard",
-        "host runner-follow",
+        "host runner-update",
     ),
 ];
 

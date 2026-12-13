@@ -36,8 +36,8 @@ pub enum Kind {
     Services,
     /// none, or CIDR:reason,... (host/network.rs).
     Networks,
-    /// release, dev or off (host/follow.rs).
-    Follow,
+    /// release, dev or off (host/update/follow.rs).
+    Channel,
 }
 
 pub const KEYS: &[Key] = &[
@@ -96,12 +96,12 @@ pub const KEYS: &[Key] = &[
         about: "labels of every runner added from now on, besides self-hosted, Linux, X64 and the repository's (runners added before keep theirs)",
     },
     Key {
-        name: "follow",
-        var: "RUNYARD_FOLLOW",
+        name: "channel",
+        var: "RUNYARD_CHANNEL",
         default: "release",
         min: 0,
         max: 0,
-        kind: Kind::Follow,
+        kind: Kind::Channel,
         about: "which builds of runyard this host installs by itself, in the OS maintenance window, after the same checks as runyard update: release (the latest release), dev (the newest development build) or off. Never an older version than it runs",
     },
     Key {
@@ -167,6 +167,24 @@ pub const RETIRED: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Settings that were renamed: (old name, old variable, new name, new variable, since). An update
+/// moves the value to the new name by itself (bootstrap's migrate_conf).
+pub const RENAMED: &[(&str, &str, &str, &str, &str)] = &[(
+    "follow",
+    "RUNYARD_FOLLOW",
+    "channel",
+    "RUNYARD_CHANNEL",
+    "0.21",
+)];
+
+/// The renamed setting of this old name or variable: (new name, new variable, since).
+pub fn renamed(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    RENAMED
+        .iter()
+        .find(|(n, v, ..)| *n == name || *v == name)
+        .map(|(_, _, n, v, since)| (*n, *v, *since))
+}
+
 /// The retired setting of this name or variable, with why.
 pub fn retired(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
     RETIRED
@@ -178,6 +196,9 @@ pub fn retired(name: &str) -> Option<(&'static str, &'static str, &'static str)>
 pub fn key(name: &str) -> Result<&'static Key, String> {
     if let Some((n, _, why)) = retired(name) {
         return Err(format!("{n} is {why}"));
+    }
+    if let Some((n, _, since)) = renamed(name) {
+        return Err(format!("{name} was renamed to {n} in {since}"));
     }
     KEYS.iter()
         .find(|k| k.name == name || k.var == name)
@@ -224,7 +245,7 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
             "on" | "off" => Ok(v.to_string()),
             _ => Err(format!("{} must be on or off, not '{value}'", k.name)),
         },
-        Kind::Follow => match v {
+        Kind::Channel => match v {
             "release" | "dev" | "off" => Ok(v.to_string()),
             _ => Err(format!(
                 "{} must be release, dev or off, not '{value}'",

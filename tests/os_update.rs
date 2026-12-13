@@ -306,7 +306,7 @@ fn follow_off_looks_for_nothing() {
     let s = host("follow-off");
     s.set(
         "conf",
-        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_FOLLOW=off\n",
+        "RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_CHANNEL=off\n",
     );
     let base = published(&s, "v99.0.0");
     let r = os(

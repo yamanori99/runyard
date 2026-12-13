@@ -1728,7 +1728,7 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
         out.contains(&format!("-> dev@{c} (runners drained first)")),
         "{out}"
     );
-    assert!(out.contains("config  follow: release -> off"), "{out}");
+    assert!(out.contains("config  channel: release -> off"), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
         calls.contains("cat > \"$HOME/.runyard-incoming\"/SHA256SUMS"),
@@ -2010,4 +2010,21 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
         git_in(&mine, &["rev-parse", "HEAD"]),
         git_in(&mine, &["rev-parse", "origin/main"])
     );
+}
+
+#[test]
+fn add_allow_public_is_refused_and_says_why() {
+    let f = Fake::new("allow-public");
+    for args in [
+        vec!["add", "acme/open", "--allow-public"],
+        vec!["add", "acme/open", "--allow-public", "--host", "host-a"],
+    ] {
+        let (code, out, err) = f.run(&args);
+        assert_ne!(code, 0, "{args:?}: {out}{err}");
+        assert!(
+            err.contains("--allow-public was removed in 0.21"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(!f.dir.join("calls.log").exists(), "nothing was reached");
 }

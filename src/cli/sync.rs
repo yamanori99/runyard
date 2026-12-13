@@ -266,9 +266,9 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
     }
     for c in std::iter::once(&f.defaults.config).chain(f.hosts.values().map(|h| &h.config)) {
         for k in c.keys() {
-            if k == "follow" || k == "RUNYARD_FOLLOW" {
+            if ["follow", "RUNYARD_FOLLOW", "channel", "RUNYARD_CHANNEL"].contains(&k.as_str()) {
                 let m = format!(
-                    "{}: write `channel = \"release\"` or `\"dev\"` (or `version = \"X.Y.Z\"` to keep one build) in [hosts.<name>] or [defaults], in place of config follow",
+                    "{}: write `channel = \"release\"` or `\"dev\"` (or `version = \"X.Y.Z\"` to keep one build) in [hosts.<name>] or [defaults], in place of config {k}",
                     at_lines(&lines_setting(text, k))
                 );
                 if !removed.contains(&m) {
@@ -371,7 +371,7 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             },
         };
         if !at.is_empty() {
-            let key = config::key("follow").map_err(|e| format!("internal: {e}"))?;
+            let key = config::key("channel").map_err(|e| format!("internal: {e}"))?;
             let v = match &want {
                 Want::Release => "release",
                 Want::Dev => "dev",
@@ -2663,7 +2663,7 @@ name = "other/old"
             f.hosts[n]
                 .config
                 .iter()
-                .find(|(k, _)| k.name == "follow")
+                .find(|(k, _)| k.name == "channel")
                 .map(|(_, v)| v.clone())
         };
         assert_eq!((want(0), follow(0).as_deref()), (Want::Dev, Some("dev")));
@@ -2672,7 +2672,7 @@ name = "other/old"
             (Want::Pin(Build::Release("v0.20.0".into())), Some("off"))
         );
         assert_eq!(
-            f.hosts[1].from.get("follow").map(String::as_str),
+            f.hosts[1].from.get("channel").map(String::as_str),
             Some("[hosts.b] version")
         );
         assert_eq!(
