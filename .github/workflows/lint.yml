@@ -114,10 +114,14 @@ jobs:
       - name: tests
         run: cargo test --locked --workspace
 
-  skew:
-    name: older hosts synced by this commit (skew-test)
+  skew-from:
+    name: older hosts synced by this commit (from the latest ${{ matrix.from }})
     needs: changes
     if: needs.changes.outputs.program == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [release, dev]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -137,7 +141,23 @@ jobs:
         env:
           # the older builds' provenance is checked with gh, as on your machine
           GH_TOKEN: ${{ github.token }}
-        run: cargo xtask skew-test
+          FROM: ${{ matrix.from }}
+        run: cargo xtask skew-test --from "${FROM}"
+
+  # the required check: both starting points side by side above, one result here
+  skew:
+    name: older hosts synced by this commit (skew-test)
+    needs: [changes, skew-from]
+    if: always() && needs.changes.outputs.program == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: both starting points passed
+        env:
+          RESULT: ${{ needs.skew-from.result }}
+        run: |
+          echo "skew-test from the latest release and the newest development build: ${RESULT}"
+          [[ "${RESULT}" == success ]]
 
   public:
     name: nothing that must not be published (Gitleaks, denylist, Rust rules)

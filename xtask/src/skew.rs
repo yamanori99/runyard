@@ -33,7 +33,26 @@ struct Old {
     dev: Option<String>,
 }
 
-pub fn run(root: &Path, keep: bool) -> R<i32> {
+/// Which older builds to start from: both (the default), or one, so that CI can run them side by
+/// side.
+#[derive(Clone, Copy, PartialEq)]
+pub enum From {
+    Both,
+    Release,
+    Dev,
+}
+
+impl From {
+    pub fn parse(s: &str) -> Result<From, String> {
+        match s {
+            "release" => Ok(From::Release),
+            "dev" => Ok(From::Dev),
+            _ => Err(format!("skew-test: --from {s}: release or dev")),
+        }
+    }
+}
+
+pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
     let work = std::env::temp_dir().join(format!("runyard-skew-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(work.join("bin")).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -47,13 +66,19 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     println!("skew-test: this commit: {new_version}");
 
     let mut olds = vec![];
-    let release = latest_release()?;
-    olds.push(download(
-        &work,
-        &release,
-        &format!("runyard-{release}-{TARGET}"),
-    )?);
-    let dev = newest_dev()?;
+    if from != From::Dev {
+        let release = latest_release()?;
+        olds.push(download(
+            &work,
+            &release,
+            &format!("runyard-{release}-{TARGET}"),
+        )?);
+    }
+    let dev = if from == From::Release {
+        None
+    } else {
+        newest_dev()?
+    };
     match dev {
         Some((tag, c)) if c != commit => {
             let mut old = download(&work, &tag, &format!("runyard-dev-{c}-{TARGET}"))?;
@@ -61,6 +86,7 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
             olds.push(old);
         }
         Some(_) => println!("skew-test: the newest development build is this commit; skipped"),
+        None if from == From::Release => {}
         None => println!("skew-test: no development build is published; skipped"),
     }
 

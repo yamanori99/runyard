@@ -545,10 +545,7 @@ fn install(
         say(&format!("  {l}"));
     }
     if o.ok {
-        say(&format!(
-            "  the update runs as runyard-update.service; its output: {}",
-            p.update_out.display()
-        ));
+        // `host update --detach` already said where the update runs and where its output goes
         Ok(())
     } else {
         Err(Stop::Failed("could not start the update".into()))
@@ -710,9 +707,9 @@ pub fn install_main(o: InstallOpts) -> i32 {
         None => Source::Fetch,
     };
     say(&format!(
-        "installing {} over {}",
-        build.token(),
-        cur.version
+        "installing {} over runyard {}",
+        build.label(),
+        env!("RUNYARD_VERSION_LONG")
     ));
     match install(
         &p,

@@ -98,6 +98,13 @@ impl Build {
             Build::Dev(c) => format!("{DEV_TAG}@{c}"),
         }
     }
+    /// How a person reads it: the tag, or "dev build" and the commit's first 7 digits.
+    pub fn label(&self) -> String {
+        match self {
+            Build::Release(t) => t.clone(),
+            Build::Dev(c) => format!("dev build {}", c.get(..7).unwrap_or(c)),
+        }
+    }
     /// The archive (and its top directory, without .tar.gz) for `target`.
     pub fn name(&self, target: &str) -> String {
         match self {

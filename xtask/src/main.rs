@@ -23,8 +23,8 @@
 //!   found. Gitleaks is $GITLEAKS, else `gitleaks` on PATH.
 //! - `systemd-test [--keep]`: runyard against the real systemd 259 of Ubuntu 26.04 in a Docker
 //!   container (systemd.rs).
-//! - `skew-test [--keep]`: this checkout's runyard syncs a host that the latest release and the
-//!   newest development build set up (skew.rs).
+//! - `skew-test [--from release|dev] [--keep]`: this checkout's runyard syncs a host that the latest
+//!   release and the newest development build (or only one of them) set up (skew.rs).
 //! - `release prepare [auto|patch|minor]`, `release next-dev`: the edits of a release pull request
 //!   and of the one that follows it (release.rs).
 //! - `sim [RUNS]`: the scheduler's policies side by side on simulated workloads (sim.rs).
@@ -59,14 +59,16 @@ fn main() -> ExitCode {
         ["check-public", dir] => check_public(Source::Dir(PathBuf::from(dir))),
         ["systemd-test"] => systemd::run(&root(), false),
         ["systemd-test", "--keep"] => systemd::run(&root(), true),
-        ["skew-test"] => skew::run(&root(), false),
-        ["skew-test", "--keep"] => skew::run(&root(), true),
+        ["skew-test"] => skew::run(&root(), false, skew::From::Both),
+        ["skew-test", "--keep"] => skew::run(&root(), true, skew::From::Both),
+        ["skew-test", "--from", f] => skew::From::parse(f).and_then(|f| skew::run(&root(), false, f)),
+        ["skew-test", "--from", f, "--keep"] => skew::From::parse(f).and_then(|f| skew::run(&root(), true, f)),
         ["release", "prepare"] => release::prepare(&root(), release::Kind::Auto),
         ["release", "prepare", kind] => release::Kind::parse(kind).and_then(|k| release::prepare(&root(), k)),
         ["release", "next-dev"] => release::next_dev(&root()),
         ["sim"] => sim::run(20),
         ["sim", n] => n.parse().map_err(|_| format!("sim: not a number of runs: {n}")).and_then(sim::run),
-        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]\n       cargo xtask skew-test [--keep]\n       cargo xtask release prepare [auto|patch|minor]\n       cargo xtask release next-dev\n       cargo xtask sim [RUNS]".into()),
+        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]\n       cargo xtask skew-test [--from release|dev] [--keep]\n       cargo xtask release prepare [auto|patch|minor]\n       cargo xtask release next-dev\n       cargo xtask sim [RUNS]".into()),
     };
     match r {
         Ok(0) => ExitCode::SUCCESS,
