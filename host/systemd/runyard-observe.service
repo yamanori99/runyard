@@ -1,0 +1,20 @@
+[Unit]
+Description=runyard-observe: look at the runners' jobs, memory, CPU and disk for runyard-master, and keep what each job did
+After=runyard-clock.service
+ConditionPathExists=/opt/runyard/maintenance/runyard-observe.sh
+
+[Service]
+Slice=runyard-system.slice
+OOMScoreAdjust=-900
+# It says when it is ready and pings the watchdog after every look (every 2 s). Stuck, systemd stops
+# it and Restart= starts it again; meanwhile runyard-master takes its last look as too old after
+# 10 s and gives no seat. The jobs that run go on.
+Type=notify
+NotifyAccess=main
+WatchdogSec=1min
+ExecStart=/opt/runyard/maintenance/runyard-observe.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
