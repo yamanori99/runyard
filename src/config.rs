@@ -89,11 +89,11 @@ pub const KEYS: &[Key] = &[
     Key {
         name: "labels",
         var: "RUNYARD_LABELS",
-        default: "lab",
+        default: "runyard",
         min: 0,
         max: 0,
         kind: Kind::Labels,
-        about: "labels of every runner added from now on, besides self-hosted, Linux, X64 and the repository's (runners added before keep theirs)",
+        about: "labels of every runner, besides self-hosted, Linux, X64 and the repository's; CI_RUNS_ON names them (runyard sync registers runners added before again, each when idle)",
     },
     Key {
         name: "channel",
@@ -434,6 +434,9 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
     let old_text =
         fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (old, _) = effective(&sys::Conf::parse(&old_text), k);
+    if k.kind == Kind::Labels && old != n {
+        crate::instance::note_host_labels(host, &old);
+    }
     let new_text = edit(&old_text, k.var, &n);
     write_atomic(&path, &new_text)?;
     // read back what the hooks will read
@@ -453,7 +456,7 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
     );
     if k.kind == Kind::Labels {
         println!(
-            "runyard: applies to runners added from now on; runners already registered keep their labels"
+            "runyard: applies to runners added from now on; runyard sync registers the others again with them, each when idle"
         );
     } else if k.kind == Kind::Networks {
         if host.is_fake() {

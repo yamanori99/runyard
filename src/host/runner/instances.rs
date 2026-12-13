@@ -254,7 +254,7 @@ pub fn add_instance(p: &Paths, inst: &str) -> Result<PathBuf, String> {
 }
 
 /// The labels every runner of this host gets (besides self-hosted, Linux, X64): the setting
-/// RUNYARD_LABELS (config key labels), "lab" without it.
+/// RUNYARD_LABELS (config key labels), "runyard" without it.
 pub fn base_labels(conf: &crate::sys::Conf) -> String {
     conf.values
         .get("RUNYARD_LABELS")
@@ -264,7 +264,7 @@ pub fn base_labels(conf: &crate::sys::Conf) -> String {
                     .all(|c| c.is_ascii_alphanumeric() || "_.,-".contains(c))
         })
         .cloned()
-        .unwrap_or_else(|| "lab".to_string())
+        .unwrap_or_else(|| "runyard".to_string())
 }
 
 /// As the instance user (gha-<inst>): unpack the runner and register it. The token comes from

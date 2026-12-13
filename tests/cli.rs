@@ -401,7 +401,7 @@ exit 0"#,
         calls.contains("rm -f /dev/shm/runyard-token.ABCDEFGH"),
         "{calls}"
     );
-    assert!(calls.contains(r#"gh variable set CI_RUNS_ON --repo example/paper-2026 --body ["self-hosted","Linux","X64","lab"]"#), "{calls}");
+    assert!(calls.contains(r#"gh variable set CI_RUNS_ON --repo example/paper-2026 --body ["self-hosted","Linux","X64","runyard"]"#), "{calls}");
     assert!(out.contains("its jobs now go to the lab runner"), "{out}");
 }
 

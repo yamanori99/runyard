@@ -505,7 +505,7 @@ struct AddArgs {
     /// declaration files and scripts still work.
     #[arg(long, hide = true)]
     instance: Option<String>,
-    /// Extra runner labels, comma-separated (the host's labels, default "lab", come first; none names the host). Default: none.
+    /// Extra runner labels, comma-separated (the host's labels, default "runyard", come first; none names the host). Default: none.
     #[arg(long)]
     labels: Option<String>,
     /// Register again even if the runner is already registered to this repository (after GitHub
