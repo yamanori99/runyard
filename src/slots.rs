@@ -78,6 +78,27 @@ pub fn doctor(host: &Host, conf: &Conf) -> Report {
             ),
         };
     }
+    // Why free seats are not given (runyard-master, host/seats.rs `held-back`).
+    if let Some((since, why)) = fs::read_to_string(host.p(format!("{SEAT_DIR}/held-back")))
+        .ok()
+        .and_then(|t| {
+            let (a, b) = t.trim_end().split_once(' ')?;
+            Some((a.parse::<i64>().ok()?, b.to_string()))
+        })
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|x| x.as_secs() as i64)
+            .unwrap_or(0);
+        let mins = (now - since).max(0) / 60;
+        let free = (max as usize).saturating_sub(held.len());
+        return Report {
+            level: if mins >= 15 { Level::Warn } else { Level::Ok },
+            detail: format!(
+                "{detail}; {free} free seat(s) held back for {mins} min, queued jobs wait on GitHub: {why}"
+            ),
+        };
+    }
     Report {
         level: Level::Ok,
         detail,

@@ -1026,6 +1026,20 @@ fn doctor_and_status_show_job_slots() {
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(out.contains("seats held: 1 of 2"), "{out}");
+    // a free seat held back: said with the reason, a warning once it lasts
+    f.write(
+        "run/runyard-seats/held-back",
+        "1000 memory: the online runners need 14.4 GiB and another job 4.1 GiB, more than the 16.4 GiB of the jobs' budget\n",
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(
+        out.contains("1 free seat(s) held back for ")
+            && out.contains("queued jobs wait on GitHub: memory: the online runners need 14.4 GiB"),
+        "{out}"
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    assert!(out.contains("[WARN   ] seats held"), "{out}");
+    fs::remove_file(f.root().join("run/runyard-seats/held-back")).unwrap();
     // more seats than the limit: runyard-master went wrong
     for n in [2, 3] {
         f.write(
