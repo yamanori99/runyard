@@ -38,4 +38,4 @@ $RECYCLE.BIN/
 
 # Local tooling
 /.direnv/
-/.envrc.local
+/.envrc
