@@ -114,6 +114,47 @@ jobs:
       - name: tests
         run: cargo test --locked --workspace
 
+  # How much of the program the tests run (cargo llvm-cov), in the run's summary. Not a required
+  # check, and nothing is sent anywhere. The hosts' real systemd (cargo xtask systemd-test) is
+  # not counted.
+  coverage:
+    name: coverage (in the run's summary)
+    needs: changes
+    if: needs.changes.outputs.program == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Rust of rust-toolchain.toml, with llvm-tools
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        run: cargo install --locked cargo-llvm-cov --version 0.9.4
+
+      - name: Tests with coverage
+        run: cargo llvm-cov --locked --workspace --summary-only | tee "${RUNNER_TEMP}/coverage.txt"
+
+      - name: Summary
+        run: |
+          {
+            echo "## Coverage (cargo llvm-cov)"
+            echo
+            grep '^TOTAL' "${RUNNER_TEMP}/coverage.txt" \
+              | awk '{ print "Lines " $10 ", functions " $7 ", regions " $4 }'
+            echo
+            echo "<details><summary>By file</summary>"
+            echo
+            echo '```'
+            cat "${RUNNER_TEMP}/coverage.txt"
+            echo '```'
+            echo "</details>"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
   skew-from:
     name: older hosts synced by this commit (from the latest ${{ matrix.from }})
     needs: changes

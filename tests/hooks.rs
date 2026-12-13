@@ -146,6 +146,10 @@ impl H {
             .env("RUNYARD_SEAT_DIR", self.p("seats"))
             .env("RUNYARD_TEST_UNIT", UNIT)
             .stdin(Stdio::null());
+        // a coverage run (cargo llvm-cov) counts the hook too
+        if let Ok(f) = std::env::var("LLVM_PROFILE_FILE") {
+            c.env("LLVM_PROFILE_FILE", f);
+        }
         for (k, v) in env {
             c.env(k, v);
         }

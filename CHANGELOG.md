@@ -13,6 +13,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - A new resident process, runyard-observe, looks at the runners' jobs, memory, CPU and disk and keeps what each job used; runyard-master gives a seat only on a look at most 10 s old (else none, and status says why), and no longer reads the jobs itself to decide.
 - runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for (not reached, or its own error) keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
 - Release notes end with a link to the commits since the previous release.
+- CI reports how much of the program the tests run (coverage, in the run's summary).
 
 ### Fixed
 
