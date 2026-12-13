@@ -120,6 +120,14 @@ fn scenario(
         "useradd -m -s /bin/bash ops && echo 'ops ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ops \
          && chmod 0440 /etc/sudoers.d/ops",
     )?;
+    // GitHub's SSH host keys, asked here with gh's token: without them the host asks
+    // api.github.com/meta without one, which GitHub refuses (403) when the CI runners' shared
+    // address has used up its limit. A host set up before has them too.
+    if let Some(keys) = github_ssh_keys() {
+        must(&format!(
+            "install -d -m 700 -o ops -g ops ~ops/.ssh && printf '%b' '{keys}' > ~ops/.ssh/known_hosts && chown ops:ops ~ops/.ssh/known_hosts"
+        ))?;
+    }
 
     // the older build sets the host up, as on a real host (its doctor may find what a container
     // lacks; what counts is that it installed itself and runs)
@@ -272,6 +280,25 @@ fn cli(work: &Path, program: &Path, args: &[&str], testing: bool) -> R<(bool, St
     let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&o.stderr));
     Ok((o.status.success(), s))
+}
+
+/// GitHub's SSH host keys as known_hosts lines, from `gh api meta`; None without gh.
+fn github_ssh_keys() -> Option<String> {
+    let o = Command::new("gh")
+        .args(["api", "meta", "--jq", ".ssh_keys[]"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let keys: String = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter(|k| k.starts_with("ssh-") || k.starts_with("ecdsa-"))
+        .filter(|k| {
+            k.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+/=- @.".contains(c))
+        })
+        .map(|k| format!("github.com {k}\n"))
+        .collect();
+    (o.status.success() && !keys.is_empty()).then_some(keys)
 }
 
 fn version_of(program: &Path) -> R<String> {
