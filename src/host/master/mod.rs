@@ -28,6 +28,7 @@ pub mod keepalive;
 pub mod network;
 pub mod seats;
 pub mod share;
+pub mod stuck;
 
 use crate::host::observe::look::{self, Observation};
 use crate::host::{Out, Paths};
@@ -522,8 +523,9 @@ fn shed(p: &Paths, t: &Turns, conf: &sys::Conf, online: &[String], out: &mut dyn
 }
 
 /// The idle runners GitHub may be handing a queued job to (runyard_scheduler::seats::HANDOFF):
-/// online, or done with a job, only seconds ago, while jobs of their repository are queued.
-/// Without the demand none is known, and none is kept.
+/// online, or done with a job, only seconds ago, or of a repository a job was queued for only
+/// seconds ago, while jobs of their repository are queued. Without the demand none is known, and
+/// none is kept.
 fn handing(t: &Turns) -> BTreeSet<String> {
     let now = demand::now_epoch();
     let Some(need) = t.demand.as_ref().and_then(|d| d.fresh(now)) else {
@@ -534,8 +536,7 @@ fn handing(t: &Turns) -> BTreeSet<String> {
         .into_iter()
         .filter(|(u, since)| {
             let idle = t.last_busy.get(u).copied().unwrap_or(0.0).max(*since);
-            let queued = need.get(&seats::group(u)).map_or(0, |n| n.queued);
-            runyard_scheduler::seats::handing(up, idle, queued)
+            runyard_scheduler::seats::handing(up, idle, need.get(&seats::group(u)))
         })
         .map(|x| x.0)
         .collect()

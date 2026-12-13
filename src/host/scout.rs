@@ -32,8 +32,9 @@ pub struct Scout {
 const STUCK_SECS: u64 = 600;
 
 /// Name in the journal, once each, the queued jobs that wait too long: with a runner of their
-/// repository online and idle here (GitHub handed the job to another runner, one that is gone or
-/// offline, and waits for it), or with none online (and why not).
+/// repository online and idle here (GitHub may have given the job to a runner that is gone: these
+/// are also kept in stuck.rs's file, for status, doctor and the job hook), or with none online
+/// (and why not).
 fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
     let Some(st) = t.demand.as_ref().filter(|s| s.fallback.is_none()) else {
         return;
@@ -43,6 +44,7 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
     let holders = seats::holders(&d, &states);
     let held_back = fs::read_to_string(d.join("held-back")).unwrap_or_default();
     let mut queued_now = BTreeSet::new();
+    let mut stuck = vec![];
     for (group, need) in &st.groups {
         let repo = st
             .repos
@@ -56,7 +58,7 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
             .collect();
         for j in &need.jobs {
             queued_now.insert(j.url.clone());
-            if j.waited < STUCK_SECS || t.stuck_said.contains(&j.url) {
+            if j.waited < STUCK_SECS {
                 continue;
             }
             let idle: Vec<&&String> = online
@@ -64,9 +66,19 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
                 .filter(|u| !master::drain::busy_now(u))
                 .collect();
             let m = j.waited / 60;
+            if !idle.is_empty() {
+                stuck.push(master::stuck::Stuck {
+                    repo: repo.clone(),
+                    url: j.url.clone(),
+                    minutes: m,
+                });
+            }
+            if t.stuck_said.contains(&j.url) {
+                continue;
+            }
             out.line(&match (idle.first(), online.is_empty()) {
                 (Some(u), _) => format!(
-                    "{repo}: job {} has waited {m} min while {u} is online and idle: GitHub handed it to a runner that went offline or ended, and waits for that one",
+                    "{repo}: job {} has waited {m} min while {u} is online and idle: GitHub may have given it to a runner that is gone; re-run it (status and doctor say so too)",
                     j.url
                 ),
                 (None, true) => format!(
@@ -83,6 +95,7 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
         }
     }
     t.stuck_said.retain(|u| queued_now.contains(u));
+    master::stuck::write(&master::stuck::path(), &stuck);
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the

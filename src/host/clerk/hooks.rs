@@ -399,6 +399,11 @@ pub fn job_started() -> i32 {
     if crate::keep_private::read(&p.conf).contains(&env("GITHUB_REPOSITORY").to_ascii_lowercase()) {
         println!("{}", crate::keep_private::warning());
     }
+    // jobs of this repository that GitHub has not handed to the idle runners here (stuck.rs)
+    let stuck = crate::host::master::stuck::read(&crate::host::master::stuck::path());
+    for w in crate::host::master::stuck::warnings(&stuck, &env("GITHUB_REPOSITORY")) {
+        println!("{w}");
+    }
     // which run this is, for runyard-master to find the job on GitHub (job_link.rs)
     // _diag: the one place in the runner's directory a job may write (listener.rs)
     let _ = fs::create_dir_all(me.home.join("actions-runner/_diag"));

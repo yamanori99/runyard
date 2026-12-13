@@ -556,3 +556,29 @@ fn a_job_warns_when_its_readme_lacks_the_keep_private_badge() {
     let r = h.hook("job-started", &push_env(&h, &[]));
     assert!(r.ok() && !warns(&r.out), "{}", r.out);
 }
+
+#[test]
+fn a_job_warns_of_jobs_of_its_repository_that_github_has_not_handed_over() {
+    let h = H::new("stuck");
+    let _ = std::fs::create_dir_all(h.p("seats"));
+    std::fs::write(
+        h.p("seats/stuck"),
+        "me/repo\thttps://github.com/me/repo/actions/runs/1/job/2\t12\n",
+    )
+    .unwrap();
+    let r = h.hook("job-started", &push_env(&h, &[]));
+    let warns = |out: &str| {
+        out.lines().any(|l| {
+            l.starts_with("::warning title=runyard: a job of this repository is stuck::")
+                && l.contains("/job/2 has waited 12 min")
+        })
+    };
+    assert!(r.ok() && warns(&r.out), "{}", r.out);
+    std::fs::write(
+        h.p("seats/stuck"),
+        "other/repo\thttps://github.com/other/repo/actions/runs/1/job/2\t12\n",
+    )
+    .unwrap();
+    let r = h.hook("job-started", &push_env(&h, &[]));
+    assert!(r.ok() && !warns(&r.out), "{}", r.out);
+}
