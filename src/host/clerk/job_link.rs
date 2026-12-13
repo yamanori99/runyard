@@ -72,17 +72,17 @@ pub fn hint_text(repo: &str, run_id: &str, attempt: &str) -> Option<String> {
 
 /// The hint of a runner that serves `target`: (owner/repo, run id, attempt). A hint of a
 /// repository the runner does not serve is ignored.
-pub fn parse_hint(text: &str, target: &crate::names::Target) -> Option<(String, u64, u32)> {
+pub fn parse_hint(text: &str, target: &crate::target::Target) -> Option<(String, u64, u32)> {
     let mut l = text.lines().map(str::trim);
     let r = l.next()?;
     let run = l.next()?.parse().ok()?;
     let attempt = l.next()?.parse().ok()?;
     let (owner, name) = r.split_once('/')?;
     let ours = match target {
-        crate::names::Target::Repo { owner: o, repo } => {
+        crate::target::Target::Repo { owner: o, repo } => {
             owner.eq_ignore_ascii_case(o) && name.eq_ignore_ascii_case(repo)
         }
-        crate::names::Target::Org { org } => owner.eq_ignore_ascii_case(org),
+        crate::target::Target::Org { org } => owner.eq_ignore_ascii_case(org),
     };
     (ours && valid_repo(r) && run > 0 && attempt > 0).then(|| (r.to_string(), run, attempt))
 }
@@ -148,13 +148,13 @@ pub enum Found {
 /// the runner logged it, used until GitHub confirms one.
 pub fn resolve(unit: &str, api: &dyn Api, host: &str, name: Option<String>) -> Found {
     let Some(key) = unit
-        .strip_prefix(crate::runner_name::UNIT_PREFIX)
+        .strip_prefix(crate::runner_names::UNIT_PREFIX)
         .and_then(|r| r.strip_suffix(".service"))
-        .filter(|k| crate::names::valid_key(k))
+        .filter(|k| crate::target::valid_key(k))
     else {
         return Found::NoHint;
     };
-    let Some(rn) = crate::runner_name::RunnerName::from_key(key) else {
+    let Some(rn) = crate::runner_names::RunnerName::from_key(key) else {
         return Found::NoHint;
     };
     let Some(home) = super::hooks::passwd_home(&crate::instance::user_of(key)) else {
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn a_hint_is_taken_only_for_a_repository_the_runner_serves_and_well_formed() {
-        use crate::names::Target;
+        use crate::target::Target;
         let repo = Target::Repo {
             owner: "example".into(),
             repo: "A.jl".into(),

@@ -4,7 +4,7 @@
 # the last release, as build.rs does; the README's dev badge shows it):
 # runyard-dev-<commit>-<target>.tar.gz, SHA256SUMS and a signed build provenance (artifact
 # attestation). `runyard update --dev` installs the newest after the same
-# checks as a release (src/dist.rs); `runyard update --host` gives a host the build the machine
+# checks as a release (src/builds.rs); `runyard update --host` gives a host the build the machine
 # runs. One release per build: a published release is immutable on GitHub (its assets and tag
 # cannot change; a deleted release's tag name cannot be used again), so the release is made as a
 # draft with its assets and then published, and the older development builds are deleted with

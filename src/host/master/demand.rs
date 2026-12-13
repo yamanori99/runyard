@@ -591,9 +591,9 @@ pub fn served(records: &Path, conf: &Conf) -> BTreeMap<String, Served> {
             continue;
         };
         let Some((owner, repo)) = rec.get("url").and_then(|u| u.as_str()).and_then(|u| {
-            match crate::names::Target::from_url(u)? {
-                crate::names::Target::Repo { owner, repo } => Some((owner, repo)),
-                crate::names::Target::Org { org } => Some((org, String::new())),
+            match crate::target::Target::from_url(u)? {
+                crate::target::Target::Repo { owner, repo } => Some((owner, repo)),
+                crate::target::Target::Org { org } => Some((org, String::new())),
             }
         }) else {
             continue;

@@ -479,7 +479,7 @@ fn runners(p: &Paths) -> Vec<(String, String, Info, bool)> {
         let Some(inst) = n.strip_suffix(".json") else {
             continue;
         };
-        if !crate::names::valid_instance(inst) {
+        if !crate::target::valid_instance(inst) {
             continue;
         }
         let Some(unit) = super::instances::unit(p, &root, inst) else {

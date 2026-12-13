@@ -1,8 +1,8 @@
 //! `add` and `remove` on the runner host (root).
 
 use crate::instance::{self, Instance};
-use crate::names::{self, Target};
 use crate::sys::{self, Host};
+use crate::target::{self, Target};
 use crate::token::{self, Kind};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ fn require_bootstrap(host: &Host) -> Result<(), String> {
 pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     require_admin(host)?;
     // Runners are named after what they are registered to (0.10): owner.repo.1, owner.repo.2, ...
-    let base = names::key_base(&o.target);
+    let base = target::key_base(&o.target);
     if let Some(i) = &o.instance
         && i != &base
     {
@@ -106,7 +106,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     let count = match o.count {
         Some(n) if (1..=16).contains(&n) => n,
         Some(n) => return Err(format!("--count must be between 1 and 16, not {n}")),
-        None => match crate::slots::limit(&conf) {
+        None => match crate::seat_limit::limit(&conf) {
             Ok(0) | Err(_) => 2,
             Ok(n) => n.min(16),
         },
@@ -127,7 +127,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     // The group: <base>-1 ... <base>-N. Others registered to the same repository are left alone.
     let members: Vec<&Instance> = all
         .iter()
-        .filter(|i| names::member_number(&base, &i.name).is_some())
+        .filter(|i| target::member_number(&base, &i.name).is_some())
         .collect();
     for m in &members {
         if let Ok(r) = &m.registration
@@ -236,7 +236,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     // Scale down: members above the count, removed only while idle (a busy one keeps its job).
     let extra: Vec<&&Instance> = members
         .iter()
-        .filter(|m| names::member_number(&base, &m.name).is_some_and(|k| k > count))
+        .filter(|m| target::member_number(&base, &m.name).is_some_and(|k| k > count))
         .collect();
     if !extra.is_empty() {
         let removal = token::obtain(&o.target, Kind::Removal, o.removal_token_file.as_deref())?;
@@ -273,7 +273,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     let others: Vec<&str> = all
         .iter()
         .filter(of_repo)
-        .filter(|i| names::member_number(&base, &i.name).is_none())
+        .filter(|i| target::member_number(&base, &i.name).is_none())
         .map(|i| i.name.as_str())
         .collect();
     println!();
@@ -292,7 +292,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     println!(
         "runyard: done. {} has {count} runner(s) here; at most {} job(s) run at once on this host (runyard config get max-concurrent-jobs).",
         o.target.display(),
-        crate::slots::limit(&conf).unwrap_or(2)
+        crate::seat_limit::limit(&conf).unwrap_or(2)
     );
     if let Target::Repo { owner, repo } = &o.target
         && !o.from_sync
@@ -673,7 +673,7 @@ pub fn no_service_hint(i: &Instance) -> String {
             i.name
         ),
         Err(_) => format!(
-            "not registered: a removed instance whose user and files were kept. Delete them with: sudo runyard remove {} --purge",
+            "not registered: a removed runner whose user and files were kept. Delete them with: sudo runyard remove {} --purge",
             i.name
         ),
     }
@@ -705,7 +705,7 @@ pub fn select(host: &Host, what: &str) -> Result<Vec<Instance>, String> {
             .trim()
             .parse()
             .map_err(|_| format!("'{what}': the number after # is not a number"))?;
-        let key = format!("{}.{n}", names::key_base(&t));
+        let key = format!("{}.{n}", target::key_base(&t));
         return all
             .into_iter()
             .find(|i| i.name.eq_ignore_ascii_case(&key))
@@ -731,7 +731,7 @@ pub fn select(host: &Host, what: &str) -> Result<Vec<Instance>, String> {
         }
         return Ok(v);
     }
-    if !names::valid_instance(what) {
+    if !target::valid_instance(what) {
         return Err(format!(
             "'{what}' is neither <owner>/<repo> nor a runner's name"
         ));

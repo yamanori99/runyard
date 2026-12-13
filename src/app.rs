@@ -2,7 +2,7 @@
 
 use crate::{
     cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::sync, cli::update,
-    config, host, names, readtoken, sys, ui,
+    config, host, read_token, sys, target, ui,
 };
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -679,7 +679,7 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Add(a) => admin::add(
             &host,
             &admin::AddOpts {
-                target: names::Target::parse(&a.target, a.org)?,
+                target: target::Target::parse(&a.target, a.org)?,
                 instance: a.instance,
                 labels: a.labels,
                 token_file: a.token_file,
@@ -710,10 +710,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             match t.what {
                 TokenCmd::Set { owner, token_file } => {
-                    readtoken::set(&owner, token_file.as_deref())
+                    read_token::set(&owner, token_file.as_deref())
                 }
-                TokenCmd::Remove { owner } => readtoken::remove(&owner),
-                TokenCmd::List => readtoken::list(),
+                TokenCmd::Remove { owner } => read_token::remove(&owner),
+                TokenCmd::List => read_token::list(),
             }
         }
         Cmd::Config(c) => match c.what {
@@ -821,11 +821,11 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             Ok(()) => 0,
             Err(_) => 1,
         },
-        HostCmd::Wreck => host::update::maint::wreck(),
+        HostCmd::Wreck => host::update::timers::wreck(),
         HostCmd::Master { once } => host::master::main(once),
         HostCmd::Rollback { drain_timeout } => host::update::bootstrap::rollback(drain_timeout),
-        HostCmd::Clock => host::update::maint::clock(),
-        HostCmd::Cleanup => host::update::maint::cleanup(),
+        HostCmd::Clock => host::update::timers::clock(),
+        HostCmd::Cleanup => host::update::timers::cleanup(),
         HostCmd::OsUpdate {
             scheduled,
             drain_timeout,
@@ -901,7 +901,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::PrepareRunner => host::runner::instances::prepare_runner()?,
         HostCmd::ForgetService => host::runner::instances::forget_service()?,
         HostCmd::Names { target, n, org } => {
-            let r = crate::runner_name::RunnerName::new(names::Target::parse(&target, org)?, n);
+            let r = crate::runner_names::RunnerName::new(target::Target::parse(&target, org)?, n);
             println!("display {}", r.display());
             println!("key {}", r.key());
             println!("unit {}", r.unit());
@@ -950,7 +950,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             if !crate::instance::valid_unit(&unit) {
                 return Err(format!("not a runner unit: {unit}"));
             }
-            match host::master::jobcg::kill_job(&unit) {
+            match host::master::job_cgroup::kill_job(&unit) {
                 Some(n) => {
                     println!(
                         "runyard: ended the job of {unit} ({n} process(es)); the runner stays online"
@@ -1007,7 +1007,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
             remote::add(
                 host,
                 &remote::RemoteAdd {
-                    target: names::Target::parse(&a.target, a.org)?,
+                    target: target::Target::parse(&a.target, a.org)?,
                     org: a.org,
                     instance: a.instance,
                     labels: a.labels,
@@ -1068,7 +1068,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                 if !host::master::demand::valid_owner(&owner) {
                     return Err(format!("not a GitHub user or organization name: {owner}"));
                 }
-                let tok = readtoken::prompt(&owner)?;
+                let tok = read_token::prompt(&owner)?;
                 let f = remote::TokenFile::new(
                     host,
                     remote::upload_private(host, &format!("{tok}\n"))?,
@@ -1139,7 +1139,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                 repo: r
                     .repo
                     .as_deref()
-                    .map(|s| names::Target::parse(s, false))
+                    .map(|s| target::Target::parse(s, false))
                     .transpose()?,
                 purge: r.purge,
                 yes: r.yes,
@@ -1156,13 +1156,13 @@ fn prepare_opts<'a>(
 ) -> Result<remote::Prepare<'a>, String> {
     // The hosts get the build this program is: its release, or the development build of its
     // commit (checked and delivered; a host builds nothing).
-    let build = crate::dist::own_build()?;
+    let build = crate::builds::own_build()?;
     Ok(remote::Prepare {
         title,
         repo_url: r
             .repo_url
             .clone()
-            .unwrap_or_else(|| format!("https://github.com/{}.git", crate::dist::repo())),
+            .unwrap_or_else(|| format!("https://github.com/{}.git", crate::builds::repo())),
         build,
         verbose: r.verbose,
         force: r.force,

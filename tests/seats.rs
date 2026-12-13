@@ -506,7 +506,7 @@ fn runners_paused_by_0_7_are_started_again() {
     assert!(s.logged(&format!("start {}", u("a-1"))) && !s.s.exists("var/paused"));
 }
 
-/// A job known to grow far beyond its share keeps its room (weights.rs, M1): with four seats
+/// A job known to grow far beyond its share keeps its room (job_sizes.rs, M1): with four seats
 /// of 4 GiB on 17.5 GiB and a job that used 9 GiB last time, an idle runner gives its seat up
 /// (the one using least), never the runner with the job, and no runner goes online in its place.
 #[test]
@@ -582,7 +582,7 @@ fn an_idle_runner_gives_its_seat_up_to_a_heavy_job() {
     assert_eq!(s.seated(), "a-1 b-1 c-1");
     assert_eq!(
         s.s.get(&format!("seats/expect.{}", u("a-1"))).trim(),
-        // one run so far: its most and 15 % (weights.rs, estimate)
+        // one run so far: its most and 15 % (job_sizes.rs, estimate)
         (9 * gib + 9 * gib * 15 / 100).to_string()
     );
 }

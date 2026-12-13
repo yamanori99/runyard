@@ -85,7 +85,7 @@ impl Target {
     }
 }
 
-/// An instance name: a runner key (`owner.repo.n`, 0.10; see runner_name.rs), or a name of
+/// An instance name: a runner key (`owner.repo.n`, 0.10; see runner_names.rs), or a name of
 /// runyard before 0.10: `[a-z][a-z0-9-]{0,15}`.
 pub fn valid_instance(s: &str) -> bool {
     valid_legacy(s) || valid_key(s)
@@ -102,7 +102,7 @@ pub fn valid_legacy(s: &str) -> bool {
 
 /// A runner key made from the target and number (owner.repo.n or org.n), and nothing else.
 pub fn valid_key(s: &str) -> bool {
-    s.len() <= 160 && crate::runner_name::RunnerName::from_key(s).is_some_and(|r| r.key() == s)
+    s.len() <= 160 && crate::runner_names::RunnerName::from_key(s).is_some_and(|r| r.key() == s)
 }
 
 /// The base of the runner keys of a target: `owner.repo` (keys are `owner.repo.1`, ...), or

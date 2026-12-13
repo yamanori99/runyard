@@ -97,12 +97,12 @@ fn identity(conf: &Conf) -> Me {
         passwd_home(&user).unwrap_or_else(|| die(&format!("{user} has no passwd entry")))
     };
     let inst = if let Some(i) = user.strip_prefix("gha-") {
-        crate::names::valid_legacy(i).then(|| i.to_string())
-    } else if user.starts_with(crate::runner_name::USER_PREFIX) {
+        crate::target::valid_legacy(i).then(|| i.to_string())
+    } else if user.starts_with(crate::runner_names::USER_PREFIX) {
         home_raw
             .file_name()
             .and_then(|f| f.to_str())
-            .filter(|k| crate::names::valid_key(k) && crate::instance::user_of(k) == user)
+            .filter(|k| crate::target::valid_key(k) && crate::instance::user_of(k) == user)
             .map(String::from)
     } else {
         None
@@ -323,7 +323,7 @@ fn own_unit() -> Option<String> {
     }
     let text = fs::read_to_string("/proc/self/cgroup").ok()?;
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let unit = crate::host::master::jobcg::unit_of(Path::new(path));
+    let unit = crate::host::master::job_cgroup::unit_of(Path::new(path));
     let name = unit.file_name()?.to_str()?.to_string();
     crate::instance::is_runner_unit(&name).then_some(name)
 }
@@ -397,10 +397,10 @@ pub fn job_started() -> i32 {
         q("GITHUB_JOB"),
         q("GITHUB_RUN_ID")
     ));
-    // which run this is, for runyard-master to find the job on GitHub (jobref.rs)
-    let hint = me.home.join("actions-runner").join(super::jobref::HINT);
+    // which run this is, for runyard-master to find the job on GitHub (job_link.rs)
+    let hint = me.home.join("actions-runner").join(super::job_link::HINT);
     let _ = fs::remove_file(&hint);
-    if let Some(t) = super::jobref::hint_text(
+    if let Some(t) = super::job_link::hint_text(
         &env("GITHUB_REPOSITORY"),
         &env("GITHUB_RUN_ID"),
         &env("GITHUB_RUN_ATTEMPT"),
@@ -569,7 +569,7 @@ pub fn job_completed() -> i32 {
     let me = identity(&conf);
     report_stopped();
     report_oom(&me);
-    let _ = fs::remove_file(me.home.join("actions-runner").join(super::jobref::HINT));
+    let _ = fs::remove_file(me.home.join("actions-runner").join(super::job_link::HINT));
     let work = me.home.join("work");
     let wr = match fs::canonicalize(&work) {
         Ok(w) if w.starts_with(&me.home) && w != me.home => w,

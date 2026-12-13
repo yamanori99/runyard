@@ -19,9 +19,9 @@
 use crate::cli::admin::RUNS_ON;
 use crate::cli::remote::{self, TokenFile, sh_quote};
 use crate::config::{self, Key};
-use crate::names::{self, Target};
 use crate::run::{Captured, Interactive};
 use crate::sys::Conf;
+use crate::target::{self, Target};
 use crate::token::Kind;
 use crate::ui::Style;
 use serde::Deserialize;
@@ -301,7 +301,7 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             }
             None => f.hosts.keys().cloned().collect(),
         };
-        let base = names::key_base(&target);
+        let base = target::key_base(&target);
         if let Some(l) = &r.labels
             && (l.is_empty()
                 || !l
@@ -398,7 +398,7 @@ impl Fleet {
                 let e = org_specs.entry(key).or_insert_with(|| {
                     let target = Target::Org { org: o.clone() };
                     RepoSpec {
-                        base: names::key_base(&target),
+                        base: target::key_base(&target),
                         target,
                         full: o.clone(),
                         hosts: vec![],
@@ -467,7 +467,7 @@ impl Fleet {
             let Ok(target) = Target::parse(&full, false) else {
                 continue;
             };
-            let base = names::key_base(&target);
+            let base = target::key_base(&target);
             self.repos.push(RepoSpec {
                 target,
                 full,
@@ -648,7 +648,7 @@ pub struct HostPlan {
 
 /// The number of runners `add` gives a repository without --count.
 fn default_count(conf: &Conf) -> u32 {
-    match crate::slots::limit(conf) {
+    match crate::seat_limit::limit(conf) {
         Ok(0) | Err(_) => 2,
         Ok(n) => n.min(16),
     }
@@ -753,7 +753,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
             continue;
         }
         match mine.iter().find(|r| r.full.eq_ignore_ascii_case(&repo)) {
-            Some(r) => match names::member_number(&r.base, &rec.name) {
+            Some(r) => match target::member_number(&r.base, &rec.name) {
                 Some(n) => have.entry(r.full.clone()).or_default().push(n),
                 None => steps.push(Step::Remove {
                     instance: rec.name.clone(),
@@ -784,7 +784,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
                 .iter()
                 .filter(|x| !x.direct)
                 .filter(|x| repo_of_url(&x.url).is_some_and(|u| u.eq_ignore_ascii_case(&r.full)))
-                .filter_map(|x| names::member_number(&r.base, &x.name))
+                .filter_map(|x| target::member_number(&r.base, &x.name))
                 .collect();
             old.sort_unstable();
             if old.is_empty() || st.version_triple().is_none_or(|v| v < DIRECT_HOST_VERSION) {
@@ -1791,12 +1791,12 @@ fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> 
             host,
             &remote::Prepare {
                 title: "update",
-                repo_url: format!("https://github.com/{}.git", crate::dist::repo()),
+                repo_url: format!("https://github.com/{}.git", crate::builds::repo()),
                 verbose: false,
                 force: false,
                 drain_timeout: None,
                 skip_if_current: true,
-                build: crate::dist::own_build()?,
+                build: crate::builds::own_build()?,
             },
         )?;
         if code != 0 {

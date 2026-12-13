@@ -1,7 +1,7 @@
 //! Runner instances on this host: discovery, registration data, service and recent jobs.
 
-use crate::names::{Target, valid_instance};
 use crate::sys::{self, Host};
+use crate::target::{Target, valid_instance};
 use std::fs;
 use std::path::PathBuf;
 
@@ -91,7 +91,8 @@ pub fn discover(host: &Host) -> Result<Vec<Instance>, String> {
 
 /// The Linux user of an instance: ry-... for a runner key (0.10), gha-<name> before.
 pub fn user_of(inst: &str) -> String {
-    match crate::runner_name::RunnerName::from_key(inst).filter(|_| crate::names::valid_key(inst)) {
+    match crate::runner_names::RunnerName::from_key(inst).filter(|_| crate::target::valid_key(inst))
+    {
         Some(r) => r.user(),
         None => format!("gha-{inst}"),
     }
@@ -99,7 +100,8 @@ pub fn user_of(inst: &str) -> String {
 
 /// `owner/repo #n` for a runner key; the name itself for an older instance.
 pub fn display_of(inst: &str) -> String {
-    match crate::runner_name::RunnerName::from_key(inst).filter(|_| crate::names::valid_key(inst)) {
+    match crate::runner_names::RunnerName::from_key(inst).filter(|_| crate::target::valid_key(inst))
+    {
         Some(r) => r.display(),
         None => inst.to_string(),
     }
@@ -107,16 +109,17 @@ pub fn display_of(inst: &str) -> String {
 
 /// `owner/repo #n` for a runner unit (runyard-runner@<key>.service); the unit name otherwise.
 pub fn display_of_unit(unit: &str) -> String {
-    unit.strip_prefix(crate::runner_name::UNIT_PREFIX)
+    unit.strip_prefix(crate::runner_names::UNIT_PREFIX)
         .and_then(|r| r.strip_suffix(".service"))
-        .filter(|k| crate::names::valid_key(k))
+        .filter(|k| crate::target::valid_key(k))
         .map_or_else(|| unit.to_string(), display_of)
 }
 
 /// The unit a new instance gets: runyard-runner@<key>.service for a runner key, the unit name
 /// of runyard before 0.10 otherwise.
 pub fn unit_for(inst: &str) -> String {
-    match crate::runner_name::RunnerName::from_key(inst).filter(|_| crate::names::valid_key(inst)) {
+    match crate::runner_names::RunnerName::from_key(inst).filter(|_| crate::target::valid_key(inst))
+    {
         Some(r) => r.unit(),
         None => format!("actions.runner.lab-{inst}.service"),
     }
@@ -126,12 +129,12 @@ pub fn unit_for(inst: &str) -> String {
 /// home directory is named after (checked against the user name derived from it).
 pub fn instance_of_user(user: &str) -> Option<String> {
     if let Some(i) = user.strip_prefix("gha-") {
-        return crate::names::valid_legacy(i).then(|| i.to_string());
+        return crate::target::valid_legacy(i).then(|| i.to_string());
     }
-    if user.starts_with(crate::runner_name::USER_PREFIX) {
+    if user.starts_with(crate::runner_names::USER_PREFIX) {
         let home = crate::host::clerk::hooks::passwd_home(user)?;
         let key = home.file_name()?.to_str()?.to_string();
-        return (crate::names::valid_key(&key) && user_of(&key) == user).then_some(key);
+        return (crate::target::valid_key(&key) && user_of(&key) == user).then_some(key);
     }
     None
 }
@@ -146,9 +149,9 @@ pub fn is_runner_unit(u: &str) -> bool {
 
 /// A unit of the template runyard-runner@.service (0.10).
 pub fn is_template_unit(u: &str) -> bool {
-    u.strip_prefix(crate::runner_name::UNIT_PREFIX)
+    u.strip_prefix(crate::runner_names::UNIT_PREFIX)
         .and_then(|r| r.strip_suffix(".service"))
-        .is_some_and(crate::names::valid_key)
+        .is_some_and(crate::target::valid_key)
 }
 
 /// A unit name that is safe to give to systemctl and to join to a directory (no slash, no "..").

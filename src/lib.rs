@@ -19,18 +19,18 @@
 //! installed as `runyard`.
 
 pub mod app;
+mod builds;
 mod cli;
 mod clock;
 mod config;
-mod dist;
 mod host;
 mod instance;
-mod names;
 mod orggroup;
-mod readtoken;
+mod read_token;
 mod run;
-pub(crate) mod runner_name;
-mod slots;
+pub(crate) mod runner_names;
+mod seat_limit;
 mod sys;
+mod target;
 mod token;
 mod ui;

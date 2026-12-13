@@ -9,8 +9,8 @@ pub struct Row {
     pub state: String,
     pub last: String,
     pub jobs: Vec<Job>,
-    /// The GitHub job it runs, as runyard-master found it (host/jobref.rs); only while busy.
-    pub job: Option<crate::host::clerk::jobref::JobRef>,
+    /// The GitHub job it runs, as runyard-master found it (host/clerk/job_link.rs); only while busy.
+    pub job: Option<crate::host::clerk::job_link::JobRef>,
 }
 
 /// An instance without registration and service: `remove` without --purge left its user and files.
@@ -268,7 +268,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         (
             is_removed(&r.inst),
             r.inst.target_display(),
-            crate::names::member_number(
+            crate::target::member_number(
                 r.inst.name.rsplit_once('-').map(|x| x.0).unwrap_or(""),
                 &r.inst.name,
             )
@@ -310,7 +310,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     let seats = host.p("/run/runyard-seats");
     for r in rows.iter_mut().filter(|r| r.state.starts_with("busy: ")) {
         if let Some(u) = &r.inst.unit {
-            r.job = crate::host::clerk::jobref::load_in(&seats, u);
+            r.job = crate::host::clerk::job_link::load_in(&seats, u);
         }
     }
     let space = sys::disk_space(&host.p(conf.runner_root()));
@@ -326,7 +326,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             "min_free_gib": conf.min_free_gib(),
             "maintenance": maint.text,
             "maintenance_leftover": maint.leftover(),
-            "job_slots": crate::slots::doctor(host, &conf).detail,
+            "job_slots": crate::seat_limit::doctor(host, &conf).detail,
             "instances": rows.iter().map(|r| serde_json::json!({
                 "instance": r.inst.name,
                 "user": r.inst.user(),
@@ -357,7 +357,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     println!(
         "runyard: {}{}",
         env!("RUNYARD_VERSION_LONG"),
-        if crate::dist::is_release_build() {
+        if crate::builds::is_release_build() {
             ""
         } else {
             " (not a release)"
@@ -408,7 +408,10 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             v => format!("differ from the defaults: {}", v.join(", ")),
         }
     );
-    println!("seats held: {}", crate::slots::doctor(host, &conf).detail);
+    println!(
+        "seats held: {}",
+        crate::seat_limit::doctor(host, &conf).detail
+    );
     let (warn, share) = crate::host::master::share::report(&conf);
     let line = format!("per job: {share}");
     println!("{}", if warn { st.yellow(&line) } else { line });
@@ -768,7 +771,7 @@ fn starts_part(col: usize, rest: &str) -> bool {
                     && rest
                         .split(':')
                         .next()
-                        .is_some_and(crate::names::valid_instance))
+                        .is_some_and(crate::target::valid_instance))
                     && rest.contains(": ")
         }
         _ => false,
@@ -919,7 +922,7 @@ pub fn os_update_line(host: &Host, conf: &sys::Conf) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn row(n: u32, state: &str, job: Option<crate::host::clerk::jobref::JobRef>) -> Row {
+    fn row(n: u32, state: &str, job: Option<crate::host::clerk::job_link::JobRef>) -> Row {
         let name = format!("example.A.jl.{n}");
         Row {
             inst: Instance {
@@ -947,7 +950,7 @@ mod tests {
 
     #[test]
     fn running_jobs_show_the_job_page_or_the_run_page_and_idle_runners_nothing() {
-        use crate::host::clerk::jobref::JobRef;
+        use crate::host::clerk::job_link::JobRef;
         let j = |id| JobRef {
             repo: "example/A.jl".into(),
             run_id: 123,

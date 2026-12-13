@@ -48,7 +48,7 @@ pub const KEYS: &[Key] = &[
         min: 0,
         max: 16,
         kind: Kind::Number,
-        about: "jobs that may run at the same time on this host, over all instances (0 = no limit)",
+        about: "jobs that may run at the same time on this host, over all runners (0 = no limit)",
     },
     Key {
         name: "min-free-gib",

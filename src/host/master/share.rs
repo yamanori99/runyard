@@ -175,9 +175,9 @@ pub fn observe(units: &[String]) -> Vec<Job> {
                 high: read_bytes(&d.join("memory.high"))?,
                 busy,
                 expected: if busy {
-                    super::weights::read_expect(u)
+                    super::job_sizes::read_expect(u)
                 } else {
-                    super::weights::read_queue(u)
+                    super::job_sizes::read_queue(u)
                 },
                 waiting: fs::read_to_string(d.join("memory.pressure"))
                     .ok()
@@ -192,12 +192,12 @@ pub fn observe(units: &[String]) -> Vec<Job> {
 pub fn busy(d: &std::path::Path) -> bool {
     [
         d.to_path_buf(),
-        d.join(super::jobcg::LISTENER),
-        d.join(super::jobcg::JOB),
+        d.join(super::job_cgroup::LISTENER),
+        d.join(super::job_cgroup::JOB),
     ]
     .iter()
     .any(|g| {
-        super::jobcg::procs_in(g)
+        super::job_cgroup::procs_in(g)
             .iter()
             .any(|(_, _, c)| c == "Runner.Worker")
     })
@@ -293,7 +293,7 @@ fn own_cgroup() -> Option<std::path::PathBuf> {
     let rel = t.lines().find_map(|l| l.strip_prefix("0::"))?;
     let own = std::path::Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
     // in a runner unit split by 0.18, the limits and counters are the unit's
-    Some(super::jobcg::unit_of(&own).to_path_buf())
+    Some(super::job_cgroup::unit_of(&own).to_path_buf())
 }
 
 /// The name of this process's runner unit (for the job hooks).
@@ -356,7 +356,7 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
         if j.busy && v < j.current && w.slowed.insert(u.clone()) {
             out.line(&format!(
                 "{u}: its job is slowed{}: it uses {:.1} GiB, beyond its share of {:.1} GiB, and the other jobs need their shares; memory.high now {:.1} GiB",
-                crate::host::clerk::jobref::about(&u),
+                crate::host::clerk::job_link::about(&u),
                 gib(j.current),
                 gib(share),
                 gib(v)
@@ -364,7 +364,7 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
         } else if v >= j.current && w.slowed.remove(&u) {
             out.line(&format!(
                 "{u}: its job is no longer slowed{} (memory.high {:.1} GiB)",
-                crate::host::clerk::jobref::about(&u),
+                crate::host::clerk::job_link::about(&u),
                 gib(v)
             ));
         }
@@ -394,12 +394,12 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
                 "{} ({:.1} GiB{})",
                 crate::instance::display_of_unit(&j.unit),
                 gib(j.current),
-                crate::host::clerk::jobref::load(&j.unit)
+                crate::host::clerk::job_link::load(&j.unit)
                     .map_or(String::new(), |r| format!(", {}", r.url()))
             )
         })
         .collect();
-    let job = crate::host::clerk::jobref::load(&v.unit);
+    let job = crate::host::clerk::job_link::load(&v.unit);
     let reason = format!(
         "runyard stopped the steps of this job{} because the host ran out of memory for its jobs: the job used {:.1} GiB, {:.1} GiB beyond the {:.1} GiB this host keeps for each job, while {} other job(s) within their share waited for memory for {:.0} s. Re-run it: runyard now knows how much this job uses and keeps room for it",
         job.as_ref()
@@ -410,7 +410,7 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
         starved.len(),
         now - since
     );
-    let worker = super::jobcg::worker_of(&v.unit);
+    let worker = super::job_cgroup::worker_of(&v.unit);
     let _ = fs::write(
         stopped_file(&v.unit),
         format!("{}\n{reason}\n", worker.unwrap_or(0)),
@@ -421,7 +421,7 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
     out.line(&format!(
         "{}: stopped the steps of its job{} ({n} process(es)), Runner.Worker kept to report it: it used {:.1} GiB of memory, {:.1} GiB beyond its share of {:.1} GiB, while {} waited for memory for {:.0} s. The runner stays online",
         v.unit,
-        crate::host::clerk::jobref::about(&v.unit),
+        crate::host::clerk::job_link::about(&v.unit),
         gib(v.current),
         gib(v.current - share),
         gib(share),
@@ -446,7 +446,7 @@ fn forget_stopped(online: &[String]) {
             .next()
             .and_then(|l| l.trim().parse().ok())
             .unwrap_or(0);
-        if !online.iter().any(|u| u == unit) || super::jobcg::worker_of(unit) != Some(pid) {
+        if !online.iter().any(|u| u == unit) || super::job_cgroup::worker_of(unit) != Some(pid) {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -495,7 +495,7 @@ pub fn to_stop(procs: &[(i32, i32, String)], main: i32) -> Vec<i32> {
 
 fn stop_job(unit: &str) -> usize {
     // a unit split by 0.18: its job, all of it, apart from the listener
-    if let Some(n) = super::jobcg::kill_job(unit) {
+    if let Some(n) = super::job_cgroup::kill_job(unit) {
         return n;
     }
     let Some(d) = unit_cgroup(unit) else { return 0 };

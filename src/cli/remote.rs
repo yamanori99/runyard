@@ -3,8 +3,8 @@
 //! tmpfs, and are deleted by the host as soon as they are read. Nothing is left on the host.
 
 use crate::cli::admin::RUNS_ON;
-use crate::names::Target;
 use crate::run::{Captured, Interactive};
+use crate::target::Target;
 use crate::token::{self, Kind};
 
 /// Quote for the remote POSIX shell.
@@ -144,8 +144,8 @@ pub const SRC: &str = "/opt/runyard/src";
 /// for a password in the middle of the output); its old commit is kept as the branch
 /// `before-<time>`. GitHub's SSH host keys come from https://api.github.com/meta
 /// over HTTPS, so the first clone does not have to trust an unknown key. Prints one summary line.
-pub fn fetch_script(repo_url: &str, at: Option<&crate::dist::Build>) -> String {
-    use crate::dist::Build;
+pub fn fetch_script(repo_url: &str, at: Option<&crate::builds::Build>) -> String {
+    use crate::builds::Build;
     // A release: the checkout is put at its tag (detached), so the host's files and the program
     // come from one commit; a development build: at its commit of the default branch, the same
     // way. None (no program is delivered): the head of the default branch.
@@ -235,7 +235,7 @@ pub struct Prepare<'a> {
     pub skip_if_current: bool,
     /// What the host gets: a release, or the development build of a commit; checked here,
     /// delivered, and checked again on the host (nothing is built there).
-    pub build: crate::dist::Build,
+    pub build: crate::builds::Build,
 }
 
 /// `init` and `update --host`: key login, repository, bootstrap (which drains runners first on a
@@ -347,7 +347,7 @@ fn verdict(host: &str, code: i32, st: crate::ui::Style) -> String {
 pub fn fetch(
     host: &str,
     repo_url: &str,
-    tag: Option<&crate::dist::Build>,
+    tag: Option<&crate::builds::Build>,
     st: crate::ui::Style,
 ) -> Result<bool, String> {
     // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
@@ -387,8 +387,8 @@ pub fn fetch(
 /// crate::dist), and put it with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
 /// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
 /// installs it.
-fn deliver(host: &str, build: &crate::dist::Build, st: crate::ui::Style) -> Result<(), String> {
-    let f = crate::dist::fetch_build(build, crate::dist::HOST_TARGET, &|s| st.ok(s))
+fn deliver(host: &str, build: &crate::builds::Build, st: crate::ui::Style) -> Result<(), String> {
+    let f = crate::builds::fetch_build(build, crate::builds::HOST_TARGET, &|s| st.ok(s))
         .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
     let dir = "\"$HOME/.runyard-incoming\"";
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
@@ -431,7 +431,7 @@ enum Fetched {
 fn fetch_once(
     host: &str,
     repo_url: &str,
-    tag: Option<&crate::dist::Build>,
+    tag: Option<&crate::builds::Build>,
     st: crate::ui::Style,
 ) -> Result<Fetched, String> {
     let ok = |s: &str| st.ok(s);
@@ -737,7 +737,7 @@ mod tests {
 
     #[test]
     fn a_release_and_a_development_build_put_the_checkout_at_their_commit() {
-        use crate::dist::Build;
+        use crate::builds::Build;
         let s = fetch_script(
             "https://example.com/runyard",
             Some(&Build::Release("v1.2.3".into())),
