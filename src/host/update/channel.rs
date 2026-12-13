@@ -830,7 +830,7 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     }
 }
 
-/// What `runyard sync --follow` shows before the sync: an install that runs on this host, then
+/// What `runyard sync --watch` shows before the sync: an install that runs on this host, then
 /// the update it started. None when neither runs.
 pub fn follow_running() -> Option<i32> {
     let p = Paths::get();

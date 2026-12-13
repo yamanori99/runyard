@@ -74,6 +74,7 @@ impl Fake {
                 format!("file://{}", self.dir.join("rel").display()),
             )
             .env_remove("RUNYARD_DIR")
+            .env_remove("RUNYARD_FILE")
             .env_remove("RUNYARD_FLEET")
             .env_remove("XDG_CONFIG_HOME")
             .output()
@@ -106,6 +107,7 @@ impl Fake {
             .env("FAKE_DIR", &self.dir)
             .env("HOME", self.dir.join("home"))
             .env_remove("RUNYARD_DIR")
+            .env_remove("RUNYARD_FILE")
             .env_remove("RUNYARD_FLEET")
             .env_remove("XDG_CONFIG_HOME")
             .output()
@@ -1521,7 +1523,7 @@ esac"#
         ),
     );
     f.write(
-        "fleet.toml",
+        "runyard.toml",
         r#"
 [hosts.host-a]
 config = { max-concurrent-jobs = 3 }
@@ -1553,7 +1555,7 @@ RUNYARD_MAX_CONCURRENT_JOBS=2
 fn sync_without_apply_only_shows_the_plan() {
     let f = Fake::new("sync-plan");
     fake_sync(&f, &sync_state());
-    let file = f.root().join("fleet.toml");
+    let file = f.root().join("runyard.toml");
     let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
     // not as declared, and no terminal to ask: the plan, and a last line that says what to do
     assert_eq!(code, 1, "{out}{err}");
@@ -1589,7 +1591,7 @@ fn sync_without_apply_only_shows_the_plan() {
 fn sync_plans_the_latest_release_for_a_host_and_names_a_missing_answer() {
     let f = Fake::new("sync-version");
     fake_sync(&f, &sync_state());
-    let file = f.root().join("fleet.toml");
+    let file = f.root().join("runyard.toml");
     // no answer about the latest release: said, and runyard is left as it is
     let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
     assert!(
@@ -1613,9 +1615,8 @@ fn sync_plans_the_latest_release_for_a_host_and_names_a_missing_answer() {
 fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
     let f = Fake::new("sync-apply");
     fake_sync(&f, &sync_state());
-    let file = f.root().join("fleet.toml");
-    let (code, out, err) =
-        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let file = f.root().join("runyard.toml");
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
@@ -1666,8 +1667,8 @@ fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
 fn sync_refuses_an_old_host_and_a_public_repository() {
     let f = Fake::new("sync-refuse");
     fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.7.2"));
-    let file = f.root().join("fleet.toml");
-    let (code, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let file = f.root().join("runyard.toml");
+    let (code, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
     assert_eq!(code, 1);
     assert!(
         out.contains("Install it again first: runyard init --host host-a"),
@@ -1687,8 +1688,8 @@ fn sync_refuses_an_old_host_and_a_public_repository() {
         "gh",
         r#"echo "gh $*" >> "$FAKE_DIR/calls.log"; echo public"#,
     );
-    let file = g.root().join("fleet.toml");
-    let (code, out, _) = g.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let file = g.root().join("runyard.toml");
+    let (code, out, _) = g.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
     assert_eq!(code, 1);
     assert!(out.contains("acme/BetaRun-dev is public"), "{out}");
     let calls = fs::read_to_string(g.dir.join("calls.log")).unwrap();
@@ -1716,14 +1717,13 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     f.published_dev();
     let c = head();
     f.write(
-        "fleet.toml",
+        "runyard.toml",
         &format!(
             "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
         ),
     );
-    let file = f.root().join("fleet.toml");
-    let (code, out, err) =
-        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let file = f.root().join("runyard.toml");
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         out.contains(&format!("-> dev@{c} (runners drained first)")),
@@ -1751,14 +1751,13 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
     f.published_dev();
     let c = head();
     f.write(
-        "fleet.toml",
+        "runyard.toml",
         &format!(
             "[hosts.host-a]\nversion = \"dev@{c}\"\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
         ),
     );
-    let file = f.root().join("fleet.toml");
-    let (code, out, err) =
-        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let file = f.root().join("runyard.toml");
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     // the update, then the rest of the sync, under one sudo (doctor is not run between them)
@@ -1783,7 +1782,7 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
 fn the_hosts_are_updated_by_sync_alone_and_the_old_ways_say_so() {
     let f = Fake::new("hosts-by-sync");
     fake_sync(&f, &sync_state());
-    let file = f.root().join("fleet.toml");
+    let file = f.root().join("runyard.toml");
     for args in [
         vec!["update", "--host", "host-a"],
         vec!["update", "--all"],
@@ -1799,6 +1798,47 @@ fn the_hosts_are_updated_by_sync_alone_and_the_old_ways_say_so() {
         );
     }
     assert!(!f.dir.join("calls.log").exists(), "nothing was reached");
+}
+
+/// The sync options renamed or removed in 0.22 say what to type instead, and change nothing.
+#[test]
+fn sync_follow_and_apply_say_what_to_type_now() {
+    let f = Fake::new("sync-renamed");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("runyard.toml");
+    let file = file.to_str().unwrap();
+    let (code, _, err) = f.run_dev(&["sync", "--file", file, "--follow"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("sync --watch"), "{err}");
+    let (code, _, err) = f.run_dev(&["sync", "--file", file, "--apply"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("--apply was removed") && err.contains("--yes"),
+        "{err}"
+    );
+    assert!(!f.dir.join("calls.log").exists(), "nothing was reached");
+}
+
+/// The declaration by its name before 0.22 (fleet.toml) is still read, with a note to rename it.
+#[test]
+fn the_declaration_by_its_old_name_is_read_with_a_note() {
+    let f = Fake::new("old-name");
+    let dir = f.dir.join("home/.config/runyard");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("fleet.toml"), "not toml [\n").unwrap();
+    let (code, _, err) = f.run_dev(&["sync", "--no-fetch"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("fleet.toml is now runyard.toml")
+            && err.contains("git mv fleet.toml runyard.toml"),
+        "{err}"
+    );
+    fs::write(dir.join("runyard.toml"), "not toml either [\n").unwrap();
+    let (_, _, err) = f.run_dev(&["sync", "--no-fetch"]);
+    assert!(
+        !err.contains("is now runyard.toml") && err.contains("runyard.toml"),
+        "{err}"
+    );
 }
 
 /// A misspelt or invalid line in the settings file is a failure that names it, not silently ignored.
@@ -1918,9 +1958,9 @@ fn config_repo(f: &Fake) -> (PathBuf, PathBuf) {
             mine.to_str().unwrap(),
         ],
     );
-    fs::copy(f.root().join("fleet.toml"), mine.join("fleet.toml")).unwrap();
-    git_in(&mine, &["add", "fleet.toml"]);
-    git_in(&mine, &["commit", "-q", "-m", "fleet"]);
+    fs::copy(f.root().join("runyard.toml"), mine.join("runyard.toml")).unwrap();
+    git_in(&mine, &["add", "runyard.toml"]);
+    git_in(&mine, &["commit", "-q", "-m", "declaration"]);
     git_in(&mine, &["push", "-q", "-u", "origin", "main"]);
     git_in(
         &f.dir,
@@ -1935,8 +1975,8 @@ fn config_repo(f: &Fake) -> (PathBuf, PathBuf) {
 }
 
 fn change_and_push(other: &std::path::Path, branch: &str) {
-    let text = fs::read_to_string(other.join("fleet.toml")).unwrap();
-    fs::write(other.join("fleet.toml"), format!("{text}\n# changed\n")).unwrap();
+    let text = fs::read_to_string(other.join("runyard.toml")).unwrap();
+    fs::write(other.join("runyard.toml"), format!("{text}\n# changed\n")).unwrap();
     git_in(other, &["commit", "-q", "-am", "change"]);
     git_in(other, &["push", "-q", "origin", &format!("HEAD:{branch}")]);
 }
@@ -1946,7 +1986,7 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     let f = Fake::new("sync-confrepo");
     fake_sync(&f, &sync_state());
     let (mine, other) = config_repo(&f);
-    let file = mine.join("fleet.toml");
+    let file = mine.join("runyard.toml");
     let sync = || f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
 
     // up to date: the plan is shown (not applied: no terminal to ask)
@@ -2015,10 +2055,10 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     fs::write(&file, fs::read_to_string(&file).unwrap() + "\n").unwrap();
     let (code, out, _) = sync();
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("not committed (fleet.toml)"), "{out}");
+    assert!(out.contains("not committed (runyard.toml)"), "{out}");
 
     // sync changed nothing in the checkout: no pull, merge, commit or push of its own
-    assert!(git_in(&mine, &["status", "--porcelain"]).contains("fleet.toml"));
+    assert!(git_in(&mine, &["status", "--porcelain"]).contains("runyard.toml"));
     assert_eq!(
         git_in(&mine, &["rev-parse", "HEAD"]),
         git_in(&mine, &["rev-parse", "origin/main"])

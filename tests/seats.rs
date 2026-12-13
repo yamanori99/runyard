@@ -325,7 +325,7 @@ fn a_runner_that_ended_after_its_job_takes_no_next_one_during_an_update() {
 }
 
 #[test]
-fn only_runner_units_are_checked_and_the_old_name_still_works() {
+fn only_runner_units_are_checked() {
     let s = S::new("names");
     let r = s.s.run(
         BIN,
@@ -333,13 +333,6 @@ fn only_runner_units_are_checked_and_the_old_name_still_works() {
         &[],
     );
     assert_eq!(r.code, 2, "an invalid unit name is refused");
-    s.state("a-1", "activating");
-    let r = s.s.run(BIN, &["host", "seat-wait", &u("a-1")], &[]);
-    assert!(
-        r.ok(),
-        "seat-wait (before 0.18) is the same check: {}",
-        r.out
-    );
 }
 
 #[test]

@@ -622,7 +622,7 @@ pub fn main(o: Opts) -> i32 {
         Ok(l) => l,
         Err(pid) => {
             say(&format!(
-                "runyard: another update or OS maintenance is running (PID {pid}); watch it with: runyard sync --host {} --follow",
+                "runyard: another update or OS maintenance is running (PID {pid}); watch it with: runyard sync --host {} --watch",
                 crate::host::hostname()
             ));
             return 1;
@@ -641,7 +641,7 @@ pub fn main(o: Opts) -> i32 {
             })
             .unwrap_or(false);
         if !has_runners {
-            say("next: runyard sync --apply, or runyard add --host <host> <owner>/<repo>");
+            say("next: runyard sync, or runyard add --host <host> <owner>/<repo>");
         }
     }
     rc

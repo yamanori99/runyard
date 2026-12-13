@@ -1,7 +1,7 @@
-//! `sync`: make the hosts match a declaration file (fleet.toml) that is kept apart from this
+//! `sync`: make the hosts match a declaration file (runyard.toml) that is kept apart from this
 //! tool, normally in a private repository of its own cloned to ~/.config/runyard.
 //!
-//! Without --apply it only shows the plan. With --apply it asks once, then changes each host in
+//! It shows the plan and, on a terminal, asks once (y/N; --yes does not ask), then changes each host in
 //! one ssh session (so sudo asks for the password once per host):
 //!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
 //!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
@@ -1173,9 +1173,13 @@ pub fn describe(s: &Step) -> String {
     }
 }
 
-/// Where the declaration is: --file, else $RUNYARD_FLEET, else ~/.config/runyard/fleet.toml
-/// ($XDG_CONFIG_HOME is honoured).
+/// Where the declaration is: --file, else $RUNYARD_FILE, else ~/.config/runyard/runyard.toml
+/// ($XDG_CONFIG_HOME is honoured). The names before 0.22, $RUNYARD_FLEET and fleet.toml, are
+/// still read, with a note (old_name).
 pub fn default_file() -> Option<PathBuf> {
+    if let Some(f) = std::env::var_os("RUNYARD_FILE") {
+        return Some(PathBuf::from(f));
+    }
     if let Some(f) = std::env::var_os("RUNYARD_FLEET") {
         return Some(PathBuf::from(f));
     }
@@ -1183,7 +1187,29 @@ pub fn default_file() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(cfg.join("runyard/fleet.toml"))
+    let new = cfg.join("runyard/runyard.toml");
+    let old = cfg.join("runyard/fleet.toml");
+    Some(if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    })
+}
+
+/// What to say when the declaration was found by a name before 0.22.
+fn old_name(given: bool, file: &Path) -> Option<String> {
+    if given {
+        return None;
+    }
+    if std::env::var_os("RUNYARD_FILE").is_none() && std::env::var_os("RUNYARD_FLEET").is_some() {
+        return Some("RUNYARD_FLEET is now RUNYARD_FILE (0.22; the old name goes in 0.23)".into());
+    }
+    (file.file_name().is_some_and(|n| n == "fleet.toml")).then(|| {
+        format!(
+            "{} is now runyard.toml (0.22; fleet.toml is read until 0.23): git mv fleet.toml runyard.toml in your configuration repository, commit and push",
+            file.display()
+        )
+    })
 }
 
 fn read_state(host: &str) -> Result<HostState, String> {
@@ -1293,9 +1319,8 @@ fn uncommitted(file: &Path) -> bool {
 pub struct Opts {
     pub file: Option<PathBuf>,
     pub only_host: Option<String>,
-    pub apply: bool,
     pub yes: bool,
-    pub follow: bool,
+    pub watch: bool,
     pub cancel: bool,
     pub wait_timeout: u64,
     /// Do not fetch the configuration repository first (the checks use what was fetched before).
@@ -1322,7 +1347,7 @@ fn verdict(st: Style, ok: bool, what: &str, next: Option<&str>) -> i32 {
 /// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
 /// when there is no one to ask.
 fn wants_changes(o: &Opts) -> bool {
-    o.apply || o.yes || std::io::IsTerminal::is_terminal(&std::io::stdin())
+    o.yes || std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
 /// How a host's part of a sync ended, as the last lines show it.
@@ -1352,6 +1377,9 @@ fn load(o: &Opts) -> Result<(PathBuf, Fleet), String> {
             file.display()
         )
     })?;
+    if let Some(note) = old_name(o.file.is_some(), &file) {
+        eprintln!("note: {note}");
+    }
     let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     if let Some(h) = &o.only_host
         && !fleet.hosts.iter().any(|x| &x.name == h)
@@ -1369,7 +1397,7 @@ fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
         .collect()
 }
 
-/// `sync --follow` / `sync --cancel`: on each host of the file (or --host).
+/// `sync --watch` / `sync --cancel`: on each host of the file (or --host).
 fn control(o: &Opts) -> Result<i32, String> {
     let (_, fleet) = load(o)?;
     let mut code = 0;
@@ -1459,7 +1487,7 @@ fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
 }
 
 pub fn run(o: &Opts) -> Result<i32, String> {
-    if o.follow || o.cancel {
+    if o.watch || o.cancel {
         return control(o);
     }
     let st = Style::detect();
@@ -1748,14 +1776,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
         if let Some(s) = &l.state.sync_running {
             st.fail(&format!(
-                "a sync is running on {} ({s}); watch it with sync --follow --host {}",
+                "a sync is running on {} ({s}); watch it with sync --watch --host {}",
                 l.spec.name, l.spec.name
             ));
             return Ok(verdict(
                 st,
                 false,
                 "nothing was changed: a sync is running",
-                Some(&format!("runyard sync --follow --host {}", l.spec.name)),
+                Some(&format!("runyard sync --watch --host {}", l.spec.name)),
             ));
         }
     }
@@ -1872,7 +1900,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 l.spec.name.clone(),
                 Outcome::Running,
                 format!(
-                    "{made} under way on the host (runyard sync --host {} --follow)",
+                    "{made} under way on the host (runyard sync --host {} --watch)",
                     l.spec.name
                 ),
             ),
@@ -1927,7 +1955,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             st,
             false,
             &format!("still running on {}", running.join(", ")),
-            Some("runyard sync --follow"),
+            Some("runyard sync --watch"),
         )
     } else {
         verdict(

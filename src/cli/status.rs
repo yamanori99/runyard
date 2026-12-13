@@ -467,7 +467,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             println!(
                 "{}",
                 st.yellow(&format!(
-                    "removed here, still registered on GitHub: {} (the next `runyard sync --apply` deletes them; GitHub drops them by itself after 14 days offline)",
+                    "removed here, still registered on GitHub: {} (the next `runyard sync` deletes them; GitHub drops them by itself after 14 days offline)",
                     pending
                         .iter()
                         .map(|(i, _, _)| crate::instance::display_of(i))

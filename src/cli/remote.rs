@@ -353,7 +353,7 @@ fn verdict(host: &str, code: i32, st: crate::ui::Style) -> String {
             "{bad} {host} was updated, but doctor reported a problem; see above (again: runyard doctor --host {host})"
         ),
         n => format!(
-            "{bad} no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there: runyard sync --host {host} --follow"
+            "{bad} no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there: runyard sync --host {host} --watch"
         ),
     }
 }
@@ -724,7 +724,7 @@ mod tests {
         let v = verdict("host-a", 1, st);
         assert!(
             v.contains("no result from host-a (sudo or ssh ended with exit 1)")
-                && v.ends_with("runyard sync --host host-a --follow"),
+                && v.ends_with("runyard sync --host host-a --watch"),
             "{v}"
         );
     }

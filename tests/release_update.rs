@@ -128,6 +128,7 @@ impl T {
                     format!("file://{}", self.dir.join("rel").display()),
                 )
                 .env("HOME", self.dir.join("home"))
+                .env_remove("RUNYARD_FILE")
                 .env_remove("RUNYARD_FLEET"),
         )
     }

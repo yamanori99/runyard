@@ -29,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Make the hosts match your declaration file (~/.config/runyard/fleet.toml, kept in a private
+    /// Make the hosts match your declaration file (~/.config/runyard/runyard.toml, kept in a private
     /// repository of its own), runyard's own version included: shows the plan, asks once (y/N), then makes the changes as a job on
     /// each host that goes on to its end when you close the terminal. With --host: that host only.
     Sync(SyncArgs),
@@ -39,7 +39,7 @@ enum Cmd {
     /// Install the latest release of runyard (or --dev, --release) on this machine, after checking
     /// it. The hosts run the build your declaration names: runyard sync.
     Update(UpdateArgs),
-    /// Register runners for a repository on the host and start them (run again to scale).
+    /// Register runners for a repository on the host and start them (one per seat).
     Add(AddArgs),
     /// Unregister runners (a repository's, or one runner) and stop them; --purge also deletes
     /// their users and files.
@@ -77,18 +77,20 @@ enum Cmd {
 
 #[derive(Args)]
 struct SyncArgs {
-    /// The declaration (default: $RUNYARD_FLEET, else ~/.config/runyard/fleet.toml).
+    /// The declaration (default: $RUNYARD_FILE, else ~/.config/runyard/runyard.toml).
     #[arg(long, value_name = "FILE")]
     file: Option<PathBuf>,
-    /// Make the changes after one confirmation. On a terminal sync asks anyway (y/N) after the
-    /// plan; kept for scripts and habits.
-    #[arg(long, conflicts_with_all = ["follow", "cancel"])]
+    /// Removed: sync asks after the plan (y/N); --yes makes the changes without asking.
+    #[arg(long, hide = true)]
     apply: bool,
     /// Make the changes without asking.
-    #[arg(long, short = 'y', conflicts_with_all = ["follow", "cancel"])]
+    #[arg(long, short = 'y', conflicts_with_all = ["watch", "cancel"])]
     yes: bool,
     /// Show the sync that is running on the hosts (or how the last one ended).
     #[arg(long, conflicts_with = "cancel")]
+    watch: bool,
+    /// Renamed: --watch.
+    #[arg(long, hide = true)]
     follow: bool,
     /// Stop the sync that is running on the hosts, after the step it is in.
     #[arg(long)]
@@ -259,7 +261,7 @@ enum HostCmd {
         action: String,
         instance: String,
     },
-    /// sync --apply: take the job file (and its token files) and run it as runyard-sync.service.
+    /// sync: take the job file (and its token files) and run it as runyard-sync.service.
     SyncStart {
         file: PathBuf,
         #[arg(long)]
@@ -274,8 +276,7 @@ enum HostCmd {
         org: bool,
     },
     /// A runner unit's ExecCondition: take a seat if one is free for the unit, else
-    /// leave it on standby (exit 1: systemd skips the start). `seat-wait` is the name before 0.18.
-    #[command(alias = "seat-wait")]
+    /// leave it on standby (exit 1: systemd skips the start).
     SeatCheck { unit: String },
     /// The unit of sync-start.
     SyncRun { file: PathBuf },
@@ -473,7 +474,7 @@ struct UpdateArgs {
 }
 
 /// What `update --host`, `update --all` and `sync --now` say since 0.21 (for one release).
-const HOSTS_BY_SYNC: &str = "runyard update installs runyard on this machine only. A host runs the build your declaration names (channel = \"release\" or \"dev\", or version = \"X.Y.Z\" in [hosts.<name>]), and runyard sync installs it: runyard sync (--follow shows it, --cancel stops it)";
+const HOSTS_BY_SYNC: &str = "runyard update installs runyard on this machine only. A host runs the build your declaration names (channel = \"release\" or \"dev\", or version = \"X.Y.Z\" in [hosts.<name>]), and runyard sync installs it: runyard sync (--watch shows it, --cancel stops it)";
 
 #[derive(Args)]
 struct StartArgs {
@@ -648,6 +649,16 @@ fn run(cli: Cli) -> Result<i32, String> {
     {
         return Err(format!("--now was removed in 0.21. {HOSTS_BY_SYNC}"));
     }
+    if let Cmd::Sync(a) = &cli.cmd
+        && a.apply
+    {
+        return Err("--apply was removed in 0.22: runyard sync shows the plan and asks (y/N); runyard sync --yes makes the changes without asking".into());
+    }
+    if let Cmd::Sync(a) = &cli.cmd
+        && a.follow
+    {
+        return Err("sync --follow is now sync --watch (0.22)".into());
+    }
     if let Cmd::Update(u) = &cli.cmd
         && (cli.host.is_some() || u.all || u.no_sync || u.full || u.follow || u.cancel)
     {
@@ -657,9 +668,8 @@ fn run(cli: Cli) -> Result<i32, String> {
         return sync::run(&sync::Opts {
             file: a.file,
             only_host: cli.host,
-            apply: a.apply,
             yes: a.yes,
-            follow: a.follow,
+            watch: a.watch,
             cancel: a.cancel,
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,

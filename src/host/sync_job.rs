@@ -1,4 +1,4 @@
-//! The host side of `sync --apply`: the steps run as the transient unit runyard-sync, so they
+//! The host side of `sync`: the steps run as the transient unit runyard-sync, so they
 //! go on to the end when the SSH session ends. Waiting is done here: a runner that is running a
 //! job is removed as soon as the job has ended, and the update (if any) runs last.
 //!
@@ -242,7 +242,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         // the uploaded files are deleted unread
         let _ = fs::remove_file(file);
         say(&format!(
-            "a sync is already running on {host}; it was not started again. Watch it: runyard sync --host {host} --follow"
+            "a sync is already running on {host}; it was not started again. Watch it: runyard sync --host {host} --watch"
         ));
         return 1;
     }
@@ -364,7 +364,7 @@ fn follow_here(host: &str) -> i32 {
         &sp.out,
         0,
         &format!(
-            "view closed; the sync continues on {host}. Watch: runyard sync --host {host} --follow   Result: runyard status --host {host}"
+            "view closed; the sync continues on {host}. Watch: runyard sync --host {host} --watch   Result: runyard status --host {host}"
         ),
     ) {
         Ok(()) => last_rc(&sp),

@@ -194,7 +194,7 @@ fn scenario(
     println!("  ok  {} set the host up ({old_version})", old.what);
 
     // this commit's runyard syncs it to this commit's build
-    let fleet = work.join("fleet.toml");
+    let fleet = work.join("runyard.toml");
     fs::write(
         &fleet,
         format!("[hosts.{HOST}]\nversion = \"dev@{commit}\"\n"),
@@ -291,6 +291,7 @@ fn cli(work: &Path, program: &Path, args: &[&str], testing: bool) -> R<(bool, St
     c.args(args)
         .env("PATH", path)
         .env("HOME", work.join("home"))
+        .env_remove("RUNYARD_FILE")
         .env_remove("RUNYARD_FLEET")
         .env_remove("XDG_CONFIG_HOME")
         .stdin(Stdio::null());
