@@ -56,7 +56,7 @@ pub fn test_env(var: &str) -> Option<String> {
     }
 }
 
-fn path_or(var: &str, default: &str) -> PathBuf {
+pub fn path_or(var: &str, default: &str) -> PathBuf {
     PathBuf::from(test_env(var).unwrap_or_else(|| default.to_string()))
 }
 
