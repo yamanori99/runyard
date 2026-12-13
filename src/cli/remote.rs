@@ -387,7 +387,11 @@ pub fn fetch(
 /// crate::dist), and put it with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
 /// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
 /// installs it.
-fn deliver(host: &str, build: &crate::builds::Build, st: crate::ui::Style) -> Result<(), String> {
+pub fn deliver(
+    host: &str,
+    build: &crate::builds::Build,
+    st: crate::ui::Style,
+) -> Result<(), String> {
     let f = crate::builds::fetch_build(build, crate::builds::HOST_TARGET, &|s| st.ok(s))
         .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
     let dir = "\"$HOME/.runyard-incoming\"";

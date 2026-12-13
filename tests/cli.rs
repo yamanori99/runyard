@@ -1637,7 +1637,7 @@ fn sync_without_apply_only_shows_the_plan() {
     let f = Fake::new("sync-plan");
     fake_sync(&f, &sync_state());
     let file = f.root().join("fleet.toml");
-    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap()]);
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
     // not as declared, and no terminal to ask: the plan, and a last line that says what to do
     assert_eq!(code, 1, "{out}{err}");
     assert!(
@@ -1669,11 +1669,36 @@ fn sync_without_apply_only_shows_the_plan() {
 }
 
 #[test]
+fn sync_plans_the_latest_release_for_a_host_and_names_a_missing_answer() {
+    let f = Fake::new("sync-version");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("fleet.toml");
+    // no answer about the latest release: said, and runyard is left as it is
+    let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
+    assert!(
+        out.contains("host-a: cannot") && out.contains("its runyard is left as it is"),
+        "{out}"
+    );
+    assert!(!out.contains("update    runyard"), "{out}");
+    fs::create_dir_all(f.dir.join("rel")).unwrap();
+    fs::write(f.dir.join("rel/latest"), "v99.0.0\n").unwrap();
+    let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
+    assert!(
+        out.contains(&format!(
+            "update    runyard {} (abcdef1) -> v99.0.0 (runners drained first)",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{out}"
+    );
+}
+
+#[test]
 fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
     let f = Fake::new("sync-apply");
     fake_sync(&f, &sync_state());
     let file = f.root().join("fleet.toml");
-    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let (code, out, err) =
+        f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 0, "{out}{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(
@@ -1725,7 +1750,7 @@ fn sync_refuses_an_old_host_and_a_public_repository() {
     let f = Fake::new("sync-refuse");
     fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.7.2"));
     let file = f.root().join("fleet.toml");
-    let (code, out, _) = f.run(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
+    let (code, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--apply", "--yes"]);
     assert_eq!(code, 1);
     assert!(
         out.contains("Update it first: runyard update --host host-a"),
@@ -1758,7 +1783,7 @@ fn sync_now_has_each_host_look_for_its_build_and_names_one_too_old_to() {
     let f = Fake::new("sync-now");
     fake_sync(&f, &sync_state());
     let file = f.root().join("fleet.toml");
-    let (code, out, err) = f.run(&["sync", "--file", file.to_str().unwrap(), "--now"]);
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--now"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         out.trim_end().ends_with("each host has looked for a new build (an update it started runs on the host to its end)"),
@@ -1937,7 +1962,7 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     fake_sync(&f, &sync_state());
     let (mine, other) = config_repo(&f);
     let file = mine.join("fleet.toml");
-    let sync = || f.run(&["sync", "--file", file.to_str().unwrap()]);
+    let sync = || f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
 
     // up to date: the plan is shown (not applied: no terminal to ask)
     let (code, out, err) = sync();
