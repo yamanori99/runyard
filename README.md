@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 
-runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of your private repositories can run there with the workflows you already have for GitHub-hosted runners.
+runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of **your private repositories** can run there with the workflows you already have for GitHub-hosted runners.
 
 > [!CAUTION]
 > Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/failure-modes.md](docs/failure-modes.md)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python, R and Lean: problems seen only with other toolchains may take longer to fix.
