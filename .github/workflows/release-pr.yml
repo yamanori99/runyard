@@ -1,0 +1,166 @@
+# Releases (AGENTS.md, "Releases"), with the maintainer's merge as the one approval:
+#
+# 1. Run by hand (workflow_dispatch, kind auto|patch|minor), `prepare` opens the release pull
+#    request from main: `cargo xtask release prepare` sets the version in Cargo.toml and
+#    Cargo.lock and moves [Unreleased] of CHANGELOG.md under it (auto: only fixes make a patch,
+#    anything else the next minor).
+# 2. When that pull request is merged (a push to main titled "Release X.Y.Z" whose Cargo.toml says
+#    X.Y.Z), `tag` creates the tag vX.Y.Z on that commit, which starts release.yml (the builds and
+#    the GitHub Release), and opens the pull request that puts main on the next minor's -DEV.
+#
+# Both act as the repository's GitHub App (variable RELEASE_APP_ID, secret
+# RELEASE_APP_PRIVATE_KEY; permissions Contents and Pull requests, read and write), not as
+# GITHUB_TOKEN: GitHub starts no workflow for what GITHUB_TOKEN pushes or opens, so the pull
+# requests would get no CI and the tag no release.
+name: Release PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "auto: only fixes make a patch, else the next minor"
+        type: choice
+        options: [auto, patch, minor]
+        default: auto
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: open the release pull request
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0   # with the tags: the last release is the newest tag
+
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Version, Cargo.lock and CHANGELOG.md
+        env:
+          KIND: ${{ inputs.kind }}
+        run: |
+          set -euo pipefail
+          version="$(cargo xtask release prepare "${KIND}" | tail -n 1)"
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+          cargo metadata --locked --format-version 1 > /dev/null   # Cargo.lock still agrees
+
+      - name: Commit and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          branch="release-${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" > /dev/null; then
+            echo "::error::v${VERSION} is already released"
+            exit 1
+          fi
+          id="$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${id}+${SLUG}[bot]@users.noreply.github.com"
+          git switch -c "${branch}"
+          git commit -qam "Release ${VERSION}"
+          git push -q origin "${branch}"
+          notes="$(awk -v h="## [${VERSION}]" 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md)"
+          body="Sets the version to ${VERSION} and makes [Unreleased] its release notes:
+          ${notes}
+
+          Once this is merged, the tag v${VERSION} is created and release.yml publishes the release; then a pull request puts main on the next -DEV."
+          url="$(gh api "repos/${repo}/pulls" -f title="Release ${VERSION}" -f head="${branch}" -f base=main -f body="${body}" --jq .html_url)"
+          echo "release pull request: ${url}"
+
+  tag:
+    name: tag the release and start the next -DEV
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Is this a release commit?
+        id: what
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          title="${MESSAGE%%$'\n'*}"
+          if [[ "${version}" == *-* || "${title}" != "Release ${version}"* ]]; then
+            echo "not a release: Cargo.toml says ${version}, the commit is '${title}'"
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/v${version}" > /dev/null; then
+            echo "v${version} is tagged already"
+            exit 0
+          fi
+          if ! grep -q "^## \[${version}\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## [${version}]'; no tag"
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - id: app
+        if: steps.what.outputs.version
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Tag (starts release.yml)
+        if: steps.what.outputs.version
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ steps.what.outputs.version }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/v${VERSION}" -f sha="${GITHUB_SHA}" --jq .ref
+
+      - name: Rust of rust-toolchain.toml
+        if: steps.what.outputs.version
+        run: rustup toolchain install
+
+      - name: Open the pull request for the next -DEV
+        if: steps.what.outputs.version
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          VERSION: ${{ steps.what.outputs.version }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          next="$(cargo xtask release next-dev | tail -n 1)"
+          cargo metadata --locked --format-version 1 > /dev/null
+          branch="start-${next}"
+          id="$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${id}+${SLUG}[bot]@users.noreply.github.com"
+          git switch -c "${branch}"
+          git commit -qam "Start ${next}"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" "${branch}"
+          body="Puts main on the next minor's development version after v${VERSION} (AGENTS.md, \"Releases\")."
+          url="$(gh api "repos/${repo}/pulls" -f title="Start ${next}" -f head="${branch}" -f base=main -f body="${body}" --jq .html_url)"
+          echo "next development version: ${url}"
