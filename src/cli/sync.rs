@@ -2033,8 +2033,18 @@ fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> 
             sh_quote(&to.token()),
             if down { " --allow-older" } else { "" }
         );
-    } else if let Some((to, _)) = update {
-        // A host before `host install` is updated the way it was (bootstrap), first.
+    }
+    let job = Job {
+        steps,
+        wait_timeout,
+        received: 0,
+    };
+    let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
+    let path = remote::upload_private(host, &text)?;
+    files.push(TokenFile::new(host, path.clone()));
+    if let Some((to, _)) = update.filter(|_| !l.state.can_install) {
+        // A host before `host install` is updated the way it was (bootstrap); the rest of the
+        // sync runs right after it under the same sudo (the updated program starts it).
         let code = remote::prepare(
             host,
             &remote::Prepare {
@@ -2045,22 +2055,21 @@ fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> 
                 drain_timeout: None,
                 skip_if_current: true,
                 build: to.clone(),
+                then: Some(format!(
+                    "runyard host sync-start {} --no-follow",
+                    sh_quote(&path)
+                )),
             },
         )?;
-        if code != 0 {
-            return Err(format!(
+        drop(files);
+        return match code {
+            0 => Ok(()),
+            INSTALL_FAILED => Err(format!(
                 "the update of {host} failed (see above); nothing else was changed there"
-            ));
-        }
+            )),
+            _ => Err("the sync could not be started there (see above)".into()),
+        };
     }
-    let job = Job {
-        steps,
-        wait_timeout,
-        received: 0,
-    };
-    let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
-    let path = remote::upload_private(host, &text)?;
-    files.push(TokenFile::new(host, path.clone()));
     let start = format!(
         "{} host sync-start {} --no-follow",
         l.state.program(),

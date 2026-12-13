@@ -430,13 +430,13 @@ pub fn check_os(host: &Host, expected: &str) -> Check {
         c(
             Level::Ok,
             "os",
-            format!("{pretty} (same release as ubuntu-latest)"),
+            format!("{pretty} (the release runyard supports)"),
         )
     } else {
         c(
             Level::Fail,
             "os",
-            format!("{pretty}; expected Ubuntu {expected}, the release behind ubuntu-latest"),
+            format!("{pretty}; runyard supports Ubuntu {expected}"),
         )
     }
 }

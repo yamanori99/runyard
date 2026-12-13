@@ -562,7 +562,7 @@ struct DoctorArgs {
     /// Skip the network checks.
     #[arg(long)]
     offline: bool,
-    /// Expected Ubuntu release (the one behind ubuntu-latest).
+    /// The Ubuntu release runyard supports.
     #[arg(long, default_value = "26.04", hide = true)]
     expected_os: String,
 }
@@ -1177,6 +1177,7 @@ fn prepare_opts<'a>(
         force: r.force,
         drain_timeout: (r.drain_timeout != 3600).then_some(r.drain_timeout),
         skip_if_current,
+        then: None,
     })
 }
 

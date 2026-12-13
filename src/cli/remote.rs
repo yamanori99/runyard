@@ -236,6 +236,10 @@ pub struct Prepare<'a> {
     /// What the host gets: a release, or the development build of a commit; checked here,
     /// delivered, and checked again on the host (nothing is built there).
     pub build: crate::builds::Build,
+    /// `sync`: the host command (run as root) that applies the rest of the sync. It runs under
+    /// the same sudo as the update, in place of doctor, so the password is asked once and the
+    /// host is checked after every change, not between them. Its exit is returned.
+    pub then: Option<String>,
 }
 
 /// `init`, and `sync` for a host before `host install`: key login, repository, bootstrap (which drains runners first on a
@@ -265,6 +269,12 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     if o.skip_if_current && current {
         ok("host has already applied this commit; bootstrap skipped (--full runs it anyway)");
         println!();
+        if let Some(then) = &o.then {
+            return Ok(Interactive::ssh(host, &format!("sudo {then}"))
+                .status()?
+                .code()
+                .unwrap_or(1));
+        }
         let code = ssh_sudo(host, &["doctor".to_string()])?;
         println!();
         if code == 0 {
@@ -303,18 +313,24 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     // The update and doctor run under one sudo, so the password is asked once, however long the
     // update waits for jobs (sudo's own timeout once asked for it again after a long drain, and
     // doctor did not run). $HOME is the login user's, expanded before sudo.
-    let cmd = update_command(&flags);
+    let cmd = update_command(&flags, o.then.as_deref());
     let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
-    println!();
-    println!("{}", verdict(host, code, st));
+    if o.then.is_none() {
+        println!();
+        println!("{}", verdict(host, code, st));
+    }
     Ok(code)
 }
 
-/// The command `prepare` runs on the host: the update, then doctor, under one sudo.
-fn update_command(flags: &str) -> String {
+/// The command `prepare` runs on the host: the update, then doctor (or `then`), under one sudo.
+fn update_command(flags: &str, then: Option<&str>) -> String {
+    let after = match then {
+        Some(t) => t.to_string(),
+        None => format!("echo; runyard doctor || exit {DOCTOR_FAILED}"),
+    };
     format!(
-        "sudo sh -c \"bash {SRC}/host/run-update.sh --prebuilt '$HOME/.runyard-incoming'{flags} || exit {UPDATE_FAILED}; echo; runyard doctor || exit {DOCTOR_FAILED}\""
+        "sudo sh -c \"bash {SRC}/host/run-update.sh --prebuilt '$HOME/.runyard-incoming'{flags} || exit {UPDATE_FAILED}; {after}\""
     )
 }
 
@@ -715,11 +731,18 @@ mod tests {
 
     #[test]
     fn the_update_and_doctor_ask_for_sudo_once() {
-        let c = update_command(" --utf8 --drain-timeout 600");
+        let c = update_command(" --utf8 --drain-timeout 600", None);
         assert_eq!(c.matches("sudo").count(), 1, "{c}");
         assert!(c.starts_with("sudo sh -c \"bash "), "{c}");
         // the login user's $HOME, expanded before sudo (inside double quotes), kept as one word
         assert!(c.contains("--prebuilt '$HOME/.runyard-incoming' --utf8 --drain-timeout 600 || exit 90; echo; runyard doctor || exit 91\""), "{c}");
+        // sync: the rest of the sync in place of doctor, under the same sudo
+        let c = update_command("", Some("runyard host sync-start /tmp/x --no-follow"));
+        assert_eq!(c.matches("sudo").count(), 1, "{c}");
+        assert!(
+            c.ends_with("|| exit 90; runyard host sync-start /tmp/x --no-follow\""),
+            "{c}"
+        );
     }
 
     #[test]
