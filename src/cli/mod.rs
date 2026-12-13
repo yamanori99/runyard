@@ -1,0 +1,12 @@
+//! The commands people run on their workstation.
+
+pub mod admin;
+pub mod confrepo;
+pub mod discover;
+pub mod doctor;
+pub mod remote;
+pub mod scratch;
+pub mod status;
+pub mod sync;
+pub mod update;
+pub mod visibility;

@@ -129,7 +129,7 @@ pub fn instance_of_user(user: &str) -> Option<String> {
         return crate::names::valid_legacy(i).then(|| i.to_string());
     }
     if user.starts_with(crate::runner_name::USER_PREFIX) {
-        let home = crate::host::hooks::passwd_home(user)?;
+        let home = crate::host::clerk::hooks::passwd_home(user)?;
         let key = home.file_name()?.to_str()?.to_string();
         return (crate::names::valid_key(&key) && user_of(&key) == user).then_some(key);
     }

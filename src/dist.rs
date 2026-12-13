@@ -190,7 +190,7 @@ pub fn own_build() -> Result<Build, String> {
         return Ok(Build::Release(own_tag()));
     }
     let me = env!("RUNYARD_VERSION_LONG");
-    let mine = crate::update::BUILT_FROM;
+    let mine = crate::cli::update::BUILT_FROM;
     if valid_commit(mine) && commit_of_dev(&dev_release_tag(mine), HOST_TARGET).is_ok() {
         return Ok(Build::Dev(mine.to_string()));
     }

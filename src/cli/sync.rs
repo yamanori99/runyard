@@ -1,0 +1,2499 @@
+//! `sync`: make the hosts match a declaration file (fleet.toml) that is kept apart from this
+//! tool, normally in a private repository of its own cloned to ~/.config/runyard.
+//!
+//! Without --apply it only shows the plan. With --apply it asks once, then changes each host in
+//! one ssh session (so sudo asks for the password once per host):
+//!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
+//!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
+//!      go offline first, a runner with a job keeps it until the job ends (host/master.rs),
+//!   2. runners the file does not declare are removed, but only while idle (`remove --idle-only`:
+//!      a runner in the middle of a job is kept and removed by a later sync),
+//!   3. repositories whose runners differ from the host's seats (`add`, which also
+//!      removes idle runners above the count).
+//!
+//! Then it reads the hosts again and shows what is left, and sets or deletes the repository
+//! variable CI_RUNS_ON. Hosts that are not in the file are never touched. Registrations to an
+//! organization the file does not serve as a whole are left alone; for one it does, sync also keeps
+//! the organization's runner group `runyard` (orggroup.rs).
+
+use crate::cli::admin::RUNS_ON;
+use crate::cli::remote::{self, TokenFile, sh_quote};
+use crate::config::{self, Key};
+use crate::names::{self, Target};
+use crate::run::{Captured, Interactive};
+use crate::sys::Conf;
+use crate::token::Kind;
+use crate::ui::Style;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The oldest host program that understands what sync runs there (`remove --idle-only`).
+pub const MIN_HOST_VERSION: (u64, u64, u64) = (0, 8, 0);
+/// The oldest host program that names runners after their repository (0.10): before it, the
+/// host is updated first and its runners are renamed by the next sync.
+pub const KEYS_HOST_VERSION: (u64, u64, u64) = (0, 10, 0);
+/// The oldest host program that registers organization runners into runyard's runner group.
+pub const ORG_HOST_VERSION: (u64, u64, u64) = (0, 12, 0);
+/// The oldest host program that keeps a repository's old runners when its new ones could not be
+/// added (the `after-add` of a removal). An older host is sent no such removal.
+pub const GUARDED_REMOVAL_HOST_VERSION: (u64, u64, u64) = (0, 14, 1);
+/// The first host program that registers runners for runyard to keep their version (0.18).
+pub const DIRECT_HOST_VERSION: (u64, u64, u64) = (0, 18, 0);
+
+/// The first host program that installs new builds by itself (setting follow, host/follow.rs):
+/// sync updates an older host, never a newer one (that one follows what it is told to).
+pub const FOLLOW_HOST_VERSION: (u64, u64, u64) = (0, 21, 0);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileDecl {
+    /// settings for every host; a host's own [hosts.<name>] config wins
+    #[serde(default)]
+    defaults: HostDecl,
+    #[serde(default)]
+    hosts: BTreeMap<String, HostDecl>,
+    #[serde(default)]
+    repo: Vec<RepoDecl>,
+    /// repositories never served, even when an owner's look finds them
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct HostDecl {
+    #[serde(default)]
+    config: BTreeMap<String, toml::Value>,
+    /// "owner/repo", or "owner" for the owner's private repositories that want these runners;
+    /// [defaults] serve is for the hosts without their own
+    serve: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RepoDecl {
+    name: String,
+    hosts: Option<Vec<String>>,
+    count: Option<u32>,
+    instance: Option<String>,
+    labels: Option<String>,
+    runs_on: Option<bool>,
+}
+
+/// The declaration, checked.
+pub struct Fleet {
+    pub hosts: Vec<HostSpec>,
+    pub repos: Vec<RepoSpec>,
+    /// owner/repo never served (lowercase).
+    pub exclude: BTreeSet<String>,
+    /// What was accepted but deserves a change in the file.
+    pub warnings: Vec<String>,
+}
+
+pub struct HostSpec {
+    pub name: String,
+    pub config: Vec<(&'static Key, String)>,
+    /// Where each declared setting comes from: [defaults.config] or [hosts.<name>.config].
+    pub from: BTreeMap<&'static str, String>,
+    pub serve: Vec<Serve>,
+}
+
+/// What a host serves, as declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Serve {
+    /// owner/repo
+    Repo(String),
+    /// an owner whose private repositories are looked through (discover.rs)
+    Owner(String),
+}
+
+pub struct RepoSpec {
+    pub target: Target,
+    pub full: String,
+    pub hosts: Vec<String>,
+    pub base: String,
+    pub labels: Option<String>,
+    pub runs_on: bool,
+    /// [[repo]] named its hosts (serve does not change them).
+    pub hosts_given: bool,
+    /// Why an owner's look found it, if it did.
+    pub found: Option<String>,
+    /// For an organization served as a whole: the repositories its runner group selects.
+    pub group: Vec<crate::cli::discover::Found>,
+}
+
+fn valid_host(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(['-', '.'])
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn value_text(k: &Key, v: &toml::Value) -> Result<String, String> {
+    let s = match v {
+        toml::Value::String(s) => s.clone(),
+        toml::Value::Integer(i) => i.to_string(),
+        toml::Value::Boolean(b) => if *b { "on" } else { "off" }.to_string(),
+        _ => return Err(format!("{}: give a string, a number or true/false", k.name)),
+    };
+    config::check(k, &s)
+}
+
+/// The numbers of the lines (from 1) that set `key` (`key = ...`), for a message that says which
+/// line to change.
+fn lines_setting(text: &str, key: &str) -> Vec<usize> {
+    // `key = ` at the start of a line, or in an inline table (`config = { key = 1 }`)
+    let sets = |l: &str| {
+        l.match_indices(key).any(|(i, _)| {
+            let before = l.get(..i).and_then(|b| b.trim_end().chars().last());
+            let after = l.get(i + key.len()..).unwrap_or("").trim_start();
+            matches!(before, None | Some('{' | ',')) && after.starts_with('=')
+        })
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| sets(l))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+fn at_lines(v: &[usize]) -> String {
+    match v {
+        [] => "the file".into(),
+        [one] => format!("line {one}"),
+        _ => format!(
+            "lines {}",
+            v.iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Read and check a declaration. A setting that runyard no longer has stops it, with the lines
+/// to delete: one that is quietly ignored would leave the file saying what does not happen.
+pub fn parse(text: &str) -> Result<Fleet, String> {
+    let f: FileDecl = toml::from_str(text).map_err(|e| e.to_string())?;
+    let warnings: Vec<String> = vec![];
+    let mut removed: Vec<String> = vec![];
+    if f.repo.iter().any(|r| r.count.is_some()) {
+        removed.push(format!(
+            "{}: `count` was removed in 0.21: a repository gets as many runners as the host has seats (max-concurrent-jobs); delete the line",
+            at_lines(&lines_setting(text, "count"))
+        ));
+    }
+    if f.repo.iter().any(|r| r.instance.is_some()) {
+        removed.push(format!(
+            "{}: `instance` was removed in 0.10: runners are named after their repository; delete the line",
+            at_lines(&lines_setting(text, "instance"))
+        ));
+    }
+    for c in std::iter::once(&f.defaults.config).chain(f.hosts.values().map(|h| &h.config)) {
+        for k in c.keys() {
+            if let Some((n, _, why)) = config::retired(k) {
+                let m = format!(
+                    "{}: `{n}` is {why}; delete it",
+                    at_lines(&lines_setting(text, k))
+                );
+                if !removed.contains(&m) {
+                    removed.push(m);
+                }
+            }
+        }
+    }
+    if !removed.is_empty() {
+        return Err(removed.join("\n"));
+    }
+    if f.hosts.is_empty() {
+        return Err("no [hosts.<name>] table: the file must name the hosts it manages".into());
+    }
+    let mut hosts = vec![];
+    for (name, h) in &f.hosts {
+        if !valid_host(name) {
+            return Err(format!(
+                "invalid host name '{name}' (letters, digits, '-', '_', '.')"
+            ));
+        }
+        let mut cfg: Vec<(&'static Key, String)> = vec![];
+        let mut from: BTreeMap<&'static str, String> = BTreeMap::new();
+        for (table, c) in [("defaults", &f.defaults.config), (name.as_str(), &h.config)] {
+            let at = if table == "defaults" {
+                "[defaults.config]".to_string()
+            } else {
+                format!("[hosts.{name}.config]")
+            };
+            for (k, v) in c {
+                let key = config::key(k).map_err(|e| format!("{at}: {e}"))?;
+                let val = value_text(key, v).map_err(|e| format!("{at}: {e}"))?;
+                cfg.retain(|(x, _)| x.name != key.name);
+                cfg.push((key, val));
+                from.insert(key.name, at.clone());
+            }
+        }
+        let mut serve: Vec<Serve> = vec![];
+        let at = format!("[hosts.{name}] serve");
+        for item in h
+            .serve
+            .as_ref()
+            .or(f.defaults.serve.as_ref())
+            .into_iter()
+            .flatten()
+        {
+            let sv = if item.contains('/') {
+                match Target::parse(item, false) {
+                    Ok(Target::Repo { owner, repo }) => Serve::Repo(format!("{owner}/{repo}")),
+                    _ => return Err(format!("{at}: '{item}' is not <owner>/<repo>")),
+                }
+            } else if crate::host::master::demand::valid_owner(item) {
+                Serve::Owner(item.clone())
+            } else {
+                return Err(format!(
+                    "{at}: '{item}' is neither <owner>/<repo> nor a GitHub owner"
+                ));
+            };
+            let key = |x: &Serve| match x {
+                Serve::Repo(r) | Serve::Owner(r) => r.to_ascii_lowercase(),
+            };
+            if serve.iter().any(|x| key(x) == key(&sv)) {
+                return Err(format!("{at}: '{item}' is listed twice"));
+            }
+            serve.push(sv);
+        }
+        hosts.push(HostSpec {
+            name: name.clone(),
+            config: cfg,
+            from,
+            serve,
+        });
+    }
+    let mut repos: Vec<RepoSpec> = vec![];
+    for r in &f.repo {
+        let target = Target::parse(&r.name, false).map_err(|_| {
+            format!(
+                "[[repo]] name '{}': give <owner>/<repo> (sync declares repositories, not organizations)",
+                r.name
+            )
+        })?;
+        let full = match &target {
+            Target::Repo { owner, repo } => format!("{owner}/{repo}"),
+            Target::Org { org } => org.clone(),
+        };
+        if repos.iter().any(|x| x.full.eq_ignore_ascii_case(&full)) {
+            return Err(format!("{full} is declared twice"));
+        }
+        let rhosts = match &r.hosts {
+            Some(v) => {
+                for h in v {
+                    if !f.hosts.contains_key(h) {
+                        return Err(format!(
+                            "{full}: host '{h}' has no [hosts.{h}] table in the file"
+                        ));
+                    }
+                }
+                let set: BTreeSet<&String> = v.iter().collect();
+                if set.len() != v.len() {
+                    return Err(format!("{full}: a host is listed twice"));
+                }
+                v.clone()
+            }
+            None => f.hosts.keys().cloned().collect(),
+        };
+        let base = names::key_base(&target);
+        if let Some(l) = &r.labels
+            && (l.is_empty()
+                || !l
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.,-".contains(c)))
+        {
+            return Err(format!(
+                "{full}: labels must be comma-separated labels of [A-Za-z0-9_.-]"
+            ));
+        }
+        repos.push(RepoSpec {
+            target,
+            full,
+            hosts: rhosts,
+            base,
+            labels: r.labels.clone(),
+            runs_on: r.runs_on.unwrap_or(true),
+            hosts_given: r.hosts.is_some(),
+            found: None,
+            group: vec![],
+        });
+    }
+    let mut exclude = BTreeSet::new();
+    for e in &f.exclude {
+        match Target::parse(e, false) {
+            Ok(Target::Repo { owner, repo }) => {
+                exclude.insert(format!("{owner}/{repo}").to_ascii_lowercase());
+            }
+            _ => return Err(format!("exclude: '{e}' is not <owner>/<repo>")),
+        }
+    }
+    let named: Vec<&String> = repos
+        .iter()
+        .map(|r| &r.full)
+        .chain(hosts.iter().flat_map(|h| {
+            h.serve.iter().filter_map(|s| match s {
+                Serve::Repo(r) => Some(r),
+                Serve::Owner(_) => None,
+            })
+        }))
+        .collect();
+    if let Some(r) = named
+        .iter()
+        .find(|r| exclude.contains(&r.to_ascii_lowercase()))
+    {
+        return Err(format!("{r} is both declared and excluded"));
+    }
+    Ok(Fleet {
+        hosts,
+        repos,
+        exclude,
+        warnings,
+    })
+}
+
+impl Fleet {
+    /// The owners some host serves as a whole, lowercase.
+    pub fn owners(&self) -> BTreeSet<String> {
+        self.hosts
+            .iter()
+            .flat_map(|h| h.serve.iter())
+            .filter_map(|s| match s {
+                Serve::Owner(o) => Some(o.to_ascii_lowercase()),
+                Serve::Repo(_) => None,
+            })
+            .collect()
+    }
+
+    /// Turn serve into repositories per host, with what the owners' looks found (lowercase owner
+    /// -> repositories). A [[repo]] without hosts goes to the hosts that serve it, or to every
+    /// host when none does (as before serve existed).
+    pub fn expand(
+        &mut self,
+        found: &BTreeMap<String, Vec<crate::cli::discover::Found>>,
+        orgs: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        // organizations served as a whole: one registration per organization, its runner group
+        // selects the repositories
+        let mut org_specs: BTreeMap<String, RepoSpec> = BTreeMap::new();
+        for h in &self.hosts {
+            for s in &h.serve {
+                let Serve::Owner(o) = s else { continue };
+                let key = o.to_ascii_lowercase();
+                if !orgs.contains(&key) {
+                    continue;
+                }
+                let group: Vec<crate::cli::discover::Found> = found
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| !self.exclude.contains(&f.full.to_ascii_lowercase()))
+                    .cloned()
+                    .collect();
+                let e = org_specs.entry(key).or_insert_with(|| {
+                    let target = Target::Org { org: o.clone() };
+                    RepoSpec {
+                        base: names::key_base(&target),
+                        target,
+                        full: o.clone(),
+                        hosts: vec![],
+                        labels: None,
+                        runs_on: true,
+                        hosts_given: false,
+                        found: Some(format!(
+                            "organization: its runner group {} selects {} repositories",
+                            crate::orggroup::GROUP,
+                            group.len()
+                        )),
+                        group,
+                    }
+                });
+                e.hosts.push(h.name.clone());
+            }
+        }
+        for spec in org_specs.values() {
+            for r in &self.repos {
+                let owner = r.full.split('/').next().unwrap_or("");
+                if owner.eq_ignore_ascii_case(&spec.full) {
+                    return Err(format!(
+                        "{} is declared by [[repo]] while the organization {} is served as a whole; keep one of them",
+                        r.full, spec.full
+                    ));
+                }
+            }
+        }
+        // owner/repo (lowercase) -> (owner/repo, hosts, why found)
+        let mut serving: BTreeMap<String, (String, Vec<String>, Option<String>)> = BTreeMap::new();
+        for h in &self.hosts {
+            for s in &h.serve {
+                let list: Vec<(String, Option<String>)> = match s {
+                    Serve::Repo(r) => vec![(r.clone(), None)],
+                    Serve::Owner(o) if orgs.contains(&o.to_ascii_lowercase()) => vec![],
+                    Serve::Owner(o) => found
+                        .get(&o.to_ascii_lowercase())
+                        .into_iter()
+                        .flatten()
+                        .filter(|f| !self.exclude.contains(&f.full.to_ascii_lowercase()))
+                        .map(|f| (f.full.clone(), Some(f.why.clone())))
+                        .collect(),
+                };
+                for (full, why) in list {
+                    let e = serving
+                        .entry(full.to_ascii_lowercase())
+                        .or_insert_with(|| (full.clone(), vec![], None));
+                    if !e.1.contains(&h.name) {
+                        e.1.push(h.name.clone());
+                    }
+                    if e.2.is_none() {
+                        e.2 = why;
+                    }
+                }
+            }
+        }
+        for r in &mut self.repos {
+            if let Some((_, hosts, why)) = serving.remove(&r.full.to_ascii_lowercase()) {
+                if !r.hosts_given {
+                    r.hosts = hosts;
+                }
+                r.found = why;
+            }
+        }
+        for (_, (full, hosts, why)) in serving {
+            let Ok(target) = Target::parse(&full, false) else {
+                continue;
+            };
+            let base = names::key_base(&target);
+            self.repos.push(RepoSpec {
+                target,
+                full,
+                hosts,
+                base,
+                labels: None,
+                runs_on: true,
+                hosts_given: false,
+                found: why,
+                group: vec![],
+            });
+        }
+        self.repos.extend(org_specs.into_values());
+        Ok(())
+    }
+}
+
+/// A runner the host recorded when it was added (/etc/runyard/instances/<name>.json).
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub name: String,
+    pub url: String,
+    /// Registered with --disableupdate: systemd starts its listener, runyard keeps its version.
+    pub direct: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HostState {
+    /// The output of `--version` of the host's program, if it has one.
+    pub version: Option<String>,
+    pub records: Vec<Record>,
+    pub conf: Conf,
+    /// Registrations removed on the host that are still to be deleted on GitHub.
+    pub pending: Vec<Pending>,
+    /// What a sync that is running there is doing.
+    pub sync_running: Option<String>,
+    /// The last look for a new build of runyard ("time result detail", host/follow.rs).
+    pub follow_last: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub instance: String,
+    pub url: String,
+    pub runner_name: String,
+}
+
+impl HostState {
+    /// The program to run on the host: the new name once installed, the old one before.
+    pub fn program(&self) -> &'static str {
+        match &self.version {
+            Some(v) if v.starts_with("runyard ") => "runyard",
+            _ => "runyard",
+        }
+    }
+    /// The release the host's runyard is or leads to: "runyard 0.21.0-DEV (abc1234, dev build)"
+    /// gives (0, 21, 0). A pre-release of a version already holds what the version's features
+    /// need, so the steps that wait for a version compare these numbers.
+    pub fn version_triple(&self) -> Option<(u64, u64, u64)> {
+        let v = self.version.as_deref()?;
+        v.split_whitespace().find_map(triple_of)
+    }
+    pub fn new_enough(&self) -> bool {
+        self.version_triple().is_some_and(|v| v >= MIN_HOST_VERSION)
+    }
+}
+
+/// Run on the host as the login user (no sudo): the records and the settings are readable by
+/// everyone (the hooks read the settings as the runner users).
+pub const STATE_SCRIPT: &str = r#"v=$(runyard --version 2>/dev/null || runyard --version 2>/dev/null || echo none)
+echo "RUNYARD-VERSION $v"
+for f in /etc/runyard/instances/*.json; do
+  [ -f "$f" ] || continue
+  n=${f##*/}
+  echo "RUNYARD-RECORD ${n%.json}"
+  tr -d '\n' < "$f"
+  echo
+done
+for f in /var/lib/runyard/deregister/*.json; do
+  [ -f "$f" ] || continue
+  echo "RUNYARD-DEREG $(tr -d '\n' < "$f")"
+done
+if systemctl is-active -q runyard-sync.service 2>/dev/null; then
+  echo "RUNYARD-SYNC $(head -c 300 /var/lib/runyard/sync/state 2>/dev/null | tr -d '\n')"
+fi
+echo "RUNYARD-FOLLOW $(head -c 2000 /var/lib/runyard/follow/last 2>/dev/null | tr -d '\n')"
+echo RUNYARD-CONF
+cat /etc/runyard/runyard.conf 2>/dev/null
+true"#;
+
+pub fn parse_state(text: &str) -> HostState {
+    let mut st = HostState::default();
+    let mut lines = text.lines();
+    let mut conf = String::new();
+    while let Some(line) = lines.next() {
+        let line = line.trim_end_matches('\r');
+        if let Some(v) = line.strip_prefix("RUNYARD-VERSION ") {
+            let v = v.trim();
+            st.version = (v != "none" && !v.is_empty()).then(|| v.to_string());
+        } else if let Some(name) = line.strip_prefix("RUNYARD-RECORD ") {
+            let json = lines.next().unwrap_or("");
+            let v = serde_json::from_str::<serde_json::Value>(json).unwrap_or_default();
+            let url = v
+                .get("url")
+                .and_then(|u| u.as_str())
+                .map(String::from)
+                .unwrap_or_default();
+            st.records.push(Record {
+                name: name.trim().to_string(),
+                url,
+                direct: v.get("start").and_then(|x| x.as_str()) == Some("direct"),
+            });
+        } else if let Some(j) = line.strip_prefix("RUNYARD-DEREG ") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) {
+                let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                st.pending.push(Pending {
+                    instance: g("instance"),
+                    url: g("url"),
+                    runner_name: g("runner_name"),
+                });
+            }
+        } else if let Some(t) = line.strip_prefix("RUNYARD-FOLLOW") {
+            let t = t.trim();
+            st.follow_last = (!t.is_empty()).then(|| t.to_string());
+        } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
+            st.sync_running = Some(t.trim().to_string());
+        } else if line == "RUNYARD-CONF" {
+            for l in lines.by_ref() {
+                conf.push_str(l);
+                conf.push('\n');
+            }
+        }
+    }
+    st.conf = Conf::parse(&conf);
+    st
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Config {
+        key: &'static str,
+        from: String,
+        to: String,
+    },
+    Remove {
+        instance: String,
+        repo: Option<String>,
+        why: String,
+        /// The repository whose runners added in the same sync replace this one: it is removed
+        /// only if they were added.
+        after_add: Option<String>,
+    },
+    Add {
+        repo: String,
+        base: String,
+        count: u32,
+        have: Vec<u32>,
+    },
+    /// Runners registered before 0.18 (they update themselves): register them again for
+    /// runyard to keep their version. Done by `add` with the same count, each one when idle.
+    Switch {
+        repo: String,
+        base: String,
+        count: u32,
+        members: Vec<u32>,
+    },
+    /// The host's program is older than this one: update it (last, after the other steps).
+    Update { from: String },
+}
+
+pub struct HostPlan {
+    pub steps: Vec<Step>,
+    /// Repositories already as declared: (repo, count, base).
+    pub in_sync: Vec<(String, u32, String)>,
+    /// Records left alone, with the reason.
+    pub notes: Vec<String>,
+}
+
+/// The number of runners `add` gives a repository without --count.
+fn default_count(conf: &Conf) -> u32 {
+    match crate::slots::limit(conf) {
+        Ok(0) | Err(_) => 2,
+        Ok(n) => n.min(16),
+    }
+}
+
+/// owner/repo of a registration's URL, or the organization's name.
+fn repo_of_url(url: &str) -> Option<String> {
+    match Target::from_url(url)? {
+        Target::Repo { owner, repo } => Some(format!("{owner}/{repo}")),
+        Target::Org { org } => Some(org),
+    }
+}
+
+/// Parse a plan's repository: owner/repo, or an organization.
+fn target_of(r: &str) -> Result<Target, String> {
+    Target::parse(r, !r.contains('/'))
+}
+
+/// This program's version.
+pub fn own_version() -> (u64, u64, u64) {
+    triple_of(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
+}
+
+/// major.minor.patch of a SemVer version such as 0.20.0 or 0.21.0-DEV (pre-release and build
+/// metadata dropped); None for anything else.
+pub fn triple_of(w: &str) -> Option<(u64, u64, u64)> {
+    semver::Version::parse(w)
+        .ok()
+        .map(|v| (v.major, v.minor, v.patch))
+}
+
+/// What has to change on one host. A pure function of the declaration, the host's state and the
+/// version of this program.
+pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u64)) -> HostPlan {
+    let mut steps = vec![];
+    let mut notes = vec![];
+    let mut desired = st.conf.clone();
+    for (k, v) in &h.config {
+        let (cur, _) = config::effective(&st.conf, k);
+        if &cur != v {
+            steps.push(Step::Config {
+                key: k.name,
+                from: cur,
+                to: v.clone(),
+            });
+        }
+        desired.values.insert(k.var.to_string(), v.clone());
+    }
+    // A setting the file does not declare is the default on the host: a value set there by hand
+    // would otherwise go on working with nothing in the file to say so.
+    for k in config::KEYS {
+        if h.config.iter().any(|(x, _)| x.name == k.name) {
+            continue;
+        }
+        let (cur, how) = config::effective(&st.conf, k);
+        if how == "set" && cur != k.default {
+            steps.push(Step::Config {
+                key: k.name,
+                from: cur.clone(),
+                to: k.default.to_string(),
+            });
+            notes.push(format!(
+                "{}: the host has {cur}, set there and not in the file; back to the default {} (declare it to keep it)",
+                k.name, k.default
+            ));
+            desired
+                .values
+                .insert(k.var.to_string(), k.default.to_string());
+        }
+    }
+    let mine: Vec<&RepoSpec> = fleet
+        .repos
+        .iter()
+        .filter(|r| r.hosts.contains(&h.name))
+        .collect();
+    let mut have: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut records = st.records.clone();
+    records.sort_by(|a, b| a.name.cmp(&b.name));
+    for rec in &records {
+        let Some(repo) = repo_of_url(&rec.url) else {
+            notes.push(if rec.url.is_empty() {
+                format!("{}: no repository in its record; left alone", rec.name)
+            } else {
+                format!(
+                    "{}: registered to {} (not a repository); left alone",
+                    rec.name, rec.url
+                )
+            });
+            continue;
+        };
+        // an organization the file does not serve as a whole: as before serve, left alone
+        if !repo.contains('/')
+            && !fleet
+                .repos
+                .iter()
+                .any(|r| r.full.eq_ignore_ascii_case(&repo))
+        {
+            notes.push(format!(
+                "{}: registered to the organization {repo}, which the file does not serve; left alone",
+                rec.name
+            ));
+            continue;
+        }
+        match mine.iter().find(|r| r.full.eq_ignore_ascii_case(&repo)) {
+            Some(r) => match names::member_number(&r.base, &rec.name) {
+                Some(n) => have.entry(r.full.clone()).or_default().push(n),
+                None => steps.push(Step::Remove {
+                    instance: rec.name.clone(),
+                    repo: Some(repo),
+                    why:
+                        "named the way of runyard before 0.10; replaced by the runners added above"
+                            .into(),
+                    after_add: Some(r.full.clone()),
+                }),
+            },
+            None => steps.push(Step::Remove {
+                instance: rec.name.clone(),
+                repo: Some(repo),
+                why: "not declared for this host".into(),
+                after_add: None,
+            }),
+        }
+    }
+    let mut in_sync = vec![];
+    for r in &mine {
+        let count = default_count(&desired);
+        let mut nums = have.get(&r.full).cloned().unwrap_or_default();
+        nums.sort_unstable();
+        let want: Vec<u32> = (1..=count).collect();
+        if nums == want {
+            let mut old: Vec<u32> = st
+                .records
+                .iter()
+                .filter(|x| !x.direct)
+                .filter(|x| repo_of_url(&x.url).is_some_and(|u| u.eq_ignore_ascii_case(&r.full)))
+                .filter_map(|x| names::member_number(&r.base, &x.name))
+                .collect();
+            old.sort_unstable();
+            if old.is_empty() || st.version_triple().is_none_or(|v| v < DIRECT_HOST_VERSION) {
+                in_sync.push((r.full.clone(), count, r.base.clone()));
+            } else {
+                steps.push(Step::Switch {
+                    repo: r.full.clone(),
+                    base: r.base.clone(),
+                    count,
+                    members: old,
+                });
+            }
+        } else {
+            steps.push(Step::Add {
+                repo: r.full.clone(),
+                base: r.base.clone(),
+                count,
+                have: nums,
+            });
+        }
+    }
+    let follows = !matches!(
+        crate::host::update::follow::Channel::of(&st.conf),
+        crate::host::update::follow::Channel::Off
+    );
+    match st.version_triple() {
+        // Too old to update itself, or told not to (follow = "off"): brought to this program.
+        Some(v) if v < own && (v < FOLLOW_HOST_VERSION || !follows) => steps.push(Step::Update {
+            from: st.version.clone().unwrap_or_default(),
+        }),
+        // It installs what it follows by itself: a different version is no change to make.
+        Some(v) if v != own => {
+            let ch = crate::host::update::follow::Channel::of(&st.conf);
+            notes.push(match ch {
+                crate::host::update::follow::Channel::Off => format!(
+                    "runs {}, newer than this machine ({}); follow is off there",
+                    st.version.as_deref().unwrap_or("?"),
+                    env!("RUNYARD_VERSION_LONG"),
+                ),
+                _ => format!(
+                    "runs {}, this machine {}; it follows {} and installs new builds in its OS maintenance window (now: runyard sync --now)",
+                    st.version.as_deref().unwrap_or("?"),
+                    env!("RUNYARD_VERSION_LONG"),
+                    ch.name()
+                ),
+            });
+        }
+        _ => {}
+    }
+    // A new version that refused to take the host over until a person changes something: what.
+    if let Some(d) = st.follow_last.as_deref().and_then(|l| {
+        let mut w = l.splitn(3, ' ');
+        let (t, r, d) = (w.next()?, w.next()?, w.next()?);
+        (r == "blocked").then(|| format!("{d} (looked {t})"))
+    }) {
+        notes.push(d);
+    }
+    // A host that names runners the old way cannot add runners under their new names: update it
+    // first; the next sync (update --all runs one) renames its runners.
+    // Runners of an organization need the runner group (0.12): an older host is updated first.
+    if st.version_triple().is_some_and(|v| v < ORG_HOST_VERSION) {
+        let before = steps.len();
+        steps.retain(|s| !matches!(s, Step::Add { repo, .. } if !repo.contains('/')));
+        if steps.len() < before {
+            notes.push(
+                "its organization runners are added after the update, by the next sync (runyard update --all runs one)".into(),
+            );
+        }
+    }
+    if st.version_triple().is_some_and(|v| v < KEYS_HOST_VERSION) {
+        let before = steps.len();
+        steps.retain(|s| !matches!(s, Step::Add { .. } | Step::Remove { .. }));
+        if steps.len() < before {
+            notes.push(
+                "its runners are renamed after the update, by the next sync (runyard update --all runs one)".into(),
+            );
+        }
+    }
+    // An older host would remove the old runners of a repository even when its new ones could
+    // not be added: it gets no replacing removal; the next sync, after its update, removes them.
+    if st
+        .version_triple()
+        .is_some_and(|v| v < GUARDED_REMOVAL_HOST_VERSION)
+    {
+        let before = steps.len();
+        steps.retain(|s| {
+            !matches!(
+                s,
+                Step::Remove {
+                    after_add: Some(_),
+                    ..
+                }
+            )
+        });
+        if steps.len() < before {
+            notes.push(
+                "its runners named the old way are removed after the update, by the next sync, once their replacements run".into(),
+            );
+        }
+    }
+    // config first (the count can depend on it), then the additions (their tokens are fresh),
+    // then removals (they may wait for a job), and the update last (it waits for every job)
+    steps.sort_by_key(|s| match s {
+        Step::Config { .. } => 0,
+        Step::Add { .. } | Step::Switch { .. } => 1,
+        Step::Remove { .. } => 2,
+        Step::Update { .. } => 3,
+    });
+    HostPlan {
+        steps,
+        in_sync,
+        notes,
+    }
+}
+
+fn range(n: u32) -> String {
+    match n {
+        0 => "none".into(),
+        1 => "#1".into(),
+        _ => format!("#1..{n}"),
+    }
+}
+
+pub fn describe(s: &Step) -> String {
+    match s {
+        Step::Config { key, from, to } => format!("config  {key}: {from} -> {to}"),
+        Step::Update { from } => format!(
+            "update  {from} -> {} {} (runners drained first)",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        ),
+        Step::Remove {
+            instance,
+            repo,
+            why,
+            after_add,
+        } => format!(
+            "remove  {} ({}{why}{}; after its job if it has one)",
+            crate::instance::display_of(instance),
+            repo.as_deref()
+                .map(|r| format!("{r}, "))
+                .unwrap_or_default(),
+            if after_add.is_some() {
+                "; kept if they cannot be added"
+            } else {
+                ""
+            }
+        ),
+        Step::Switch { repo, members, .. } => format!(
+            "switch  {repo}: {} registered again so that runyard keeps the actions/runner version (each when idle)",
+            members
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Step::Add {
+            repo, count, have, ..
+        } => format!(
+            "add     {repo}: {count} runner(s) {} (has {})",
+            range(*count),
+            if have.is_empty() {
+                "none".to_string()
+            } else {
+                have.iter()
+                    .map(|n| format!("#{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ),
+    }
+}
+
+/// Where the declaration is: --file, else $RUNYARD_FLEET, else ~/.config/runyard/fleet.toml
+/// ($XDG_CONFIG_HOME is honoured).
+pub fn default_file() -> Option<PathBuf> {
+    if let Some(f) = std::env::var_os("RUNYARD_FLEET") {
+        return Some(PathBuf::from(f));
+    }
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(cfg.join("runyard/fleet.toml"))
+}
+
+/// The hosts the declaration names, for `update --all`: None when there is no declaration file.
+pub fn declared_hosts() -> Result<Option<(PathBuf, Vec<String>)>, String> {
+    let Some(file) = default_file().filter(|f| f.exists()) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let hosts = fleet.hosts.into_iter().map(|h| h.name).collect();
+    Ok(Some((file, hosts)))
+}
+
+fn read_state(host: &str) -> Result<HostState, String> {
+    let o = Captured::ssh(host, STATE_SCRIPT)?.output()?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    if !o.status.success() || !text.contains("RUNYARD-VERSION") {
+        let err = String::from_utf8_lossy(&o.stderr);
+        return Err(format!(
+            "cannot read the host's state over ssh ({})",
+            err.lines().last().unwrap_or("no output").trim()
+        ));
+    }
+    Ok(parse_state(&text))
+}
+
+fn gh_out(args: &[&str]) -> Result<String, String> {
+    let o = Captured::gh(args).output()?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&o.stderr)
+            .lines()
+            .next()
+            .unwrap_or("no output")
+            .trim()
+            .to_string())
+    }
+}
+
+/// CI_RUNS_ON of a repository: Ok(None) when it is not set.
+fn runs_on_value(full: &str) -> Result<Option<String>, String> {
+    match gh_out(&["variable", "get", "CI_RUNS_ON", "--repo", full]) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.to_ascii_lowercase().contains("not found") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn same_json(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    n(a) == n(b)
+}
+
+/// Is the declaration file committed? A warning only: the file is what counts.
+fn uncommitted(file: &Path) -> bool {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return false;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--"])
+        .arg(name)
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| !o.stdout.is_empty())
+}
+
+pub struct Opts {
+    pub file: Option<PathBuf>,
+    pub only_host: Option<String>,
+    pub apply: bool,
+    pub yes: bool,
+    pub follow: bool,
+    pub cancel: bool,
+    /// Have the hosts look for a new build of runyard now (host follow-now).
+    pub now: bool,
+    pub wait_timeout: u64,
+    /// Do not fetch the configuration repository first (the checks use what was fetched before).
+    pub no_fetch: bool,
+}
+
+/// The last line of a sync: whether things are as declared, and if not, what to do next. A
+/// reader who skips everything above can act on it alone.
+fn verdict(st: Style, ok: bool, what: &str, next: Option<&str>) -> i32 {
+    println!();
+    if ok {
+        println!("{}", st.green(&format!("✓ {what}")));
+        0
+    } else {
+        let line = match next {
+            Some(n) => format!("✗ {what}. Next: {n}"),
+            None => format!("✗ {what}"),
+        };
+        println!("{}", st.red(&line));
+        1
+    }
+}
+
+/// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
+/// when there is no one to ask.
+fn wants_changes(o: &Opts) -> bool {
+    o.apply || o.yes || std::io::IsTerminal::is_terminal(&std::io::stdin())
+}
+
+struct Live<'a> {
+    spec: &'a HostSpec,
+    state: HostState,
+    plan: HostPlan,
+}
+
+fn load(o: &Opts) -> Result<(PathBuf, Fleet), String> {
+    let file = o
+        .file
+        .clone()
+        .or_else(default_file)
+        .ok_or("cannot tell where the declaration is; pass --file")?;
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        format!(
+            "cannot read {}: {e}. Clone your private configuration repository to ~/.config/runyard (or pass --file); docs/sync.md shows the format.",
+            file.display()
+        )
+    })?;
+    let fleet = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(h) = &o.only_host
+        && !fleet.hosts.iter().any(|x| &x.name == h)
+    {
+        return Err(format!("{h} is not one of the hosts in {}", file.display()));
+    }
+    Ok((file, fleet))
+}
+
+fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
+    fleet
+        .hosts
+        .iter()
+        .filter(|h| o.only_host.as_ref().is_none_or(|x| x == &h.name))
+        .collect()
+}
+
+/// `sync --follow` / `sync --cancel`: on each host of the file (or --host).
+fn control(o: &Opts) -> Result<i32, String> {
+    let (_, fleet) = load(o)?;
+    let mut code = 0;
+    for h in chosen(&fleet, o) {
+        let prog = read_state(&h.name)
+            .map(|s| s.program())
+            .unwrap_or("runyard");
+        let cmd = if o.cancel {
+            format!("sudo {prog} host sync-cancel")
+        } else {
+            format!("{prog} host sync-follow")
+        };
+        println!();
+        println!("{}", Style::detect().bold(&h.name));
+        let st = Interactive::ssh(&h.name, &cmd).status()?;
+        if !st.success() {
+            code = 1;
+        }
+    }
+    Ok(code)
+}
+
+/// `sync --now`: each host of the file (or --host) looks for a new build of runyard as it does in
+/// its window, and starts its update if there is one. A host too old for that is named, with
+/// what to type.
+fn follow_now(o: &Opts) -> Result<i32, String> {
+    let st = Style::detect();
+    let (_, fleet) = load(o)?;
+    let mut bad: Vec<String> = vec![];
+    let mut old = false;
+    for h in chosen(&fleet, o) {
+        println!();
+        println!("{}", st.bold(&h.name));
+        match read_state(&h.name) {
+            Ok(s) if s.version_triple().is_some_and(|v| v >= FOLLOW_HOST_VERSION) => {
+                let cmd = format!("sudo {} host follow-now", s.program());
+                if !Interactive::ssh(&h.name, &cmd).status()?.success() {
+                    bad.push(h.name.clone());
+                }
+            }
+            Ok(s) => {
+                st.fail(&format!(
+                    "{} cannot update itself ({}); runyard sync updates it",
+                    h.name,
+                    s.version.as_deref().unwrap_or("no runyard")
+                ));
+                old = true;
+                bad.push(h.name.clone());
+            }
+            Err(e) => {
+                st.fail(&e.to_string());
+                bad.push(h.name.clone());
+            }
+        }
+    }
+    Ok(if bad.is_empty() {
+        verdict(
+            st,
+            true,
+            "each host has looked for a new build (an update it started runs on the host to its end)",
+            None,
+        )
+    } else {
+        verdict(
+            st,
+            false,
+            &format!("not done on {}", bad.join(", ")),
+            Some(if old {
+                "runyard sync"
+            } else {
+                "see the lines above"
+            }),
+        )
+    })
+}
+
+/// Look through each owner served as a whole (discover.rs). Err lists what went wrong.
+type Looked = (
+    BTreeMap<String, Vec<crate::cli::discover::Found>>,
+    BTreeSet<String>,
+);
+
+fn look_owners(owners: &BTreeSet<String>) -> Result<Looked, Vec<String>> {
+    use crate::cli::discover::{self, OwnerKind};
+    let mut found = BTreeMap::new();
+    let mut orgs = BTreeSet::new();
+    let mut bad = vec![];
+    if owners.is_empty() {
+        return Ok((found, orgs));
+    }
+    let have: BTreeSet<String> = serde_json::from_str::<Vec<String>>(RUNS_ON)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| l.to_ascii_lowercase())
+        .collect();
+    let ours: BTreeSet<String> = have
+        .iter()
+        .filter(|l| !["self-hosted", "linux", "x64"].contains(&l.as_str()))
+        .cloned()
+        .collect();
+    let gh = discover::GhCli;
+    for o in owners {
+        match discover::owner_kind(&gh, o) {
+            Ok(kind @ (OwnerKind::Me | OwnerKind::Organization)) => {
+                match discover::look(&gh, o, kind, &have, &ours) {
+                    Ok(l) => {
+                        println!(
+                            "looked through {} private repositories of {o}{}: {} want these runners",
+                            l.looked,
+                            if kind == OwnerKind::Organization {
+                                " (organization)"
+                            } else {
+                                ""
+                            },
+                            l.found.len()
+                        );
+                        for f in &l.found {
+                            println!("  {} ({})", f.full, f.why);
+                        }
+                        found.insert(o.clone(), l.found);
+                        if kind == OwnerKind::Organization {
+                            orgs.insert(o.clone());
+                        }
+                    }
+                    Err(e) => {
+                        bad.push(format!("cannot look through the repositories of {o}: {e}"))
+                    }
+                }
+            }
+            Ok(OwnerKind::OtherUser) => bad.push(format!(
+                "{o} is not the account gh is signed in as: only your own private repositories can be looked through; list its repositories as {o}/<repo>"
+            )),
+            Err(e) => bad.push(format!("cannot tell what {o} is: {e}")),
+        }
+    }
+    if bad.is_empty() {
+        Ok((found, orgs))
+    } else {
+        Err(bad)
+    }
+}
+
+pub fn run(o: &Opts) -> Result<i32, String> {
+    if o.now {
+        return follow_now(o);
+    }
+    if o.follow || o.cancel {
+        return control(o);
+    }
+    let st = Style::detect();
+    let (file, mut fleet) = load(o)?;
+    println!("{}", st.bold(&format!("sync from {}", file.display())));
+    match crate::cli::confrepo::look(&file, !o.no_fetch) {
+        Some(facts) => {
+            let (stop, note) = crate::cli::confrepo::verdict(&facts);
+            if o.no_fetch {
+                st.warn("not fetched (--no-fetch): the checks below use what was fetched before");
+            }
+            for n in &note {
+                st.warn(n);
+            }
+            if !stop.is_empty() {
+                for s in &stop {
+                    st.fail(s);
+                }
+                return Ok(verdict(
+                    st,
+                    false,
+                    "nothing was changed: the declaration's checkout is not what was pushed",
+                    Some("fix it as said above, then runyard sync"),
+                ));
+            }
+        }
+        None => {
+            if uncommitted(&file) {
+                st.warn("the file has changes that are not committed (they are used anyway)");
+            }
+            st.warn(
+                "the declaration is not in a git repository with a remote named origin, so whether it is up to date was not checked",
+            );
+        }
+    }
+    for w in &fleet.warnings {
+        st.warn(w);
+    }
+    // Owners served as a whole: look through their private repositories (gh, read only). If a
+    // look fails, nothing changes: a missing answer must not remove a repository's runners.
+    let (found, orgs) = match look_owners(&fleet.owners()) {
+        Ok(f) => f,
+        Err(bad) => {
+            for b in &bad {
+                st.fail(b);
+            }
+            return Ok(verdict(
+                st,
+                false,
+                "nothing was changed: an owner's repositories could not be looked through",
+                Some("check gh (gh auth status), then runyard sync"),
+            ));
+        }
+    };
+    if let Err(e) = fleet.expand(&found, &orgs) {
+        st.fail(&format!("{}: {e}", file.display()));
+        return Ok(verdict(
+            st,
+            false,
+            "nothing was changed",
+            Some(&format!(
+                "fix {} as said above, then runyard sync",
+                file.display()
+            )),
+        ));
+    }
+
+    // Every declared repository must be private (or internal) and visible to gh: a typo must not
+    // turn into the removal of the runners of the real repository.
+    let mut bad = vec![];
+    // (an organization's repositories come from its list of private repositories)
+    for r in fleet.repos.iter().filter(|r| r.full.contains('/')) {
+        match gh_out(&["api", &format!("repos/{}", r.full), "--jq", ".visibility"]) {
+            Ok(v) if v == "public" => bad.push(format!(
+                "{} is public; lab runners are for private repositories (anyone could run jobs on them from a fork)",
+                r.full
+            )),
+            Ok(_) => {}
+            Err(e) => bad.push(format!(
+                "cannot see {} with gh ({e}); a typo, or no access?",
+                r.full
+            )),
+        }
+    }
+    if !bad.is_empty() {
+        for b in &bad {
+            st.fail(b);
+        }
+        return Ok(verdict(
+            st,
+            false,
+            "nothing was changed: a declared repository is public or cannot be seen",
+            Some(&format!(
+                "fix {} as said above, then runyard sync",
+                file.display()
+            )),
+        ));
+    }
+
+    let own = own_version();
+    let mut code = 0;
+    let mut live: Vec<Live> = vec![];
+    for h in chosen(&fleet, o) {
+        println!();
+        match read_state(&h.name) {
+            Ok(state) => {
+                let plan = plan_host(&fleet, h, &state, own);
+                print_host(st, h, &state, &plan);
+                live.push(Live {
+                    spec: h,
+                    state,
+                    plan,
+                });
+            }
+            Err(e) => {
+                println!("{}", st.bold(&h.name));
+                st.fail(&format!("{e}; this host is skipped"));
+                code = 1;
+            }
+        }
+    }
+
+    // GitHub: the runner groups of organizations (settings of the organization: listed first),
+    // CI_RUNS_ON of the declared repositories, and registrations to delete.
+    let mut vars = vec![];
+    println!();
+    println!("{}", st.bold("GitHub"));
+    let gh = crate::cli::discover::GhCli;
+    let mut group_changes: Vec<(String, Vec<crate::orggroup::Change>)> = vec![];
+    for r in fleet.repos.iter().filter(|r| !r.full.contains('/')) {
+        match crate::orggroup::read(&gh, &r.full) {
+            Ok(g) => {
+                let ch = crate::orggroup::plan(g.as_ref(), &r.group);
+                if ch.is_empty() {
+                    st.ok(&format!(
+                        "{}: runner group {} selects only its private repositories that want these runners",
+                        r.full,
+                        crate::orggroup::GROUP
+                    ));
+                }
+                for c in &ch {
+                    println!("  org     {}", c.describe(&r.full));
+                }
+                if !ch.is_empty() {
+                    group_changes.push((r.full.clone(), ch));
+                }
+            }
+            Err(e) => {
+                st.fail(&format!("{}: {e}", r.full));
+                return Ok(verdict(
+                    st,
+                    false,
+                    "nothing was changed: a runner group could not be read",
+                    Some("check gh's access to the organization, then runyard sync"),
+                ));
+            }
+        }
+    }
+    for r in fleet.repos.iter().filter(|r| r.runs_on) {
+        if o.only_host.as_ref().is_some_and(|h| !r.hosts.contains(h)) {
+            continue;
+        }
+        // an organization's variable goes to each repository its group selects
+        let targets: Vec<String> = if r.full.contains('/') {
+            vec![r.full.clone()]
+        } else {
+            r.group.iter().map(|f| f.full.clone()).collect()
+        };
+        for full in targets {
+            match runs_on_value(&full) {
+                Ok(Some(v)) if same_json(&v, RUNS_ON) => {
+                    st.ok(&format!("{full}: CI_RUNS_ON is set"))
+                }
+                Ok(cur) => {
+                    println!(
+                        "  set     {full}: CI_RUNS_ON={RUNS_ON} (now {})",
+                        cur.as_deref().unwrap_or("unset")
+                    );
+                    vars.push(full);
+                }
+                Err(e) => {
+                    println!("  set     {full}: CI_RUNS_ON={RUNS_ON} (could not read it: {e})");
+                    vars.push(full);
+                }
+            }
+        }
+    }
+    // Repositories that lose their runners on every host: CI_RUNS_ON goes first, so that new jobs
+    // go to GitHub-hosted runners while the old runners finish theirs.
+    let undeclared: BTreeSet<String> = live
+        .iter()
+        .flat_map(|l| l.plan.steps.iter())
+        .filter_map(|s| match s {
+            Step::Remove { repo: Some(r), .. }
+                if r.contains('/')
+                    && !fleet.repos.iter().any(|x| x.full.eq_ignore_ascii_case(r)) =>
+            {
+                Some(r.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for r in &undeclared {
+        println!(
+            "  delete  {r}: CI_RUNS_ON (not declared any more; before its runners are removed)"
+        );
+    }
+    let pending: usize = live.iter().map(|l| l.state.pending.len()).sum();
+    for l in &live {
+        for p in &l.state.pending {
+            println!(
+                "  delete  runner {} of {} on GitHub (removed on {} after its token had expired)",
+                p.runner_name,
+                repo_of_url(&p.url).unwrap_or_else(|| p.url.clone()),
+                l.spec.name
+            );
+        }
+    }
+
+    let host_steps: usize = live.iter().map(|l| l.plan.steps.len()).sum();
+    let n = host_steps
+        + vars.len()
+        + undeclared.len()
+        + pending
+        + group_changes.iter().map(|(_, c)| c.len()).sum::<usize>();
+    if n == 0 {
+        return Ok(if code == 0 {
+            verdict(st, true, "everything is as declared", None)
+        } else {
+            verdict(
+                st,
+                false,
+                "a host could not be read (above); the others are as declared",
+                Some("runyard doctor --host <host>"),
+            )
+        });
+    }
+    if !wants_changes(o) {
+        verdict(
+            st,
+            false,
+            &format!("{n} change(s) planned; nothing was changed (no terminal to ask)"),
+            Some("runyard sync --yes"),
+        );
+        return Ok(1);
+    }
+    for l in &live {
+        if l.plan.steps.is_empty() && l.state.pending.is_empty() {
+            continue;
+        }
+        if !l.state.new_enough() {
+            st.fail(&format!(
+                "{} has {}; sync needs {}.{}.{} or newer there. Update it first: runyard update --host {}",
+                l.spec.name,
+                l.state.version.as_deref().unwrap_or("no runyard"),
+                MIN_HOST_VERSION.0,
+                MIN_HOST_VERSION.1,
+                MIN_HOST_VERSION.2,
+                l.spec.name
+            ));
+            return Ok(verdict(
+                st,
+                false,
+                "nothing was changed",
+                Some(&format!(
+                    "runyard update --host {}, then runyard sync",
+                    l.spec.name
+                )),
+            ));
+        }
+        if let Some(s) = &l.state.sync_running {
+            st.fail(&format!(
+                "a sync is running on {} ({s}); watch it with sync --follow --host {}",
+                l.spec.name, l.spec.name
+            ));
+            return Ok(verdict(
+                st,
+                false,
+                "nothing was changed: a sync is running",
+                Some(&format!("runyard sync --follow --host {}", l.spec.name)),
+            ));
+        }
+    }
+    println!();
+    if !o.yes && !crate::cli::admin::confirm(&format!("Make these {n} change(s)?"))? {
+        return Ok(verdict(
+            st,
+            false,
+            "cancelled; nothing was changed",
+            Some("runyard sync again when you want these changes"),
+        ));
+    }
+
+    println!();
+    // the groups first: an organization runner registers into its group
+    for (org, ch) in &group_changes {
+        match crate::orggroup::apply(&gh, org, ch) {
+            Ok(()) => {
+                for c in ch {
+                    st.ok(&c.describe(org));
+                }
+            }
+            Err(e) => {
+                st.fail(&format!(
+                    "{org}: could not change the runner group {} ({e}); nothing else was changed",
+                    crate::orggroup::GROUP
+                ));
+                return Ok(1);
+            }
+        }
+    }
+    for r in &undeclared {
+        match gh_out(&["variable", "delete", "CI_RUNS_ON", "--repo", r]) {
+            Ok(_) => st.ok(&format!("{r}: deleted CI_RUNS_ON")),
+            Err(e) if e.to_ascii_lowercase().contains("not found") => {
+                st.ok(&format!("{r}: has no CI_RUNS_ON"))
+            }
+            Err(e) => {
+                st.fail(&format!(
+                    "{r}: could not delete CI_RUNS_ON ({e}); its runners are kept for now"
+                ));
+                return Ok(1);
+            }
+        }
+    }
+    for full in &vars {
+        match gh_out(&[
+            "variable",
+            "set",
+            "CI_RUNS_ON",
+            "--repo",
+            full,
+            "--body",
+            RUNS_ON,
+        ]) {
+            Ok(_) => st.ok(&format!("{full}: set CI_RUNS_ON={RUNS_ON}")),
+            Err(e) => {
+                st.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
+                code = 1;
+            }
+        }
+    }
+
+    // Start a job on every host first, then show them: closing the view stops nothing.
+    let mut started = vec![];
+    for l in &live {
+        let mut forget = vec![];
+        for p in &l.state.pending {
+            match delete_on_github(p) {
+                Ok(()) => {
+                    st.ok(&format!("deleted runner {} on GitHub", p.runner_name));
+                    forget.push(p.instance.clone());
+                }
+                Err(e) => {
+                    st.fail(&format!(
+                        "could not delete runner {} on GitHub: {e}",
+                        p.runner_name
+                    ));
+                    code = 1;
+                }
+            }
+        }
+        if l.plan.steps.is_empty() && forget.is_empty() {
+            continue;
+        }
+        println!();
+        println!(
+            "{}",
+            st.bold(&format!("{}: starting the sync", l.spec.name))
+        );
+        match start_host(&fleet, l, &forget, o.wait_timeout) {
+            Ok(()) => started.push(l),
+            Err(e) => {
+                st.fail(&format!("{}: {e}", l.spec.name));
+                code = 1;
+            }
+        }
+    }
+    for l in &started {
+        println!();
+        println!("{}", st.bold(&format!("{}: sync", l.spec.name)));
+        let cmd = format!("{} host sync-follow", l.state.program());
+        let s = Interactive::ssh(&l.spec.name, &cmd).status()?;
+        match s.code() {
+            Some(0) => {}
+            // the view was closed; the sync goes on
+            Some(130) => {}
+            _ => code = 1,
+        }
+    }
+    println!();
+    println!("The sync runs on the host to its end, also if you close this terminal.");
+    Ok(if code == 0 {
+        verdict(
+            st,
+            true,
+            "the changes were made; runyard sync again shows anything left",
+            None,
+        )
+    } else {
+        verdict(
+            st,
+            false,
+            "some changes failed (above)",
+            Some("runyard sync again: it plans only what is left"),
+        )
+    })
+}
+
+/// Delete a runner registration on GitHub by its name (gh on this machine).
+fn delete_on_github(p: &Pending) -> Result<(), String> {
+    let repo = repo_of_url(&p.url).ok_or_else(|| format!("not a repository: {}", p.url))?;
+    if p.runner_name.is_empty()
+        || !p
+            .runner_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        return Err(format!("unexpected runner name '{}'", p.runner_name));
+    }
+    for page in 1..=10 {
+        let ids = gh_out(&[
+            "api",
+            &format!("repos/{repo}/actions/runners?per_page=100&page={page}"),
+            "--jq",
+            &format!(".runners[] | select(.name == \"{}\") | .id", p.runner_name),
+        ])?;
+        if let Some(id) = ids.lines().next().map(str::trim).filter(|x| !x.is_empty()) {
+            if !id.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("unexpected runner id '{id}'"));
+            }
+            gh_out(&[
+                "api",
+                "-X",
+                "DELETE",
+                &format!("repos/{repo}/actions/runners/{id}"),
+            ])?;
+            return Ok(());
+        }
+        let count = gh_out(&[
+            "api",
+            &format!("repos/{repo}/actions/runners?per_page=100&page={page}"),
+            "--jq",
+            ".runners | length",
+        ])?;
+        if count.trim().parse::<u32>().unwrap_or(0) < 100 {
+            break;
+        }
+    }
+    // not there: already deleted (by hand, or by GitHub after 14 days offline)
+    Ok(())
+}
+
+/// Upload one host's job (and a token file per step that needs one) and start it.
+fn start_host(fleet: &Fleet, l: &Live, forget: &[String], wait_timeout: u64) -> Result<(), String> {
+    use crate::host::sync_job::{Job, JobStep};
+    let host = &l.spec.name;
+    let mut files: Vec<TokenFile> = vec![];
+    let mut steps: Vec<JobStep> = forget
+        .iter()
+        .map(|i| JobStep::Forget {
+            instance: i.clone(),
+        })
+        .collect();
+    let mut update = false;
+    for s in &l.plan.steps {
+        match s {
+            Step::Config { key, to, .. } => steps.push(JobStep::Config {
+                key: key.to_string(),
+                value: to.clone(),
+            }),
+            Step::Add {
+                repo, base, count, ..
+            }
+            | Step::Switch {
+                repo, base, count, ..
+            } => {
+                let spec = fleet
+                    .repos
+                    .iter()
+                    .find(|r| &r.full == repo)
+                    .ok_or("internal: repository not in the plan")?;
+                let a = remote::token_file(host, &spec.target, Kind::Registration)?;
+                let b = remote::token_file(host, &spec.target, Kind::Removal)?;
+                steps.push(JobStep::Add {
+                    repo: repo.clone(),
+                    instance: base.clone(),
+                    count: *count,
+                    labels: spec.labels.clone(),
+                    token: a.path().to_string(),
+                    removal_token: b.path().to_string(),
+                });
+                files.extend([a, b]);
+            }
+            Step::Remove {
+                instance,
+                repo,
+                after_add,
+                ..
+            } => {
+                let token = match repo {
+                    Some(r) => {
+                        let f = remote::token_file(host, &target_of(r)?, Kind::Removal)?;
+                        let p = f.path().to_string();
+                        files.push(f);
+                        Some(p)
+                    }
+                    None => None,
+                };
+                steps.push(JobStep::Remove {
+                    instance: instance.clone(),
+                    token,
+                    after_add: after_add.clone(),
+                });
+            }
+            Step::Update { .. } => update = true,
+        }
+    }
+    if update {
+        // The host gets this machine's build the way `update --host` gives it (the archive
+        // checked here and delivered; a host builds nothing), before the job starts.
+        let code = remote::prepare(
+            host,
+            &remote::Prepare {
+                title: "update",
+                repo_url: format!("https://github.com/{}.git", crate::dist::repo()),
+                verbose: false,
+                force: false,
+                drain_timeout: None,
+                skip_if_current: true,
+                build: crate::dist::own_build()?,
+            },
+        )?;
+        if code != 0 {
+            return Err(format!(
+                "the update of {host} failed (see above); nothing else was changed there"
+            ));
+        }
+    }
+    let job = Job {
+        steps,
+        wait_timeout,
+        received: 0,
+    };
+    let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
+    let path = remote::upload_private(host, &text)?;
+    files.push(TokenFile::new(host, path.clone()));
+    let cmd = format!(
+        "sudo {} host sync-start {} --no-follow",
+        l.state.program(),
+        sh_quote(&path)
+    );
+    let status = Interactive::ssh(host, &cmd).status()?;
+    drop(files);
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the sync could not be started there (see above); nothing was changed".into())
+    }
+}
+
+fn print_host(st: Style, h: &HostSpec, s: &HostState, p: &HostPlan) {
+    println!(
+        "{}",
+        st.bold(&format!(
+            "{}{}{}",
+            h.name,
+            st.sep(),
+            s.version.as_deref().unwrap_or("no runyard installed")
+        ))
+    );
+    if let Some(r) = &s.sync_running {
+        st.warn(&format!("a sync is running: {r}"));
+    }
+    // What differs from runyard's defaults, every time: nothing changes behavior unseen.
+    let changed: Vec<String> = h
+        .config
+        .iter()
+        .filter(|(k, v)| v != k.default)
+        .map(|(k, v)| {
+            format!(
+                "{} = {v} (default {}; {})",
+                k.name,
+                k.default,
+                h.from.get(k.name).map(String::as_str).unwrap_or("the file")
+            )
+        })
+        .collect();
+    if changed.is_empty() {
+        println!("  {}", st.dim("settings: all runyard's defaults"));
+    } else {
+        println!("  settings that differ from runyard's defaults:");
+        for c in &changed {
+            println!("    {c}");
+        }
+    }
+    for (r, n, _) in &p.in_sync {
+        st.ok(&format!("{r}: {n} runner(s) {}", range(*n)));
+    }
+    for s in &p.steps {
+        println!("  {}", describe(s));
+    }
+    for n in &p.notes {
+        println!("  {}", st.dim(n));
+    }
+    if p.steps.is_empty() && p.in_sync.is_empty() {
+        println!("  {}", st.dim("no runners, none declared"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+[hosts.host-a]
+config = { max-concurrent-jobs = 3, min-free-gib = 20 }
+
+[hosts.host-b]
+config = { max-concurrent-jobs = 1 }
+
+[[repo]]
+name = "acme/BetaRun-dev"
+hosts = ["host-a"]
+
+[[repo]]
+name = "acme/paper-2026"
+runs-on = false
+"#;
+
+    fn state(records: &[(&str, &str)], conf: &str) -> HostState {
+        HostState {
+            version: Some("runyard 0.10.0 (abcdef1)".into()),
+            records: records
+                .iter()
+                .map(|(n, r)| Record {
+                    name: n.to_string(),
+                    url: format!("https://github.com/{r}"),
+                    direct: false,
+                })
+                .collect(),
+            conf: Conf::parse(conf),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn parses_and_checks() {
+        let f = parse(FILE).unwrap();
+        assert_eq!(f.hosts.len(), 2);
+        assert_eq!(f.repos[0].base, "acme.BetaRun-dev");
+        assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+        assert_eq!(f.repos[0].hosts, vec!["host-a"]);
+        assert_eq!(f.repos[1].hosts, vec!["host-a", "host-b"]);
+        assert!(!f.repos[1].runs_on);
+        assert_eq!(f.hosts[0].config.len(), 2);
+        for (bad, why) in [
+            ("[[repo]]\nname = \"acme/x\"\n", "no [hosts"),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme\"\n",
+                "not organizations",
+            ),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\nhosts = [\"b\"]\n",
+                "no [hosts.b]",
+            ),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\n[[repo]]\nname = \"ACME/X\"\n",
+                "twice",
+            ),
+            (
+                "[hosts.a]\nconfig = { max-concurrent-jobs = 99 }\n",
+                "between",
+            ),
+            ("[hosts.a]\nconfig = { nope = 1 }\n", "unknown setting"),
+            (
+                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\ncolour = 1\n",
+                "unknown field",
+            ),
+            ("[hosts.\"-x\"]\n", "invalid host"),
+        ] {
+            let e = parse(bad).err().unwrap_or_default();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn serve_names_repositories_and_owners_per_host() {
+        use crate::cli::discover::Found;
+        let text = r#"
+exclude = ["acme/skip"]
+[defaults]
+serve = ["acme"]
+[hosts.host-a]
+[hosts.host-b]
+serve = ["acme", "beta/tool"]
+[hosts.host-c]
+serve = ["beta/tool"]
+[[repo]]
+name = "acme/paper"
+labels = "gpu"
+[[repo]]
+name = "acme/pinned"
+hosts = ["host-c"]
+[[repo]]
+name = "other/old"
+"#;
+        let mut f = parse(text).unwrap();
+        assert_eq!(f.owners(), ["acme".to_string()].into_iter().collect());
+        assert_eq!(f.hosts[0].serve, vec![Serve::Owner("acme".into())]);
+        let mut found = BTreeMap::new();
+        found.insert(
+            "acme".to_string(),
+            ["acme/paper", "acme/new", "acme/skip", "acme/pinned"]
+                .iter()
+                .map(|r| Found {
+                    full: r.to_string(),
+                    why: "ci.yml".into(),
+                    id: 1,
+                })
+                .collect::<Vec<_>>(),
+        );
+        f.expand(&found, &BTreeSet::new()).unwrap();
+        let hosts = |r: &str| {
+            f.repos
+                .iter()
+                .find(|x| x.full == r)
+                .map(|x| x.hosts.clone())
+                .unwrap_or_default()
+        };
+        // a [[repo]] keeps its settings and goes where it is served
+        assert_eq!(hosts("acme/paper"), vec!["host-a", "host-b"]);
+        assert_eq!(f.repos[0].found.as_deref(), Some("ci.yml"));
+        // hosts named in [[repo]] stay
+        assert_eq!(hosts("acme/pinned"), vec!["host-c"]);
+        // a [[repo]] that nothing serves goes everywhere, as before
+        assert_eq!(hosts("other/old"), vec!["host-a", "host-b", "host-c"]);
+        assert_eq!(hosts("acme/new"), vec!["host-a", "host-b"]);
+        assert_eq!(hosts("beta/tool"), vec!["host-b", "host-c"]);
+        assert!(f.repos.iter().all(|r| r.full != "acme/skip"));
+        for (bad, why) in [
+            ("[hosts.a]\nserve = [\"a/b/c\"]\n", "not <owner>/<repo>"),
+            ("[hosts.a]\nserve = [\"bad--owner\"]\n", "neither"),
+            ("[hosts.a]\nserve = [\"acme\", \"ACME\"]\n", "twice"),
+            ("exclude = [\"acme\"]\n[hosts.a]\n", "exclude"),
+            (
+                "exclude = [\"acme/x\"]\n[hosts.a]\nserve = [\"acme/x\"]\n",
+                "both declared and excluded",
+            ),
+        ] {
+            let e = parse(bad).err().unwrap_or_default();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_setting_runyard_no_longer_has_stops_sync_with_the_line_to_delete() {
+        // quietly ignored, it would leave the file saying what does not happen
+        let e = parse(
+            "[defaults]\nconfig = { max-concurrent-jobs = 2, pause-when-full = true, slot-wait-seconds = 60 }\n[hosts.a]\n",
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            e.contains("line 2: `pause-when-full` is retired in 0.19") && e.contains("delete it"),
+            "{e}"
+        );
+        assert!(
+            e.contains("line 2: `slot-wait-seconds` is retired in 0.19"),
+            "{e}"
+        );
+        let e = parse(
+            "[hosts.a]\n\n[[repo]]\nname = \"acme/x\"\ncount = 3\n\n[[repo]]\nname = \"acme/y\"\n  count = 3\ninstance = \"y\"\n",
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            e.contains("lines 5, 9: `count` was removed in 0.21: a repository gets as many runners as the host has seats"),
+            "{e}"
+        );
+        assert!(e.contains("line 10: `instance` was removed in 0.10"), "{e}");
+        assert_eq!(
+            lines_setting("labels = \"a\"\nconfig = { x = 1, labels=2 }\n", "labels"),
+            vec![1, 2]
+        );
+        assert!(lines_setting("name = \"count = 3\"\n", "count").is_empty());
+    }
+
+    #[test]
+    fn defaults_apply_to_every_host_and_a_host_overrides_them() {
+        let f = parse(
+            "[defaults]\nconfig = { max-concurrent-jobs = 2, min-free-gib = 30 }\n\
+             [hosts.a]\nconfig = { max-concurrent-jobs = 4 }\n[hosts.b]\n",
+        )
+        .unwrap();
+        let get = |h: usize, k: &str| {
+            f.hosts[h]
+                .config
+                .iter()
+                .find(|(x, _)| x.name == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get(0, "max-concurrent-jobs").as_deref(), Some("4"));
+        assert_eq!(get(0, "min-free-gib").as_deref(), Some("30"));
+        assert_eq!(get(1, "max-concurrent-jobs").as_deref(), Some("2"));
+        assert_eq!(f.hosts[0].config.len(), 2);
+        let e = parse("[defaults]\nconfig = { max-concurrent-jobs = 99 }\n[hosts.a]\n")
+            .err()
+            .unwrap();
+        assert!(e.contains("[defaults.config]"), "{e}");
+    }
+
+    #[test]
+    fn plans_config_removals_and_adds_in_order() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(
+            &[
+                ("acme.BetaRun-dev.1", "acme/BetaRun-dev"),
+                ("old-alpha", "acme/BetaRun-dev"),
+                ("gone-1", "acme/gone"),
+                ("acme.paper-2026.1", "acme/paper-2026"),
+            ],
+            "RUNYARD_MAX_CONCURRENT_JOBS=2\n",
+        );
+        // a host that keeps old runners whose replacements could not be added
+        s.version = Some("runyard 0.14.1 (abcdef1)".into());
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 10, 0));
+        assert_eq!(
+            p.steps,
+            vec![
+                Step::Config {
+                    key: "max-concurrent-jobs",
+                    from: "2".into(),
+                    to: "3".into()
+                },
+                Step::Config {
+                    key: "min-free-gib",
+                    from: "20".into(),
+                    to: "20".into()
+                },
+            ]
+            .into_iter()
+            .filter(|s| !matches!(s, Step::Config { from, to, .. } if from == to))
+            .chain([
+                // the number of runners follows the new limit (3), not the old one (2), and
+                // the declared `count = 1` of paper-2026 is ignored (0.21)
+                Step::Add {
+                    repo: "acme/BetaRun-dev".into(),
+                    base: "acme.BetaRun-dev".into(),
+                    count: 3,
+                    have: vec![1]
+                },
+                Step::Add {
+                    repo: "acme/paper-2026".into(),
+                    base: "acme.paper-2026".into(),
+                    count: 3,
+                    have: vec![1]
+                },
+                Step::Remove {
+                    instance: "gone-1".into(),
+                    repo: Some("acme/gone".into()),
+                    why: "not declared for this host".into(),
+                    after_add: None
+                },
+                Step::Remove {
+                    instance: "old-alpha".into(),
+                    repo: Some("acme/BetaRun-dev".into()),
+                    why:
+                        "named the way of runyard before 0.10; replaced by the runners added above"
+                            .into(),
+                    after_add: Some("acme/BetaRun-dev".into())
+                },
+            ])
+            .collect::<Vec<_>>()
+        );
+        assert!(p.in_sync.is_empty(), "{:?}", p.in_sync);
+    }
+
+    #[test]
+    fn a_host_too_old_to_keep_unreplaced_runners_gets_no_replacing_removal() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(
+            &[("old-alpha", "acme/BetaRun-dev"), ("gone-1", "acme/gone")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=3\n",
+        );
+        let replacing = |p: &HostPlan| {
+            p.steps.iter().any(|x| {
+                matches!(
+                    x,
+                    Step::Remove {
+                        after_add: Some(_),
+                        ..
+                    }
+                )
+            })
+        };
+        s.version = Some("runyard 0.14.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 14, 1));
+        assert!(!replacing(&p), "{:?}", p.steps);
+        assert!(
+            p.steps
+                .iter()
+                .any(|x| matches!(x, Step::Remove { instance, .. } if instance == "gone-1"))
+        );
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("once their replacements run"))
+        );
+        s.version = Some("runyard 0.14.1 (abc)".into());
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 14, 1));
+        assert!(replacing(&p), "{:?}", p.steps);
+    }
+
+    #[test]
+    fn a_host_as_declared_has_no_steps_and_org_records_are_left_alone() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026"), ("shared", "acme")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        assert_eq!(p.notes.len(), 1);
+        assert!(p.notes[0].contains("left alone"));
+    }
+
+    #[test]
+    fn an_organization_served_as_a_whole_is_one_registration() {
+        use crate::cli::discover::Found;
+        let text =
+            "[hosts.host-a]\nserve = [\"lab\", \"acme/x\"]\n[hosts.host-b]\nserve = [\"acme/x\"]\n";
+        let mut f = parse(text).unwrap();
+        let mut found = BTreeMap::new();
+        found.insert(
+            "lab".to_string(),
+            vec![Found {
+                full: "lab/model".into(),
+                why: "ci.yml".into(),
+                id: 5,
+            }],
+        );
+        let orgs: BTreeSet<String> = ["lab".to_string()].into_iter().collect();
+        f.expand(&found, &orgs).unwrap();
+        let org = f.repos.iter().find(|r| r.full == "lab").unwrap();
+        assert_eq!(org.hosts, vec!["host-a"]);
+        assert_eq!(org.base, "lab");
+        assert_eq!(org.group.len(), 1);
+        assert!(f.repos.iter().all(|r| r.full != "lab/model"));
+        // a runner of the organization is kept, one of an organization not served is left alone
+        let s = state(
+            &[("lab.1", "lab"), ("other.1", "other-org")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=2\n",
+        );
+        let mut s12 = s.clone();
+        s12.version = Some("runyard 0.12.0 (abcdef1)".into());
+        let p = plan_host(&f, &f.hosts[0], &s12, (0, 12, 0));
+        assert!(
+            p.steps.iter().any(|x| matches!(x, Step::Add { repo, have, count: 2, .. } if repo == "lab" && have == &vec![1])),
+            "{:?}",
+            p.steps
+        );
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("other-org") && n.contains("left alone"))
+        );
+        // the organization is no longer served here: its runner goes
+        let p = plan_host(&f, &f.hosts[1], &s12, (0, 12, 0));
+        assert!(
+            p.steps
+                .iter()
+                .any(|x| matches!(x, Step::Remove { instance, .. } if instance == "lab.1"))
+        );
+        // an older host: the organization's runners wait for its update
+        let p = plan_host(&f, &f.hosts[0], &s, (0, 12, 0));
+        assert!(
+            !p.steps
+                .iter()
+                .any(|x| matches!(x, Step::Add { repo, .. } if repo == "lab"))
+        );
+        assert!(p.notes.iter().any(|n| n.contains("organization runners")));
+        // [[repo]] of a repository of an organization served as a whole: refused
+        let mut f =
+            parse("[hosts.a]\nserve = [\"lab\"]\n[[repo]]\nname = \"lab/model\"\n").unwrap();
+        let e = f.expand(&found, &orgs).err().unwrap_or_default();
+        assert!(e.contains("keep one of them"), "{e}");
+    }
+
+    #[test]
+    fn extra_members_are_scaled_down_by_add() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[
+                ("acme.paper-2026.1", "acme/paper-2026"),
+                ("acme.paper-2026.2", "acme/paper-2026"),
+            ],
+            // the seats were lowered to 1: the idle runner above goes
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert_eq!(
+            p.steps,
+            vec![Step::Add {
+                repo: "acme/paper-2026".into(),
+                base: "acme.paper-2026".into(),
+                count: 1,
+                have: vec![1, 2]
+            }]
+        );
+    }
+
+    #[test]
+    fn runners_that_update_themselves_are_registered_again() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
+        s.version = Some("runyard 0.18.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
+        assert_eq!(
+            p.steps,
+            vec![Step::Switch {
+                repo: "acme/paper-2026".into(),
+                base: "acme.paper-2026".into(),
+                count: 1,
+                members: vec![1]
+            }]
+        );
+        assert!(describe(&p.steps[0]).contains("keeps the actions/runner version"));
+        // already switched: as declared
+        s.records[0].direct = true;
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        // a host before 0.18 cannot: it is updated first, the sync after the update switches
+        s.records[0].direct = false;
+        s.version = Some("runyard 0.17.1 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 18, 0));
+        assert_eq!(p.steps.len(), 1, "{:?}", p.steps);
+        assert!(matches!(p.steps[0], Step::Update { .. }));
+        // what the host reports
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.18.0 (abc)\nRUNYARD-RECORD acme.paper-2026.1\n{\"url\": \"https://github.com/acme/paper-2026\", \"start\": \"direct\"}\nRUNYARD-CONF\n",
+        );
+        assert!(st.records[0].direct);
+    }
+
+    #[test]
+    fn a_setting_changed_on_the_host_and_not_declared_goes_back_to_the_default() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_LABELS=gpu\nRUNYARD_OS_UPDATE=on\n",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert_eq!(
+            p.steps,
+            vec![Step::Config {
+                key: "labels",
+                from: "gpu".into(),
+                to: "lab".into()
+            }],
+            "the default written out (os-update on) is no change"
+        );
+        assert!(
+            p.notes.iter().any(|n| n
+                == "labels: the host has gpu, set there and not in the file; back to the default lab (declare it to keep it)"),
+            "{:?}",
+            p.notes
+        );
+        assert_eq!(
+            f.hosts[1]
+                .from
+                .get("max-concurrent-jobs")
+                .map(String::as_str),
+            Some("[hosts.host-b.config]")
+        );
+    }
+
+    #[test]
+    fn an_older_host_is_updated_last() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(
+            &[("gone-1", "acme/gone")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
+        s.version = Some("runyard 0.10.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 1));
+        assert!(
+            matches!(p.steps.last(), Some(Step::Update { .. })),
+            "{:?}",
+            p.steps
+        );
+        assert!(
+            matches!(p.steps.first(), Some(Step::Add { .. })),
+            "{:?}",
+            p.steps
+        );
+        let q = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert!(!q.steps.iter().any(|x| matches!(x, Step::Update { .. })));
+        // a host that names runners the old way is only updated; the next sync renames them
+        s.version = Some("runyard 0.9.0 (abc)".into());
+        let r = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert_eq!(r.steps.len(), 1, "{:?}", r.steps);
+        assert!(matches!(r.steps.first(), Some(Step::Update { .. })));
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("renamed after the update"))
+        );
+    }
+
+    #[test]
+    fn a_new_version_that_waits_for_a_change_is_named_in_the_plan() {
+        let f = parse(FILE).unwrap();
+        let text = "RUNYARD-VERSION runyard 0.21.0 (abc1234)\nRUNYARD-FOLLOW 2026-12-14T18:05:00Z blocked v0.22.0 needs a change before it replaces 0.21.0: /etc/runyard/runyard.conf line 3: follow = nightly: set follow in the declaration\nRUNYARD-CONF\nRUNYARD_MAX_CONCURRENT_JOBS=1\n";
+        let s = parse_state(text);
+        assert!(
+            s.follow_last
+                .as_deref()
+                .is_some_and(|l| l.contains(" blocked "))
+        );
+        assert_eq!(s.conf.values.len(), 1);
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 21, 0));
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.starts_with("v0.22.0 needs a change")
+                    && n.contains("follow = nightly")
+                    && n.ends_with("(looked 2026-12-14T18:05:00Z)")),
+            "{:?}",
+            p.notes
+        );
+        // a look that went well says nothing here
+        let s = parse_state(
+            "RUNYARD-VERSION runyard 0.21.0 (abc1234)\nRUNYARD-FOLLOW 2026-12-14T18:05:00Z ok up to date\nRUNYARD-CONF\n",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 21, 0));
+        assert!(
+            !p.notes.iter().any(|n| n.contains("up to date")),
+            "{:?}",
+            p.notes
+        );
+    }
+
+    #[test]
+    fn a_host_that_follows_is_not_updated_by_sync_and_says_how_it_changes() {
+        let f = parse(FILE).unwrap();
+        let mut s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
+        s.records[0].direct = true;
+        let has_update = |p: &HostPlan| p.steps.iter().any(|x| matches!(x, Step::Update { .. }));
+        // older, follows (the default): installs the build itself; sync names that, changes nothing
+        s.version = Some("runyard 0.21.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 22, 0));
+        assert!(!has_update(&p), "{:?}", p.steps);
+        assert!(
+            p.notes.iter().any(
+                |n| n.starts_with("runs runyard 0.21.0 (abc), this machine ")
+                    && n.contains("it follows release")
+                    && n.contains("runyard sync --now")
+            ),
+            "{:?}",
+            p.notes
+        );
+        // newer: no step either (sync never takes a host back)
+        s.version = Some("runyard 0.23.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 22, 0));
+        assert!(!has_update(&p), "{:?}", p.steps);
+        assert!(p.notes.iter().any(|n| n.contains("it follows release")));
+        // follow = "off": changes only from this machine, so sync brings it here
+        s.conf = Conf::parse("RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_FOLLOW=off\n");
+        s.version = Some("runyard 0.21.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 22, 0));
+        assert!(has_update(&p), "{:?}", p.steps);
+        // the same version: nothing to say
+        s.version = Some("runyard 0.22.0 (abc)".into());
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 22, 0));
+        assert!(!has_update(&p));
+        assert!(
+            !p.notes.iter().any(|n| n.contains("this machine")),
+            "{:?}",
+            p.notes
+        );
+    }
+
+    #[test]
+    fn versions_with_a_pre_release_are_read() {
+        assert_eq!(triple_of("0.20.0"), Some((0, 20, 0)));
+        assert_eq!(triple_of("0.21.0-DEV"), Some((0, 21, 0)));
+        assert_eq!(triple_of("1.2.3-rc.1+build.5"), Some((1, 2, 3)));
+        for bad in ["0.21", "v0.21.0", "0.21.0.1", "(abc1234,", "dev", ""] {
+            assert_eq!(triple_of(bad), None, "{bad}");
+        }
+        assert_eq!(Some(own_version()), triple_of(env!("CARGO_PKG_VERSION")));
+        assert_ne!(own_version(), (0, 0, 0));
+    }
+
+    #[test]
+    fn state_parsing_and_versions() {
+        let s = parse_state(
+            "RUNYARD-VERSION runyard 0.7.2 (8b1a454)\nRUNYARD-RECORD a-1\n{  \"instance\": \"a-1\",  \"url\": \"https://github.com/o/r\"}\nRUNYARD-CONF\nRUNYARD_MAX_CONCURRENT_JOBS=3\n",
+        );
+        assert_eq!(s.records.len(), 1);
+        assert_eq!(s.records[0].url, "https://github.com/o/r");
+        assert_eq!(s.conf.values["RUNYARD_MAX_CONCURRENT_JOBS"], "3");
+        assert_eq!(s.version_triple(), Some((0, 7, 2)));
+        let dev =
+            parse_state("RUNYARD-VERSION runyard 0.21.0-DEV (abc1234, dev build)\nRUNYARD-CONF\n");
+        assert_eq!(dev.version_triple(), Some((0, 21, 0)));
+        assert!(dev.new_enough());
+        assert!(!s.new_enough());
+        assert_eq!(s.program(), "runyard");
+        let t = parse_state("RUNYARD-VERSION runyard 0.8.0 (abc)\nRUNYARD-CONF\n");
+        assert!(t.new_enough());
+        assert_eq!(t.program(), "runyard");
+        assert!(parse_state("RUNYARD-VERSION none\n").version.is_none());
+        let u = parse_state(
+            "RUNYARD-VERSION runyard 0.8.0 (abc)\nRUNYARD-DEREG {\"instance\":\"x-1\",\"url\":\"https://github.com/o/r\",\"runner_name\":\"h-r-1\"}\nRUNYARD-SYNC step 2/3: waiting for x-1\nRUNYARD-CONF\n",
+        );
+        assert_eq!(u.pending.len(), 1);
+        assert_eq!(u.pending[0].runner_name, "h-r-1");
+        assert_eq!(
+            u.sync_running.as_deref(),
+            Some(": step 2/3: waiting for x-1").map(|s| &s[2..])
+        );
+    }
+}

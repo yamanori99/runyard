@@ -2,7 +2,7 @@
 //! (host/demand.rs). One fine-grained personal access token per owner (user or organization),
 //! with read access to Actions and Metadata of the owner's repositories, nothing else.
 
-use crate::host::demand::{self, Api};
+use crate::host::master::demand::{self, Api};
 use std::fs;
 use std::path::Path;
 
