@@ -453,6 +453,25 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     }
     must("mv /root/conf.before /etc/runyard/runyard.conf")?;
     c.ok("an update is checked against the host before it changes anything: a setting the new version does not take stops it, named by its line (host check-upgrade)");
+    // `host install --detach` (how sync installs a build) runs this program in the unit
+    // runyard-install; a build that is not there stops it before anything changes
+    must("mkdir -p /root/incoming-empty")?;
+    let (ok, out) = sh(&format!(
+        "/root/runyard host install dev@{} --from /root/incoming-empty --detach; echo rc=$?",
+        "0".repeat(40)
+    ))?;
+    let unit = must("journalctl -u runyard-install -o cat --no-pager || true")?;
+    if !ok
+        || out.contains("rc=0")
+        || out.contains("couldn't get address")
+        || unit.contains("couldn't get address")
+        || !out.contains("nothing was changed")
+    {
+        return Err(format!(
+            "host install --detach did not run runyard in its unit:\n{out}\n{unit}"
+        ));
+    }
+    c.ok("host install --detach runs runyard in the unit runyard-install; a build that is not there changes nothing");
     // an address of the LAN to keep jobs from (192.168.77.1) and one that stands for the internet
     // (198.51.100.1), both on lo (this kernel may lack dummy interfaces); the container's own
     // subnet on eth0 is the directly connected one

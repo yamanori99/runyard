@@ -727,7 +727,38 @@ pub fn parse_state(text: &str) -> HostState {
         }
     }
     st.conf = Conf::parse(&conf);
+    // `host install --detach` of the development builds before 0.21.0-DEV.80 ran the system's
+    // `host` in place of runyard: such a host is updated the way of before (bootstrap)
+    if st.can_install && !detach_works(st.version.as_deref().unwrap_or("")) {
+        st.can_install = false;
+    }
+    // a host from before a setting was renamed reports it under its old name; its update renames
+    // it (migrate_conf), so the plan compares it under the new one
+    for (_, old_var, _, var, _) in config::RENAMED {
+        if let Some(v) = st.conf.values.remove(*old_var) {
+            st.conf.values.entry(var.to_string()).or_insert(v);
+        }
+    }
     st
+}
+
+/// The first development build of 0.21.0 whose `host install --detach` runs runyard.
+const FIRST_GOOD_INSTALL_DEV: u64 = 80;
+
+/// Does the host's `host install --detach` work? Not in 0.21.0-DEV.N for N below
+/// [`FIRST_GOOD_INSTALL_DEV`]; every release has it right (0.21.0 is the first with it).
+fn detach_works(says: &str) -> bool {
+    let Some(v) = crate::host::update::upgrade::version_of(says) else {
+        return false;
+    };
+    if (v.major, v.minor, v.patch) != (0, 21, 0) || v.pre.is_empty() {
+        return true;
+    }
+    v.pre
+        .as_str()
+        .strip_prefix("DEV.")
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n >= FIRST_GOOD_INSTALL_DEV)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1820,10 +1851,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         );
         match start_host(&fleet, l, &forget, o.wait_timeout) {
             Ok(()) => started.push(l),
-            Err(e) => {
-                st.fail(&format!("{}: {e}", l.spec.name));
-                results.push((l.spec.name.clone(), Outcome::Failed, e));
-            }
+            // said once, with the other hosts' results below
+            Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
         }
     }
     for l in &started {
@@ -2583,6 +2612,42 @@ name = "other/old"
             "RUNYARD-VERSION runyard 0.18.0 (abc)\nRUNYARD-RECORD acme.paper-2026.1\n{\"url\": \"https://github.com/acme/paper-2026\", \"start\": \"direct\"}\nRUNYARD-CONF\n",
         );
         assert!(st.records[0].direct);
+    }
+
+    #[test]
+    fn a_host_whose_install_runs_the_wrong_program_is_updated_by_bootstrap() {
+        assert!(!detach_works("runyard 0.21.0-DEV.77 (11333e1, dev build)"));
+        assert!(!detach_works("runyard 0.21.0-DEV (1312348, dev build)"));
+        assert!(detach_works("runyard 0.21.0-DEV.80 (abc1234, dev build)"));
+        assert!(detach_works("runyard 0.21.0 (abc1234)"));
+        assert!(detach_works("runyard 0.22.0-DEV.3 (abc1234, dev build)"));
+        assert!(!detach_works("garbage"));
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.21.0-DEV.74 (0a7f343, dev build)\nRUNYARD-INSTALL\nRUNYARD-CONF\n",
+        );
+        assert!(!st.can_install);
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.21.0-DEV.81 (abc1234, dev build)\nRUNYARD-INSTALL\nRUNYARD-CONF\n",
+        );
+        assert!(st.can_install);
+    }
+
+    #[test]
+    fn a_setting_under_its_old_name_on_the_host_counts_under_the_new_one() {
+        let f = parse("[hosts.a]\nchannel = \"dev\"\n").unwrap();
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.21.0-DEV.74 (abc1234, dev build)\nRUNYARD-CONF\nRUNYARD_FOLLOW=dev\n",
+        );
+        assert_eq!(
+            st.conf.values.get("RUNYARD_CHANNEL").map(String::as_str),
+            Some("dev")
+        );
+        let p = plan_host(&f, &f.hosts[0], &st, None);
+        assert!(
+            !p.steps.iter().any(|s| matches!(s, Step::Config { .. })),
+            "{:?}",
+            p.steps
+        );
     }
 
     #[test]
