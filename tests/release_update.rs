@@ -240,11 +240,23 @@ fn the_development_build_is_installed_with_dev() {
 }
 
 #[test]
+fn the_development_build_of_a_release_commit_is_installed_with_dev() {
+    // main at a release pull request, before its tag: the version has no pre-release
+    let Some(t) = T::new("devrelcommit") else {
+        return;
+    };
+    t.dev(C, "runyard 9.9.0 (0123456, dev build)");
+    let o = t.run(&["update", "--dev"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(t.version(), "runyard 9.9.0 (0123456, dev build)");
+}
+
+#[test]
 fn a_development_build_that_is_not_of_its_commit_is_refused() {
     for (case, says) in [
         ("devrel", "runyard 9.9.0 (0123456)"),
         ("devother", "runyard 9.9.0-DEV (7654321, dev build)"),
-        ("devnopre", "runyard 9.9.0 (0123456, dev build)"),
     ] {
         let Some(t) = T::new(case) else { return };
         let before = t.version();

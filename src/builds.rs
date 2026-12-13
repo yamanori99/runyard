@@ -457,8 +457,9 @@ pub fn is_release_of(version: &str, tag: &str) -> bool {
         .is_some_and(|commit| commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Is `version` the development build of `commit`: a pre-release version, then the commit and
-/// "dev build" (runyard 0.21.0-DEV (abc1234, dev build))?
+/// Is `version` the development build of `commit`: a version, then the commit and "dev build"
+/// (runyard 0.21.0-DEV (abc1234, dev build)). The version is a pre-release except on the commit
+/// of a release pull request (runyard 0.21.0 (abc1234, dev build)), built before its tag.
 pub fn is_dev_of(version: &str, commit: &str) -> bool {
     let Some(rest) = version.trim().strip_prefix("runyard ") else {
         return false;
@@ -466,7 +467,7 @@ pub fn is_dev_of(version: &str, commit: &str) -> bool {
     let Some((v, tail)) = rest.split_once(' ') else {
         return false;
     };
-    semver::Version::parse(v).is_ok_and(|v| !v.pre.is_empty())
+    semver::Version::parse(v).is_ok()
         && commit.len() >= 7
         && tail == format!("({}, dev build)", short(commit))
 }
@@ -542,9 +543,11 @@ mod tests {
         // numbered as Julia's development builds are (build.rs)
         assert!(is_dev_of("runyard 0.21.0-DEV.42 (0123456, dev build)", c));
         assert!(!is_dev_of("runyard 0.21.0-DEV (0123457, dev build)", c));
+        // the commit of a release pull request, built before its tag
+        assert!(is_dev_of("runyard 0.21.0 (0123456, dev build)", c));
         assert!(
-            !is_dev_of("runyard 0.21.0 (0123456, dev build)", c),
-            "no pre-release"
+            !is_dev_of("runyard 0.21 (0123456, dev build)", c),
+            "not a version"
         );
         assert!(
             !is_dev_of("runyard 0.21.0-DEV (0123456)", c),

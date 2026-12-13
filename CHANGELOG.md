@@ -48,8 +48,9 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - A job whose event does not say whether its repository is public is refused.
 - `sync` installed a build on a host by running a DNS tool named `host`; an update to a newer development build was reported as going back; `status` without sudo said there were no read tokens.
 - `runyard sync` asks for the sudo password once per host, also when it moves a host to 0.21.
+- A development build of a release commit (before its tag) was refused by `update --dev` and by hosts on the `dev` channel.
 
-Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#106](https://github.com/yamanori99/runyard/pull/106).
+Pull requests: [#46](https://github.com/yamanori99/runyard/pull/46) to [#109](https://github.com/yamanori99/runyard/pull/109).
 
 ## [0.20.0] - 2026-12-13
 
