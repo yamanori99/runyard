@@ -340,7 +340,7 @@ fn doctor_says_when_it_cannot_determine() {
 fn add_and_remove_refuse_a_fake_root() {
     let f = Fake::new("refuse");
     f.host();
-    let (code, _, err) = f.run(&["--root", &root_arg(&f), "add", "o/r"]);
+    let (code, _, err) = f.run(&["--root", &root_arg(&f), "add", "o/r", "--reregister"]);
     assert_eq!(code, 2);
     assert!(err.contains("cannot be used with --root"), "{err}");
     let (code, _, err) = f.run(&["--root", &root_arg(&f), "remove", "paper", "--yes"]);
@@ -348,10 +348,24 @@ fn add_and_remove_refuse_a_fake_root() {
     assert!(err.contains("cannot be used with --root"), "{err}");
 }
 
+/// A repository gets runners from the declaration and sync; `add` is what sync runs on a host.
+#[test]
+fn a_person_adds_repositories_by_the_declaration() {
+    let f = Fake::new("add-by-sync");
+    for args in [&["add", "o/r"][..], &["add", "o/r", "--host", "host-a"][..]] {
+        let (code, _, err) = f.run(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("add it to serve in runyard.toml, then run runyard sync"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
 #[test]
 fn bad_targets_are_rejected() {
     let f = Fake::new("targets");
-    let (code, _, err) = f.run(&["--host", "h", "add", "not-a-repo"]);
+    let (code, _, err) = f.run(&["--host", "h", "add", "not-a-repo", "--reregister"]);
     assert_eq!(code, 2);
     assert!(err.contains("expected <owner>/<repo>"), "{err}");
 }
@@ -387,6 +401,7 @@ exit 0"#,
         "example/paper-2026",
         "--instance",
         "paper",
+        "--reregister",
         "--set-runs-on",
     ]);
     assert_eq!(code, 0, "{out}{err}");
@@ -405,7 +420,7 @@ exit 0"#,
         "{calls}"
     );
     assert!(
-        calls.contains("ssh -t -- host-a sudo runyard add example/paper-2026 --instance paper --token-file /dev/shm/runyard-token.ABCDEFGH"),
+        calls.contains("ssh -t -- host-a sudo runyard add example/paper-2026 --instance paper --reregister --token-file /dev/shm/runyard-token.ABCDEFGH"),
         "{calls}"
     );
     assert!(
@@ -421,7 +436,15 @@ fn remote_add_falls_back_to_the_host_prompt_without_gh_token() {
     let f = Fake::new("remote-nogh");
     f.tool("gh", "echo 'HTTP 403: Must have admin rights' >&2; exit 1");
     f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
-    let (code, _, err) = f.run(&["--host", "host-a", "add", "o/r", "--instance", "x"]);
+    let (code, _, err) = f.run(&[
+        "--host",
+        "host-a",
+        "add",
+        "o/r",
+        "--instance",
+        "x",
+        "--reregister",
+    ]);
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("HTTP 403: Must have admin rights"), "{err}");
     assert!(err.contains("the host will ask for it"), "{err}");

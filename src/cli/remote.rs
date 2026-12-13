@@ -677,6 +677,7 @@ pub fn release_runs_on(owner: &str, repo: &str) {
     };
     match n {
         Some(0) => {
+            println!("runyard: {full}: {}", crate::keep_private::BEFORE_PUBLIC);
             let del = Captured::gh(&["variable", "delete", "CI_RUNS_ON", "--repo", &full]).output();
             match del {
                 Ok(o) if o.status.success() => println!(

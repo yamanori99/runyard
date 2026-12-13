@@ -395,11 +395,17 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     ));
     out.extend(check_admin_homes(host));
     out.push(check_stale_scratch(host));
+    let mut now_served = std::collections::BTreeSet::new();
     match instance::discover(host) {
         Ok(list) if list.is_empty() => out.push(c(Level::Warn, "instances", "no runners yet")),
         Ok(list) => {
             for i in &list {
                 out.extend(check_instance(host, i, opts.offline));
+                if let Ok(r) = &i.registration
+                    && let Some((o, r)) = crate::cli::visibility::repo_of_url(&r.url)
+                {
+                    now_served.insert(format!("{o}/{r}").to_ascii_lowercase());
+                }
             }
         }
         Err(e) => out.push(c(
@@ -407,6 +413,50 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
             "instances",
             format!("could not determine: {e}"),
         )),
+    }
+    if !opts.offline {
+        out.extend(check_served_before(host, &now_served));
+    }
+    out
+}
+
+/// The repositories this host served before (their runners removed since) are to stay private:
+/// their run logs name this host. Each that became public is a warning.
+fn check_served_before(host: &Host, now: &std::collections::BTreeSet<String>) -> Vec<Check> {
+    use crate::cli::visibility::Visibility;
+    let before: Vec<String> =
+        crate::keep_private::served(&host.p(crate::host::Paths::get().var_lib))
+            .into_iter()
+            .filter(|r| !now.contains(r))
+            .collect();
+    let mut out = vec![];
+    let mut private = 0;
+    for full in &before {
+        let Some((o, r)) = full.split_once('/') else {
+            continue;
+        };
+        match crate::cli::visibility::of_repo(o, r) {
+            Visibility::NotPublic => private += 1,
+            Visibility::Public => out.push(c(
+                Level::Warn,
+                "served before",
+                format!(
+                    "{full} had runners on this host and is now public: its run logs name this host. Delete its workflow runs (gh run list -R {full}, gh run delete), or make it private again"
+                ),
+            )),
+            Visibility::Unknown(why) => out.push(c(
+                Level::Unknown,
+                "served before",
+                format!("could not check whether {full} is public: {why}"),
+            )),
+        }
+    }
+    if private > 0 {
+        out.push(c(
+            Level::Ok,
+            "served before",
+            format!("{private} repositories that had runners here are still private"),
+        ));
     }
     out
 }

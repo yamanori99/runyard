@@ -39,7 +39,10 @@ enum Cmd {
     /// Install the latest release of runyard (or --dev, --release) on this machine, after checking
     /// it. The hosts run the build your declaration names: runyard sync.
     Update(UpdateArgs),
-    /// Register runners for a repository on the host and start them (one per seat).
+    /// Used by sync: register runners for a repository on the host and start them (one per
+    /// seat). A repository gets runners from the declaration: runyard.toml, then runyard sync.
+    /// `add --reregister` registers a runner again after GitHub deleted its registration.
+    #[command(hide = true)]
     Add(AddArgs),
     /// Unregister runners (a repository's, or one runner) and stop them; --purge also deletes
     /// their users and files.
@@ -238,6 +241,12 @@ enum HostCmd {
     Scout {
         #[arg(long)]
         once: bool,
+    },
+    /// The repositories whose jobs warn that their README lacks the keep-private badge (sync
+    /// sets them): print them, or --set a comma-separated list.
+    Unbadged {
+        #[arg(long, value_name = "OWNER/REPO,...")]
+        set: Option<String>,
     },
     /// runyard-observe.service: look at the runner units, the CPU, memory and disk left, for
     /// runyard-master; keep what each job did. Also run as runyard-observe.
@@ -691,6 +700,13 @@ fn run(cli: Cli) -> Result<i32, String> {
              change the seats instead (max-concurrent-jobs in your declaration, then runyard sync)"
         ));
     }
+    if let Cmd::Add(a) = &cli.cmd
+        && !a.from_sync
+        && !a.reregister
+        && !a.allow_public
+    {
+        return Err(ADD_BY_SYNC.into());
+    }
     if let Some(h) = &cli.host {
         if h.starts_with('-') || h.is_empty() {
             return Err(format!("invalid --host '{h}'"));
@@ -861,6 +877,30 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::Master { once } => host::master::main(once),
         HostCmd::Scout { once } => host::scout::main(once),
         HostCmd::Observe { once } => host::observe::main(once),
+        HostCmd::Unbadged { set } => {
+            let conf = host::Paths::get().conf;
+            match set {
+                None => {
+                    let all = crate::keep_private::read(&conf);
+                    println!("{}", all.into_iter().collect::<Vec<_>>().join(" "));
+                    0
+                }
+                Some(list) => {
+                    let all = list
+                        .split(',')
+                        .map(|r| r.trim().to_ascii_lowercase())
+                        .filter(|r| !r.is_empty())
+                        .collect();
+                    match crate::keep_private::write(&crate::keep_private::file(&conf), &all) {
+                        Ok(()) => 0,
+                        Err(e) => {
+                            eprintln!("runyard: {e}");
+                            1
+                        }
+                    }
+                }
+            }
+        }
         HostCmd::Rollback { drain_timeout } => host::update::bootstrap::rollback(drain_timeout),
         HostCmd::Clock => host::update::timers::clock(),
         HostCmd::Cleanup => host::update::timers::cleanup(),
@@ -1039,6 +1079,9 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         }
     })
 }
+
+/// What `add` says when a person runs it (0.22): sync is the one way to give runners.
+const ADD_BY_SYNC: &str = "a repository gets runners from your declaration: add it to serve in runyard.toml, then run runyard sync (add is what sync runs on a host; add --reregister registers a runner again after GitHub deleted its registration)";
 
 /// What `add --allow-public` says since 0.21.
 const ALLOW_PUBLIC_GONE: &str = "--allow-public was removed in 0.21: runyard never registers a runner to a public repository (anyone can open a pull request from a fork, and its jobs would run on the host). GitHub-hosted runners are free for public repositories";
