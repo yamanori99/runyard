@@ -423,17 +423,6 @@ fn rollback_to_the_shell_release_drains_first() {
     );
     let current = std::fs::read_link(s.p("opt/current")).unwrap_or_default();
     assert_eq!(current.to_string_lossy(), old);
-    for unit in [
-        "runyard-balance.service",
-        "runyard-recover.service",
-        "runyard-recover.timer",
-    ] {
-        assert!(
-            s.p(&format!("systemd/{unit}")).is_file(),
-            "{unit} of the release in use was put back: {}",
-            r.out
-        );
-    }
     assert!(all_running(&s) && no_state(&s));
     let logs: String = std::fs::read_dir(s.p("logs"))
         .map(|d| {
@@ -444,22 +433,4 @@ fn rollback_to_the_shell_release_drains_first() {
         })
         .unwrap_or_default();
     assert!(logs.contains("turned off runyard-master.service"), "{logs}");
-}
-
-#[test]
-fn an_installation_under_the_old_name_is_not_taken_over() {
-    let s = host("old-name");
-    s.mkdir("old-opt");
-    let old = s.s("old-opt");
-    let r = s.run(BIN, &["host", "bootstrap"], &[("RUNYARD_LEGACY_OPT", &old)]);
-    assert!(
-        !r.ok()
-            && r.out
-                .contains("is runyard before 0.16, under its old name lab-runner")
-            && r.out.contains("the lab-runner-* units")
-            && all_running(&s)
-            && no_state(&s),
-        "{}",
-        r.out
-    );
 }

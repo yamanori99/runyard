@@ -82,30 +82,8 @@ pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-master.service", "runyard-master.sh"),
 ];
 
-/// The units of 0.18 and before that 0.19 renamed (runyard-balance became runyard-master,
-/// runyard-recover became runyard-wreck): (file name, contents, the entry point it runs). An
-/// update removes them; `host rollback` to a release that has their entry point and not the new
-/// one writes them back.
-pub const LEGACY_UNITS: &[(&str, &str, &str)] = &[
-    (
-        "runyard-balance.service",
-        include_str!("../../host/systemd/legacy/runyard-balance.service"),
-        "runyard-balance.sh",
-    ),
-    (
-        "runyard-recover.service",
-        include_str!("../../host/systemd/legacy/runyard-recover.service"),
-        "runyard-recover.sh",
-    ),
-    (
-        "runyard-recover.timer",
-        include_str!("../../host/systemd/legacy/runyard-recover.timer"),
-        "runyard-recover.sh",
-    ),
-];
-
-/// The units 0.21 renamed (runyard-runner-follow became runyard-runner-update), as
-/// [`LEGACY_UNITS`]: an update removes them; `host rollback` to a release from before writes them
+/// The units 0.21 renamed (runyard-runner-follow became runyard-runner-update): (file name,
+/// contents, the entry point it runs). An update removes them; `host rollback` to a release from before writes them
 /// back.
 pub const RENAMED_021_UNITS: &[(&str, &str, &str)] = &[
     (
