@@ -1,0 +1,18 @@
+---
+source: src/report.rs
+assertion_line: 502
+expression: "shown(&plan_of_one_host(), false, 100)"
+---
+sync · ~/.config/runyard/fleet.toml
+  ! rename it: git mv fleet.toml runyard.toml, commit, push (fleet.toml is read until 0.23)
+
+host-a · 0.22.0-DEV.7 (483e2cd)
+  settings: labels=lab, channel=dev
+  ✓ 3 repositories, 4 runners each
+  update  0.22.0-DEV.7 (483e2cd) -> 0.22.0-DEV.10 (e574e50) (after the running jobs)
+
+GitHub
+  ✓ CI_RUNS_ON set in 3 repositories
+  note    acme/alpha, acme/beta, acme/gamma: no keep-private badge in the README (its jobs warn);
+    paste this line into it
+          [![runyard: keep private](https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red?style=flat)](https://example.com/#keep)

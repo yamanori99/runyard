@@ -20,6 +20,7 @@ use crate::builds::Build;
 use crate::cli::admin::RUNS_ON;
 use crate::cli::remote::{self, TokenFile, sh_quote};
 use crate::config::{self, Key};
+use crate::report::{Event, Report, Same, Setting, count};
 use crate::run::{Captured, Interactive};
 use crate::sys::Conf;
 use crate::target::{self, Target};
@@ -1187,6 +1188,15 @@ fn range(n: u32) -> String {
     }
 }
 
+/// A step as the plan shows it: its verb and what it does.
+pub fn describe_parts(s: &Step) -> (String, String) {
+    let d = describe(s);
+    match d.split_once(' ') {
+        Some((verb, rest)) => (verb.to_string(), rest.trim_start().to_string()),
+        None => (d, String::new()),
+    }
+}
+
 pub fn describe(s: &Step) -> String {
     match s {
         Step::Config { key, from, to } => format!("config  {key}: {from} -> {to}"),
@@ -1411,23 +1421,6 @@ pub struct Opts {
     pub verbose: bool,
 }
 
-/// The last line of a sync: whether things are as declared, and if not, what to do next. A
-/// reader who skips everything above can act on it alone.
-fn verdict(st: Style, ok: bool, what: &str, next: Option<&str>) -> i32 {
-    println!();
-    if ok {
-        println!("{}", st.green(&format!("✓ {what}")));
-        0
-    } else {
-        let line = match next {
-            Some(n) => format!("✗ {what}. Next: {n}"),
-            None => format!("✗ {what}"),
-        };
-        println!("{}", st.red(&line));
-        1
-    }
-}
-
 /// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
 /// when there is no one to ask.
 fn wants_changes(o: &Opts) -> bool {
@@ -1475,11 +1468,6 @@ fn load(o: &Opts) -> Result<(PathBuf, Fleet, Option<String>), String> {
         return Err(format!("{h} is not one of the hosts in {}", file.display()));
     }
     Ok((file, fleet, note))
-}
-
-/// "1 change", "3 changes".
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
@@ -1583,30 +1571,26 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     if o.watch || o.cancel {
         return control(o);
     }
-    let st = Style::detect();
+    let mut rp = Report::stdout(o.verbose);
     let (file, mut fleet, note) = load(o)?;
-    println!(
-        "{}",
-        st.bold(&format!("sync{}{}", st.sep(), crate::ui::tilde(&file)))
-    );
+    rp.heading("sync", Some(&crate::ui::tilde(&file)));
     if let Some(n) = note {
-        st.warn(&n);
+        rp.warn(&n);
     }
     match crate::cli::confrepo::look(&file, !o.no_fetch) {
         Some(facts) => {
             let (stop, note) = crate::cli::confrepo::verdict(&facts);
             if o.no_fetch {
-                st.warn("not fetched (--no-fetch): the checks below use what was fetched before");
+                rp.warn("not fetched (--no-fetch): the checks below use what was fetched before");
             }
             for n in &note {
-                st.warn(n);
+                rp.warn(n);
             }
             if !stop.is_empty() {
                 for s in &stop {
-                    st.fail(s);
+                    rp.fail(s);
                 }
-                return Ok(verdict(
-                    st,
+                return Ok(rp.verdict(
                     false,
                     "nothing was changed: the declaration's checkout is not what was pushed",
                     Some("fix it as said above, then runyard sync"),
@@ -1615,15 +1599,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
         None => {
             if uncommitted(&file) {
-                st.warn("the file has changes that are not committed (they are used anyway)");
+                rp.warn("the file has changes that are not committed (they are used anyway)");
             }
-            st.warn(
+            rp.warn(
                 "the declaration is not in a git repository with a remote named origin, so whether it is up to date was not checked",
             );
         }
     }
     for w in &fleet.warnings {
-        st.warn(w);
+        rp.warn(w);
     }
     // Owners served as a whole: look through their private repositories (gh, read only). If a
     // look fails, nothing changes: a missing answer must not remove a repository's runners.
@@ -1631,10 +1615,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         Ok(f) => f,
         Err(bad) => {
             for b in &bad {
-                st.fail(b);
+                rp.fail(b);
             }
-            return Ok(verdict(
-                st,
+            return Ok(rp.verdict(
                 false,
                 "nothing was changed: an owner's repositories could not be looked through",
                 Some("check gh (gh auth status), then runyard sync"),
@@ -1642,9 +1625,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     };
     if let Err(e) = fleet.expand(&found, &orgs) {
-        st.fail(&format!("{}: {e}", file.display()));
-        return Ok(verdict(
-            st,
+        rp.fail(&format!("{}: {e}", file.display()));
+        return Ok(rp.verdict(
             false,
             "nothing was changed",
             Some(&format!(
@@ -1673,10 +1655,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
     if !bad.is_empty() {
         for b in &bad {
-            st.fail(b);
+            rp.fail(b);
         }
-        return Ok(verdict(
-            st,
+        return Ok(rp.verdict(
             false,
             "nothing was changed: a declared repository is public or cannot be seen",
             Some(&format!(
@@ -1716,15 +1697,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let mut unreached: Vec<String> = vec![];
     let mut newest = Newest::default();
     for h in chosen(&fleet, o) {
-        println!();
         match read_state(&h.name) {
             Ok(state) => {
                 let want = newest.wanted(&h.want);
                 if let Err(e) = &want {
-                    st.warn(&format!("{}: {e}; its runyard is left as it is", h.name));
+                    rp.warn(&format!("{}: {e}; its runyard is left as it is", h.name));
                 }
                 let plan = plan_host(&fleet, h, &state, want.as_ref().ok());
-                print_host(st, h, &state, &plan, o.verbose);
+                print_host(&mut rp, h, &state, &plan);
                 live.push(Live {
                     spec: h,
                     state,
@@ -1732,8 +1712,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 });
             }
             Err(e) => {
-                println!("{}", st.bold(&h.name));
-                st.fail(&format!("{e}; this host is skipped"));
+                rp.heading(&h.name, None);
+                rp.fail(&format!("{e}; this host is skipped"));
                 unreached.push(h.name.clone());
                 code = 1;
             }
@@ -1743,8 +1723,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     // GitHub: the runner groups of organizations (settings of the organization: listed first),
     // CI_RUNS_ON of the declared repositories, and registrations to delete.
     let mut vars = vec![];
-    println!();
-    println!("{}", st.bold("GitHub"));
+    rp.heading("GitHub", None);
     let gh = crate::cli::discover::GhCli;
     let mut group_changes: Vec<(String, Vec<crate::orggroup::Change>)> = vec![];
     for r in fleet.repos.iter().filter(|r| !r.full.contains('/')) {
@@ -1752,23 +1731,22 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Ok(g) => {
                 let ch = crate::orggroup::plan(g.as_ref(), &r.group);
                 if ch.is_empty() {
-                    st.ok(&format!(
+                    rp.ok(&format!(
                         "{}: runner group {} selects only its private repositories that want these runners",
                         r.full,
                         crate::orggroup::GROUP
                     ));
                 }
                 for c in &ch {
-                    println!("  org     {}", c.describe(&r.full));
+                    rp.plan("org", &c.describe(&r.full));
                 }
                 if !ch.is_empty() {
                     group_changes.push((r.full.clone(), ch));
                 }
             }
             Err(e) => {
-                st.fail(&format!("{}: {e}", r.full));
-                return Ok(verdict(
-                    st,
+                rp.fail(&format!("{}: {e}", r.full));
+                return Ok(rp.verdict(
                     false,
                     "nothing was changed: a runner group could not be read",
                     Some("check gh's access to the organization, then runyard sync"),
@@ -1776,7 +1754,6 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             }
         }
     }
-    let mut set_already = vec![];
     for r in fleet.repos.iter().filter(|r| r.runs_on) {
         if o.only_host.as_ref().is_some_and(|h| !r.hosts.contains(h)) {
             continue;
@@ -1784,9 +1761,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         let want = match runs_on_of(&fleet, r) {
             Ok(w) => w,
             Err(e) => {
-                st.fail(&e);
-                return Ok(verdict(
-                    st,
+                rp.fail(&e);
+                return Ok(rp.verdict(
                     false,
                     "nothing was changed: the hosts of a repository carry different labels",
                     Some("give those hosts the same labels in the declaration, then runyard sync"),
@@ -1801,30 +1777,29 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         };
         for full in targets {
             match runs_on_value(&full) {
-                Ok(Some(v)) if same_json(&v, &want) => set_already.push(full),
+                Ok(Some(v)) if same_json(&v, &want) => rp.same(Same::Variable {
+                    repo: full,
+                    name: "CI_RUNS_ON".into(),
+                }),
                 Ok(cur) => {
-                    println!(
-                        "  set     {full}: CI_RUNS_ON={want} (now {})",
-                        cur.as_deref().unwrap_or("unset")
+                    rp.plan(
+                        "set",
+                        &format!(
+                            "{full}: CI_RUNS_ON={want} (now {})",
+                            cur.as_deref().unwrap_or("unset")
+                        ),
                     );
                     vars.push((full, want.clone()));
                 }
                 Err(e) => {
-                    println!("  set     {full}: CI_RUNS_ON={want} (could not read it: {e})");
+                    rp.plan(
+                        "set",
+                        &format!("{full}: CI_RUNS_ON={want} (could not read it: {e})"),
+                    );
                     vars.push((full, want.clone()));
                 }
             }
         }
-    }
-    if o.verbose {
-        for full in &set_already {
-            st.ok(&format!("{full}: CI_RUNS_ON is set"));
-        }
-    } else if !set_already.is_empty() {
-        st.ok(&format!(
-            "CI_RUNS_ON set in {}",
-            count(set_already.len(), "repository", "repositories")
-        ));
     }
     // Repositories that lose their runners on every host: CI_RUNS_ON goes first, so that new jobs
     // go to GitHub-hosted runners while the old runners finish theirs.
@@ -1842,23 +1817,19 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         })
         .collect();
     for r in &undeclared {
-        println!(
-            "  delete  {r}: CI_RUNS_ON (not declared any more; before its runners are removed)"
+        rp.plan(
+            "delete",
+            &format!("{r}: CI_RUNS_ON (not declared any more; before its runners are removed)"),
         );
-        println!("  note    {r}: {}", crate::keep_private::BEFORE_PUBLIC);
+        rp.note(r, crate::keep_private::BEFORE_PUBLIC, None);
     }
-    // one line to paste for each style the READMEs use
-    let mut by_style: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // said once for the repositories whose READMEs take the same line
     for (full, style) in &lacking {
-        by_style.entry(style).or_default().push(full);
-    }
-    for (style, repos) in &by_style {
-        println!(
-            "  note    no keep-private badge in the README of {} (their jobs warn); paste this line into {}:",
-            repos.join(", "),
-            if repos.len() == 1 { "it" } else { "each" }
+        rp.note(
+            full,
+            "no keep-private badge in the README (its jobs warn until it has one); paste:",
+            Some(&crate::keep_private::markdown(style)),
         );
-        println!("          {}", crate::keep_private::markdown(style));
     }
     // A repository the hosts served before is to stay private too.
     let declared: BTreeSet<String> = fleet
@@ -1875,7 +1846,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         if let Ok(v) = gh_out(&["api", &format!("repos/{full}"), "--jq", ".visibility"])
             && v == "public"
         {
-            st.warn(&format!(
+            rp.warn(&format!(
                 "{full} had runners on your hosts and is now public: its run logs name them. Delete its workflow runs (gh run list -R {full}, gh run delete), or make it private again"
             ));
         }
@@ -1883,11 +1854,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let pending: usize = live.iter().map(|l| l.state.pending.len()).sum();
     for l in &live {
         for p in &l.state.pending {
-            println!(
-                "  delete  runner {} of {} on GitHub (removed on {} after its token had expired)",
-                p.runner_name,
-                repo_of_url(&p.url).unwrap_or_else(|| p.url.clone()),
-                l.spec.name
+            rp.plan(
+                "delete",
+                &format!(
+                    "runner {} of {} on GitHub (removed on {} after its token had expired)",
+                    p.runner_name,
+                    repo_of_url(&p.url).unwrap_or_else(|| p.url.clone()),
+                    l.spec.name
+                ),
             );
         }
     }
@@ -1900,10 +1874,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         + group_changes.iter().map(|(_, c)| c.len()).sum::<usize>();
     if n == 0 {
         return Ok(if code == 0 {
-            verdict(st, true, "everything is as declared", None)
+            rp.verdict(true, "everything is as declared", None)
         } else {
-            verdict(
-                st,
+            rp.verdict(
                 false,
                 "a host could not be read (above); the others are as declared",
                 Some("runyard doctor --host <host>"),
@@ -1911,8 +1884,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         });
     }
     if !wants_changes(o) {
-        verdict(
-            st,
+        rp.verdict(
             false,
             &format!(
                 "{} planned; nothing was changed (no terminal to ask)",
@@ -1927,7 +1899,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             continue;
         }
         if !l.state.new_enough() {
-            st.fail(&format!(
+            rp.fail(&format!(
                 "{} has {}; sync needs {}.{}.{} or newer there. Install it again first: runyard init --host {}",
                 l.spec.name,
                 l.state.version.as_deref().unwrap_or("no runyard"),
@@ -1936,8 +1908,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 MIN_HOST_VERSION.2,
                 l.spec.name
             ));
-            return Ok(verdict(
-                st,
+            return Ok(rp.verdict(
                 false,
                 "nothing was changed",
                 Some(&format!(
@@ -1947,39 +1918,37 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             ));
         }
         if let Some(s) = &l.state.sync_running {
-            st.fail(&format!(
+            rp.fail(&format!(
                 "a sync is running on {} ({s}); watch it with sync --watch --host {}",
                 l.spec.name, l.spec.name
             ));
-            return Ok(verdict(
-                st,
+            return Ok(rp.verdict(
                 false,
                 "nothing was changed: a sync is running",
                 Some(&format!("runyard sync --watch --host {}", l.spec.name)),
             ));
         }
     }
+    rp.flush();
     println!();
     if !o.yes && !crate::cli::admin::confirm(&format!("Make {}?", count(n, "change", "changes")))? {
-        return Ok(verdict(
-            st,
+        return Ok(rp.verdict(
             false,
             "cancelled; nothing was changed",
             Some("runyard sync again when you want these changes"),
         ));
     }
 
-    println!();
     // the groups first: an organization runner registers into its group
     for (org, ch) in &group_changes {
         match crate::orggroup::apply(&gh, org, ch) {
             Ok(()) => {
                 for c in ch {
-                    st.ok(&c.describe(org));
+                    rp.ok(&c.describe(org));
                 }
             }
             Err(e) => {
-                st.fail(&format!(
+                rp.fail(&format!(
                     "{org}: could not change the runner group {} ({e}); nothing else was changed",
                     crate::orggroup::GROUP
                 ));
@@ -1989,12 +1958,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
     for r in &undeclared {
         match gh_out(&["variable", "delete", "CI_RUNS_ON", "--repo", r]) {
-            Ok(_) => st.ok(&format!("{r}: deleted CI_RUNS_ON")),
+            Ok(_) => rp.ok(&format!("{r}: deleted CI_RUNS_ON")),
             Err(e) if e.to_ascii_lowercase().contains("not found") => {
-                st.ok(&format!("{r}: has no CI_RUNS_ON"))
+                rp.ok(&format!("{r}: has no CI_RUNS_ON"))
             }
             Err(e) => {
-                st.fail(&format!(
+                rp.fail(&format!(
                     "{r}: could not delete CI_RUNS_ON ({e}); its runners are kept for now"
                 ));
                 return Ok(1);
@@ -2011,9 +1980,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             "--body",
             want,
         ]) {
-            Ok(_) => st.ok(&format!("{full}: set CI_RUNS_ON={want}")),
+            Ok(_) => rp.ok(&format!("{full}: set CI_RUNS_ON={want}")),
             Err(e) => {
-                st.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
+                rp.fail(&format!("{full}: could not set CI_RUNS_ON ({e})"));
                 code = 1;
             }
         }
@@ -2027,11 +1996,11 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         for p in &l.state.pending {
             match delete_on_github(p) {
                 Ok(()) => {
-                    st.ok(&format!("deleted runner {} on GitHub", p.runner_name));
+                    rp.ok(&format!("deleted runner {} on GitHub", p.runner_name));
                     forget.push(p.instance.clone());
                 }
                 Err(e) => {
-                    st.fail(&format!(
+                    rp.fail(&format!(
                         "could not delete runner {} on GitHub: {e}",
                         p.runner_name
                     ));
@@ -2054,9 +2023,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             ));
             continue;
         }
-        println!();
-        println!("{}", st.bold(&l.spec.name));
-        match start_host(&fleet, l, &forget, o.wait_timeout, o.verbose) {
+        rp.heading(&l.spec.name, None);
+        match start_host(&fleet, l, &forget, o.wait_timeout, &mut rp) {
             Ok(true) => started.push(l),
             Ok(false) => results.push((
                 l.spec.name.clone(),
@@ -2103,16 +2071,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         .filter(|(_, o, _)| *o == Outcome::Done)
         .map(|(h, _, what)| format!("{h}: {what}"));
     if let Some(line) = only {
-        return Ok(verdict(st, true, &line, None));
+        return Ok(rp.verdict(true, &line, None));
     }
-    println!();
+    rp.heading("result", None);
     for (h, o, what) in &results {
-        let mark = match o {
-            Outcome::Done => st.green(if st.unicode { "✓" } else { "ok" }),
-            Outcome::Running => st.yellow(if st.unicode { "…" } else { ".." }),
-            Outcome::Failed => st.red(if st.unicode { "✗" } else { "XX" }),
-        };
-        println!("  {mark} {h}: {what}");
+        match o {
+            Outcome::Done => rp.ok(&format!("{h}: {what}")),
+            Outcome::Running => rp.warn(&format!("{h}: {what}")),
+            Outcome::Failed => rp.fail(&format!("{h}: {what}")),
+        }
     }
     let not = |w: Outcome| {
         results
@@ -2123,8 +2090,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     };
     let (failed, running) = (not(Outcome::Failed), not(Outcome::Running));
     Ok(if !failed.is_empty() || code != 0 {
-        verdict(
-            st,
+        rp.verdict(
             false,
             &format!(
                 "not as declared: {}",
@@ -2137,15 +2103,13 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Some("runyard sync again: it plans only what is left"),
         )
     } else if !running.is_empty() {
-        verdict(
-            st,
+        rp.verdict(
             false,
             &format!("still running on {}", running.join(", ")),
             Some("runyard sync --watch"),
         )
     } else {
-        verdict(
-            st,
+        rp.verdict(
             true,
             &format!("{} as declared", count(results.len(), "host", "hosts")),
             None,
@@ -2233,7 +2197,7 @@ fn start_host(
     l: &Live,
     forget: &[String],
     wait_timeout: u64,
-    verbose: bool,
+    rp: &mut Report,
 ) -> Result<bool, String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
@@ -2305,7 +2269,7 @@ fn start_host(
     // `host install` (the version in use watches the new one and takes it back if it fails).
     let mut install = String::new();
     if let Some((to, name, down)) = update.filter(|_| l.state.can_install) {
-        remote::deliver(host, to, name, Style::detect(), verbose)?;
+        remote::deliver(host, to, name, rp)?;
         install = format!(
             "runyard host install {} --from '$HOME/.runyard-incoming' --detach{} || exit {INSTALL_FAILED}; ",
             sh_quote(&to.token()),
@@ -2372,80 +2336,52 @@ fn start_host(
     }
 }
 
-fn print_host(st: Style, h: &HostSpec, s: &HostState, p: &HostPlan, verbose: bool) {
-    println!(
-        "{}",
-        st.bold(&format!(
-            "{}{}{}",
-            h.name,
-            st.sep(),
-            s.version
+fn print_host(rp: &mut Report, h: &HostSpec, s: &HostState, p: &HostPlan) {
+    rp.heading(
+        &h.name,
+        Some(
+            &s.version
                 .as_deref()
                 .map(crate::builds::version_name)
-                .unwrap_or_else(|| "no runyard installed".into())
-        ))
+                .unwrap_or_else(|| "no runyard installed".into()),
+        ),
     );
     if let Some(r) = &s.sync_running {
-        st.warn(&format!("a sync is running: {r}"));
+        rp.warn(&format!("a sync is running: {r}"));
     }
     // What differs from runyard's defaults, every time: nothing changes behavior unseen.
-    let changed: Vec<(&Key, &String)> = h
-        .config
-        .iter()
-        .filter(|(k, v)| v != k.default)
-        .map(|(k, v)| (*k, v))
-        .collect();
-    if verbose {
-        if changed.is_empty() {
-            println!("  {}", st.dim("settings: all runyard's defaults"));
-        } else {
-            println!("  settings that differ from runyard's defaults:");
-            for (k, v) in &changed {
-                println!(
-                    "    {} = {v} (default {}; {})",
-                    k.name,
-                    k.default,
-                    h.from.get(k.name).map(String::as_str).unwrap_or("the file")
-                );
-            }
-        }
-    } else if !changed.is_empty() {
-        println!(
-            "  settings: {}",
-            changed
-                .iter()
-                .map(|(k, v)| format!("{}={v}", k.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    let counts: BTreeSet<u32> = p.in_sync.iter().map(|(_, n, _)| *n).collect();
-    match (verbose, counts.len(), p.in_sync.len()) {
-        (false, 1, more) if more > 1 => {
-            let n = counts.first().copied().unwrap_or(0);
-            st.ok(&format!(
-                "{more} repositories, {} each",
-                count(n as usize, "runner", "runners")
-            ));
-        }
-        _ => {
-            for (r, n, _) in &p.in_sync {
-                st.ok(&format!(
-                    "{r}: {} {}",
-                    count(*n as usize, "runner", "runners"),
-                    range(*n)
-                ));
-            }
-        }
+    rp.emit(Event::Settings {
+        settings: h
+            .config
+            .iter()
+            .filter(|(k, v)| v != k.default)
+            .map(|(k, v)| Setting {
+                key: k.name.into(),
+                value: v.clone(),
+                default: k.default.into(),
+                origin: h
+                    .from
+                    .get(k.name)
+                    .cloned()
+                    .unwrap_or_else(|| "the file".into()),
+            })
+            .collect(),
+    });
+    for (r, n, _) in &p.in_sync {
+        rp.same(Same::Runners {
+            repo: r.clone(),
+            count: *n,
+        });
     }
     for s in &p.steps {
-        println!("  {}", describe(s));
+        let (verb, text) = describe_parts(s);
+        rp.plan(&verb, &text);
     }
     for n in &p.notes {
-        println!("  {}", st.dim(n));
+        rp.aside(n);
     }
     if p.steps.is_empty() && p.in_sync.is_empty() {
-        println!("  {}", st.dim("no runners, none declared"));
+        rp.aside("no runners, none declared");
     }
 }
 

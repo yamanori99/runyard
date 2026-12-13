@@ -313,8 +313,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
         host,
         &o.build,
         &crate::builds::shown(&o.build, None),
-        st,
-        o.verbose,
+        &mut crate::report::Report::stdout(o.verbose),
     )?;
     // The update and doctor run under one sudo, so the password is asked once, however long the
     // update waits for jobs (sudo's own timeout once asked for it again after a long drain, and
@@ -409,20 +408,21 @@ pub fn fetch(
 /// crate::dist), and put it with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
 /// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
 /// installs it.
-/// It says one line, the build by `name` (each check with `verbose`).
+/// It says one line, the build by `name` (each check with --verbose).
 pub fn deliver(
     host: &str,
     build: &crate::builds::Build,
     name: &str,
-    st: crate::ui::Style,
-    verbose: bool,
+    rp: &mut crate::report::Report,
 ) -> Result<(), String> {
+    let checks = std::cell::RefCell::new(Vec::<String>::new());
     let f = crate::builds::fetch_build(build, crate::builds::HOST_TARGET, &|s| {
-        if verbose {
-            st.ok(s)
-        }
+        checks.borrow_mut().push(s.to_string())
     })
     .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
+    for c in checks.take() {
+        rp.detail(&c);
+    }
     let dir = "\"$HOME/.runyard-incoming\"";
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
         let o = Captured::ssh(
@@ -452,18 +452,17 @@ pub fn deliver(
     put(&f.archive, &read(f.dir.join(&f.archive))?)?;
     put("SHA256SUMS", &read(f.dir.join("SHA256SUMS"))?)?;
     put("tag", format!("{}\n", build.token()).as_bytes())?;
-    if verbose {
-        st.ok(&format!("{} copied to {host}", f.archive));
-    } else {
-        st.ok(&format!(
-            "{name} checked ({}) and copied",
-            if crate::builds::checks_provenance() {
-                "SHA-256, provenance"
-            } else {
-                "SHA-256"
-            }
-        ));
-    }
+    rp.detail(&format!("{} copied to {host}", f.archive));
+    rp.ok(&format!(
+        "{name} checked ({}) and copied",
+        if crate::builds::checks_provenance() {
+            "SHA-256, provenance"
+        } else {
+            "SHA-256"
+        }
+    ));
+    // the host's own output follows
+    rp.flush();
     Ok(())
 }
 

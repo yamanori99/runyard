@@ -110,14 +110,6 @@ impl Style {
             self.green(if self.unicode { "✓" } else { "ok" })
         );
     }
-    /// "  ! text": not a failure, but worth acting on.
-    pub fn warn(&self, s: &str) {
-        println!("  {} {s}", self.yellow("!"));
-    }
-    /// "  ✗ text" (or "  XX text").
-    pub fn fail(&self, s: &str) {
-        println!("  {} {s}", self.red(if self.unicode { "✗" } else { "XX" }));
-    }
     pub fn header(&self, host: &str, what: &str) {
         println!();
         println!(

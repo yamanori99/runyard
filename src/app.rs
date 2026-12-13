@@ -2,7 +2,7 @@
 
 use crate::{
     cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::sync, cli::update,
-    config, host, read_token, sys, target, ui,
+    config, host, read_token, sys, target,
 };
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -1253,11 +1253,10 @@ fn prepare_opts<'a>(
 
 /// `runyard update`: this machine only (also on macOS).
 fn update_here(u: UpdateArgs) -> Result<i32, String> {
-    let st = ui::Style::detect();
     let (code, _) = if u.dev {
-        update::dev(st, u.verbose)?
+        update::dev(u.verbose)?
     } else {
-        update::release(u.release.as_deref(), st, u.verbose)?
+        update::release(u.release.as_deref(), u.verbose)?
     };
     Ok(code)
 }

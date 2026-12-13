@@ -1630,13 +1630,13 @@ fn sync_plans_the_latest_release_for_a_host_and_names_a_missing_answer() {
         out.contains("host-a: cannot") && out.contains("its runyard is left as it is"),
         "{out}"
     );
-    assert!(!out.contains("update    "), "{out}");
+    assert!(!out.contains("  update  "), "{out}");
     fs::create_dir_all(f.dir.join("rel")).unwrap();
     fs::write(f.dir.join("rel/latest"), "v99.0.0\n").unwrap();
     let (_, out, _) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
     assert!(
         out.contains(&format!(
-            "update    {} (abcdef1) -> 99.0.0 (after the running jobs)",
+            "  update  {} (abcdef1) -> 99.0.0 (after the running jobs)",
             env!("CARGO_PKG_VERSION")
         )),
         "{out}"
