@@ -292,6 +292,16 @@ pub fn effective(conf: &sys::Conf, k: &Key) -> (String, &'static str) {
     }
 }
 
+/// The settings whose value is not runyard's default, as "name value (default d)".
+pub fn changed(conf: &sys::Conf) -> Vec<String> {
+    KEYS.iter()
+        .filter_map(|k| {
+            let (v, _) = effective(conf, k);
+            (v != k.default).then(|| format!("{} {v} (default {})", k.name, k.default))
+        })
+        .collect()
+}
+
 /// Replace the line `VAR=...` (or add it) and keep every other line as it is.
 pub fn edit(text: &str, var: &str, value: &str) -> String {
     let mut out = String::new();

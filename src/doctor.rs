@@ -625,9 +625,13 @@ fn check_settings(conf: &sys::Conf) -> Check {
             Level::Ok,
             name,
             format!(
-                "{} setting(s) in {}, all known and valid",
+                "{} setting(s) in {}, all known and valid; {}",
                 conf.values.len(),
-                sys::CONF
+                sys::CONF,
+                match crate::config::changed(conf) {
+                    v if v.is_empty() => "all runyard's defaults".to_string(),
+                    v => format!("differ from the defaults: {}", v.join(", ")),
+                }
             ),
         )
     } else if bad.is_empty() {

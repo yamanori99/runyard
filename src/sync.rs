@@ -91,6 +91,8 @@ pub struct Fleet {
 pub struct HostSpec {
     pub name: String,
     pub config: Vec<(&'static Key, String)>,
+    /// Where each declared setting comes from: [defaults.config] or [hosts.<name>.config].
+    pub from: BTreeMap<&'static str, String>,
     pub serve: Vec<Serve>,
 }
 
@@ -135,10 +137,72 @@ fn value_text(k: &Key, v: &toml::Value) -> Result<String, String> {
     config::check(k, &s)
 }
 
-/// Read and check a declaration.
+/// The numbers of the lines (from 1) that set `key` (`key = ...`), for a message that says which
+/// line to change.
+fn lines_setting(text: &str, key: &str) -> Vec<usize> {
+    // `key = ` at the start of a line, or in an inline table (`config = { key = 1 }`)
+    let sets = |l: &str| {
+        l.match_indices(key).any(|(i, _)| {
+            let before = l.get(..i).and_then(|b| b.trim_end().chars().last());
+            let after = l.get(i + key.len()..).unwrap_or("").trim_start();
+            matches!(before, None | Some('{' | ',')) && after.starts_with('=')
+        })
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| sets(l))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+fn at_lines(v: &[usize]) -> String {
+    match v {
+        [] => "the file".into(),
+        [one] => format!("line {one}"),
+        _ => format!(
+            "lines {}",
+            v.iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Read and check a declaration. A setting that runyard no longer has stops it, with the lines
+/// to delete: one that is quietly ignored would leave the file saying what does not happen.
 pub fn parse(text: &str) -> Result<Fleet, String> {
     let f: FileDecl = toml::from_str(text).map_err(|e| e.to_string())?;
-    let mut warnings: Vec<String> = vec![];
+    let warnings: Vec<String> = vec![];
+    let mut removed: Vec<String> = vec![];
+    if f.repo.iter().any(|r| r.count.is_some()) {
+        removed.push(format!(
+            "{}: `count` was removed in 0.21: a repository gets as many runners as the host has seats (max-concurrent-jobs); delete the line",
+            at_lines(&lines_setting(text, "count"))
+        ));
+    }
+    if f.repo.iter().any(|r| r.instance.is_some()) {
+        removed.push(format!(
+            "{}: `instance` was removed in 0.10: runners are named after their repository; delete the line",
+            at_lines(&lines_setting(text, "instance"))
+        ));
+    }
+    for c in std::iter::once(&f.defaults.config).chain(f.hosts.values().map(|h| &h.config)) {
+        for k in c.keys() {
+            if let Some((n, _, why)) = config::retired(k) {
+                let m = format!(
+                    "{}: `{n}` is {why}; delete it",
+                    at_lines(&lines_setting(text, k))
+                );
+                if !removed.contains(&m) {
+                    removed.push(m);
+                }
+            }
+        }
+    }
+    if !removed.is_empty() {
+        return Err(removed.join("\n"));
+    }
     if f.hosts.is_empty() {
         return Err("no [hosts.<name>] table: the file must name the hosts it manages".into());
     }
@@ -150,6 +214,7 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             ));
         }
         let mut cfg: Vec<(&'static Key, String)> = vec![];
+        let mut from: BTreeMap<&'static str, String> = BTreeMap::new();
         for (table, c) in [("defaults", &f.defaults.config), (name.as_str(), &h.config)] {
             let at = if table == "defaults" {
                 "[defaults.config]".to_string()
@@ -157,17 +222,11 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
                 format!("[hosts.{name}.config]")
             };
             for (k, v) in c {
-                if let Some((n, _, why)) = config::retired(k) {
-                    let w = format!("{at}: {n} is {why}; it is ignored, remove it");
-                    if !warnings.contains(&w) {
-                        warnings.push(w);
-                    }
-                    continue;
-                }
                 let key = config::key(k).map_err(|e| format!("{at}: {e}"))?;
                 let val = value_text(key, v).map_err(|e| format!("{at}: {e}"))?;
                 cfg.retain(|(x, _)| x.name != key.name);
                 cfg.push((key, val));
+                from.insert(key.name, at.clone());
             }
         }
         let mut serve: Vec<Serve> = vec![];
@@ -202,6 +261,7 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
         hosts.push(HostSpec {
             name: name.clone(),
             config: cfg,
+            from,
             serve,
         });
     }
@@ -237,19 +297,6 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             }
             None => f.hosts.keys().cloned().collect(),
         };
-        // since 0.21 a repository gets as many runners as the host has seats: a count of its own
-        // only kept it from using every seat (a second setting beside max-concurrent-jobs)
-        if let Some(n) = r.count {
-            warnings.push(format!(
-                "{full}: count = {n} is ignored: since 0.21 a repository gets as many runners as the host has seats (max-concurrent-jobs); delete the line"
-            ));
-        }
-        // since 0.10 runners are named after their repository; `instance` is read and ignored
-        if let Some(i) = &r.instance {
-            warnings.push(format!(
-                "{full}: instance = \"{i}\" is ignored: since 0.10 runners are named after their repository; delete the line"
-            ));
-        }
         let base = names::key_base(&target);
         if let Some(l) = &r.labels
             && (l.is_empty()
@@ -639,6 +686,28 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, own: (u64, u64, u6
             });
         }
         desired.values.insert(k.var.to_string(), v.clone());
+    }
+    // A setting the file does not declare is the default on the host: a value set there by hand
+    // would otherwise go on working with nothing in the file to say so.
+    for k in config::KEYS {
+        if h.config.iter().any(|(x, _)| x.name == k.name) {
+            continue;
+        }
+        let (cur, how) = config::effective(&st.conf, k);
+        if how == "set" && cur != k.default {
+            steps.push(Step::Config {
+                key: k.name,
+                from: cur.clone(),
+                to: k.default.to_string(),
+            });
+            notes.push(format!(
+                "{}: the host has {cur}, set there and not in the file; back to the default {} (declare it to keep it)",
+                k.name, k.default
+            ));
+            desired
+                .values
+                .insert(k.var.to_string(), k.default.to_string());
+        }
     }
     let mine: Vec<&RepoSpec> = fleet
         .repos
@@ -1584,6 +1653,28 @@ fn print_host(st: Style, h: &HostSpec, s: &HostState, p: &HostPlan) {
     if let Some(r) = &s.sync_running {
         st.warn(&format!("a sync is running: {r}"));
     }
+    // What differs from runyard's defaults, every time: nothing changes behavior unseen.
+    let changed: Vec<String> = h
+        .config
+        .iter()
+        .filter(|(k, v)| v != k.default)
+        .map(|(k, v)| {
+            format!(
+                "{} = {v} (default {}; {})",
+                k.name,
+                k.default,
+                h.from.get(k.name).map(String::as_str).unwrap_or("the file")
+            )
+        })
+        .collect();
+    if changed.is_empty() {
+        println!("  {}", st.dim("settings: all runyard's defaults"));
+    } else {
+        println!("  settings that differ from runyard's defaults:");
+        for c in &changed {
+            println!("    {c}");
+        }
+    }
     for (r, n, _) in &p.in_sync {
         st.ok(&format!("{r}: {n} runner(s) {}", range(*n)));
     }
@@ -1607,6 +1698,7 @@ mod tests {
 config = { max-concurrent-jobs = 3, min-free-gib = 20 }
 
 [hosts.host-b]
+config = { max-concurrent-jobs = 1 }
 
 [[repo]]
 name = "acme/BetaRun-dev"
@@ -1614,8 +1706,6 @@ hosts = ["host-a"]
 
 [[repo]]
 name = "acme/paper-2026"
-instance = "paper"
-count = 1
 runs-on = false
 "#;
 
@@ -1640,17 +1730,7 @@ runs-on = false
         let f = parse(FILE).unwrap();
         assert_eq!(f.hosts.len(), 2);
         assert_eq!(f.repos[0].base, "acme.BetaRun-dev");
-        assert_eq!(f.warnings.len(), 2, "{:?}", f.warnings);
-        assert!(
-            f.warnings
-                .iter()
-                .any(|w| w.contains("instance = \"paper\" is ignored"))
-        );
-        assert!(
-            f.warnings.iter().any(|w| w.contains("count = 1 is ignored: since 0.21 a repository gets as many runners as the host has seats")),
-            "{:?}",
-            f.warnings
-        );
+        assert!(f.warnings.is_empty(), "{:?}", f.warnings);
         assert_eq!(f.repos[0].hosts, vec!["host-a"]);
         assert_eq!(f.repos[1].hosts, vec!["host-a", "host-b"]);
         assert!(!f.repos[1].runs_on);
@@ -1699,7 +1779,7 @@ serve = ["acme", "beta/tool"]
 serve = ["beta/tool"]
 [[repo]]
 name = "acme/paper"
-count = 2
+labels = "gpu"
 [[repo]]
 name = "acme/pinned"
 hosts = ["host-c"]
@@ -1755,15 +1835,36 @@ name = "other/old"
     }
 
     #[test]
-    fn a_retired_setting_is_ignored_with_a_warning() {
-        let f = parse(
+    fn a_setting_runyard_no_longer_has_stops_sync_with_the_line_to_delete() {
+        // quietly ignored, it would leave the file saying what does not happen
+        let e = parse(
             "[defaults]\nconfig = { max-concurrent-jobs = 2, pause-when-full = true, slot-wait-seconds = 60 }\n[hosts.a]\n",
         )
-        .unwrap();
-        assert_eq!(f.hosts[0].config.len(), 1);
-        assert_eq!(f.warnings.len(), 2, "{:?}", f.warnings);
-        assert!(f.warnings[0].contains("pause-when-full is retired in 0.19"));
-        assert!(f.warnings[1].contains("slot-wait-seconds is retired in 0.19"));
+        .err()
+        .unwrap_or_default();
+        assert!(
+            e.contains("line 2: `pause-when-full` is retired in 0.19") && e.contains("delete it"),
+            "{e}"
+        );
+        assert!(
+            e.contains("line 2: `slot-wait-seconds` is retired in 0.19"),
+            "{e}"
+        );
+        let e = parse(
+            "[hosts.a]\n\n[[repo]]\nname = \"acme/x\"\ncount = 3\n\n[[repo]]\nname = \"acme/y\"\n  count = 3\ninstance = \"y\"\n",
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            e.contains("lines 5, 9: `count` was removed in 0.21: a repository gets as many runners as the host has seats"),
+            "{e}"
+        );
+        assert!(e.contains("line 10: `instance` was removed in 0.10"), "{e}");
+        assert_eq!(
+            lines_setting("labels = \"a\"\nconfig = { x = 1, labels=2 }\n", "labels"),
+            vec![1, 2]
+        );
+        assert!(lines_setting("name = \"count = 3\"\n", "count").is_empty());
     }
 
     #[test]
@@ -2027,9 +2128,44 @@ name = "other/old"
     }
 
     #[test]
+    fn a_setting_changed_on_the_host_and_not_declared_goes_back_to_the_default() {
+        let f = parse(FILE).unwrap();
+        let s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_LABELS=gpu\nRUNYARD_OS_UPDATE=on\n",
+        );
+        let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 0));
+        assert_eq!(
+            p.steps,
+            vec![Step::Config {
+                key: "labels",
+                from: "gpu".into(),
+                to: "lab".into()
+            }],
+            "the default written out (os-update on) is no change"
+        );
+        assert!(
+            p.notes.iter().any(|n| n
+                == "labels: the host has gpu, set there and not in the file; back to the default lab (declare it to keep it)"),
+            "{:?}",
+            p.notes
+        );
+        assert_eq!(
+            f.hosts[1]
+                .from
+                .get("max-concurrent-jobs")
+                .map(String::as_str),
+            Some("[hosts.host-b.config]")
+        );
+    }
+
+    #[test]
     fn an_older_host_is_updated_last() {
         let f = parse(FILE).unwrap();
-        let mut s = state(&[("gone-1", "acme/gone")], "");
+        let mut s = state(
+            &[("gone-1", "acme/gone")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
         s.version = Some("runyard 0.10.0 (abc)".into());
         let p = plan_host(&f, &f.hosts[1], &s, (0, 10, 1));
         assert!(
