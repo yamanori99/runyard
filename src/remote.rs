@@ -300,23 +300,46 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     // One ssh session, so sudo asks for the password once. run-update.sh starts bootstrap.sh as a
     // unit on the host and shows its output: ending this session does not end the update.
     deliver(host, &o.build, st)?;
-    flags.insert_str(0, " --prebuilt \"$HOME/.runyard-incoming\"");
-    let cmd = format!("sudo bash {SRC}/host/run-update.sh{flags} && echo && sudo runyard doctor");
+    // The update and doctor run under one sudo, so the password is asked once, however long the
+    // update waits for jobs (sudo's own timeout once asked for it again after a long drain, and
+    // doctor did not run). $HOME is the login user's, expanded before sudo.
+    let cmd = update_command(&flags);
     let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
     println!();
-    if code == 0 {
-        println!(
-            "{} {host} is ready",
-            st.green(if st.unicode { "✓" } else { "ok" })
-        );
-    } else {
-        println!(
-            "{} bootstrap or doctor reported a problem on {host}; see above",
-            st.red(if st.unicode { "✗" } else { "XX" })
-        );
-    }
+    println!("{}", verdict(host, code, st));
     Ok(code)
+}
+
+/// The command `update --host` runs on the host: the update, then doctor, under one sudo.
+fn update_command(flags: &str) -> String {
+    format!(
+        "sudo sh -c \"bash {SRC}/host/run-update.sh --prebuilt '$HOME/.runyard-incoming'{flags} || exit {UPDATE_FAILED}; echo; runyard doctor || exit {DOCTOR_FAILED}\""
+    )
+}
+
+/// The exit of the remote command when the update reported a problem.
+const UPDATE_FAILED: i32 = 90;
+/// The exit of the remote command when the update was done and doctor reported a problem.
+const DOCTOR_FAILED: i32 = 91;
+
+/// The last line of `update --host`/`init --host`, from the remote command's exit: what was done
+/// and what was not, so that it can be trusted alone.
+fn verdict(host: &str, code: i32, st: crate::ui::Style) -> String {
+    let ok = st.green(if st.unicode { "✓" } else { "ok" });
+    let bad = st.red(if st.unicode { "✗" } else { "XX" });
+    match code {
+        0 => format!("{ok} {host} is ready: updated, and doctor found no problem"),
+        UPDATE_FAILED => {
+            format!("{bad} the update reported a problem on {host}; doctor was not run; see above")
+        }
+        DOCTOR_FAILED => format!(
+            "{bad} {host} was updated, but doctor reported a problem; see above (again: runyard doctor --host {host})"
+        ),
+        n => format!(
+            "{bad} no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there: runyard update --host {host} --follow"
+        ),
+    }
 }
 
 /// Get or update the checkout on the host (/opt/runyard/src) with your ssh-agent forwarded for
@@ -678,6 +701,39 @@ pub fn release_runs_on(owner: &str, repo: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_line_says_what_was_done_and_what_was_not() {
+        let st = crate::ui::Style {
+            color: false,
+            unicode: true,
+        };
+        assert_eq!(
+            verdict("host-a", 0, st),
+            "✓ host-a is ready: updated, and doctor found no problem"
+        );
+        assert!(verdict("host-a", UPDATE_FAILED, st).contains("doctor was not run"));
+        assert!(
+            verdict("host-a", DOCTOR_FAILED, st)
+                .starts_with("✗ host-a was updated, but doctor reported a problem")
+        );
+        // sudo timed out, or the connection went: nothing is claimed about the host
+        let v = verdict("host-a", 1, st);
+        assert!(
+            v.contains("no result from host-a (sudo or ssh ended with exit 1)")
+                && v.ends_with("runyard update --host host-a --follow"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn the_update_and_doctor_ask_for_sudo_once() {
+        let c = update_command(" --utf8 --drain-timeout 600");
+        assert_eq!(c.matches("sudo").count(), 1, "{c}");
+        assert!(c.starts_with("sudo sh -c \"bash "), "{c}");
+        // the login user's $HOME, expanded before sudo (inside double quotes), kept as one word
+        assert!(c.contains("--prebuilt '$HOME/.runyard-incoming' --utf8 --drain-timeout 600 || exit 90; echo; runyard doctor || exit 91\""), "{c}");
+    }
 
     #[test]
     fn a_release_and_a_development_build_put_the_checkout_at_their_commit() {
