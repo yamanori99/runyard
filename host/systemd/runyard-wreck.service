@@ -8,6 +8,8 @@ ConditionPathExists=/opt/runyard/maintenance/runyard-wreck.sh
 
 [Service]
 Slice=runyard-system.slice
+# When runyard.slice is full the kernel ends a job (each is one OOM group), not runyard-wreck.
+OOMScoreAdjust=-900
 Type=oneshot
 ExecStart=/opt/runyard/maintenance/runyard-wreck.sh
 TimeoutStartSec=5min
