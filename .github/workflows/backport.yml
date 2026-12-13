@@ -1,0 +1,105 @@
+# Backports (AGENTS.md, "Releases"): a pull request to main merged with the label `backport` is
+# cherry-picked onto the branch of the current minor version, release-X.Y, as a pull request
+# there. The CHANGELOG line goes under Fixed of that branch's [Unreleased] (`cargo xtask release
+# backport`, built from main); a pull request that adds anything but a fix there, or a
+# cherry-pick that conflicts outside CHANGELOG.md, gets a comment instead, to be backported by
+# hand.
+#
+# It acts as the repository's GitHub App (variable RELEASE_APP_ID, secret RELEASE_APP_PRIVATE_KEY),
+# so that the backport's pull request gets its CI. Only for pull requests from this repository
+# (a fork's gets no secrets), and only once merged, so the code it runs is main's.
+name: Backport
+
+on:
+  pull_request:
+    types: [closed, labeled]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backport-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  backport:
+    name: cherry-pick onto release-X.Y
+    if: >-
+      github.event.pull_request.merged
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(github.event.pull_request.labels.*.name, 'backport')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # main as merged: the commit to cherry-pick and the xtask that edits CHANGELOG.md
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          path: main
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Rust of rust-toolchain.toml
+        working-directory: main
+        run: rustup toolchain install
+
+      - name: Cherry-pick and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          say() {
+            gh api "repos/${repo}/issues/${NUMBER}/comments" -f body="$1" > /dev/null
+            echo "$1"
+          }
+          mapfile -t branches < <(gh api "repos/${repo}/git/matching-refs/heads/release-" --jq '.[].ref | ltrimstr("refs/heads/")')
+          if [[ "${#branches[@]}" -ne 1 ]]; then
+            say "Not backported: there is no single release-X.Y branch (found: ${branches[*]:-none})."
+            exit 0
+          fi
+          base="${branches[0]}"
+          head="backport-${NUMBER}-to-${base}"
+          if git ls-remote --exit-code "https://github.com/${repo}.git" "refs/heads/${head}" > /dev/null; then
+            echo "${head} exists already"
+            exit 0
+          fi
+          git clone -q --branch "${base}" "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" branch
+          cd branch
+          id="$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${id}+${SLUG}[bot]@users.noreply.github.com"
+          git fetch -q origin "${SHA}"
+          if ! git cherry-pick -n "${SHA}" > /dev/null 2>&1; then
+            others="$(git diff --name-only --diff-filter=U | grep -vx CHANGELOG.md || true)"
+            if [[ -n "${others}" ]]; then
+              say "Not backported to ${base}: the cherry-pick conflicts in ${others//$'\n'/, }. Backport it by hand (AGENTS.md, \"Releases\")."
+              exit 0
+            fi
+          fi
+          # the CHANGELOG line, under Fixed of the branch's [Unreleased]
+          git checkout -q HEAD -- CHANGELOG.md
+          if ! out="$(cargo run -q --manifest-path ../main/Cargo.toml -p xtask -- release backport "${SHA}" "${PWD}" 2>&1)"; then
+            say "Not backported to ${base}: ${out##*$'\n'}"
+            exit 0
+          fi
+          git add -A
+          git switch -q -c "${head}"
+          git commit -q -m "${TITLE} (backport of #${NUMBER})" -m "(cherry picked from commit ${SHA})"
+          git push -q origin "${head}"
+          url="$(gh api "repos/${repo}/pulls" -f title="${TITLE} (backport of #${NUMBER})" -f head="${head}" -f base="${base}" \
+            -f body="Backports #${NUMBER} to ${base} for its next patch release (AGENTS.md, \"Releases\")." --jq .html_url)"
+          say "Backport to ${base}: ${url}"
