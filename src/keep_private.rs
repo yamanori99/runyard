@@ -7,8 +7,15 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The badge's image, without its style.
-const IMAGE: &str = "https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red";
+/// The badge's image, without its style: "runyard" in white on black with a white padlock, "keep
+/// private" in dark text on yellow, the colors of a caution sign (the text has a contrast of
+/// 8.9:1 on the yellow, 18.9:1 on the black). Simple Icons has no padlock, so it is drawn here.
+const IMAGE: &str = "https://img.shields.io/badge/runyard-keep%20private-FFD500";
+/// What follows the style in the image's query: the black label and the padlock (a white SVG).
+const LOOK: &str = "labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D";
+/// The badge of 0.22.0-DEV (red, a padlock emoji): still counted as the badge.
+#[cfg(test)]
+const OLD_IMAGE: &str = "https://img.shields.io/badge/runyard-%F0%9F%94%92%20keep%20private-red";
 
 /// The styles of shields.io.
 pub const STYLES: [&str; 5] = ["flat", "flat-square", "plastic", "for-the-badge", "social"];
@@ -24,7 +31,7 @@ pub fn link() -> String {
 /// The badge in Markdown, in a style of [`STYLES`].
 pub fn markdown(style: &str) -> String {
     format!(
-        "[![runyard: keep private]({IMAGE}?style={style})]({})",
+        "[![runyard: keep private]({IMAGE}?style={style}&{LOOK})]({})",
         link()
     )
 }
@@ -136,10 +143,24 @@ mod tests {
             link()
         );
         assert!(has(&html));
+        // the badge before the black and yellow one counts as well
+        assert!(has(&format!(
+            "[![runyard: keep private]({OLD_IMAGE}?style=flat)](x)"
+        )));
         assert!(!has(
             "[![CI](https://img.shields.io/badge/runyard-ok-blue)](x)"
         ));
         assert!(!has("keep it private, please"));
+    }
+
+    #[test]
+    fn the_readme_shows_the_badge_sync_suggests() {
+        let readme = include_str!("../README.md");
+        for st in STYLES {
+            let image = format!("{IMAGE}?style={st}&{LOOK}");
+            assert!(readme.contains(&image), "README lacks the {st} badge");
+        }
+        assert!(readme.contains(&markdown("flat")));
     }
 
     #[test]
