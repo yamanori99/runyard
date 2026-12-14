@@ -145,7 +145,7 @@ systemd
 │                                      asks GitHub which jobs wait
 ├─ runyard-observe                     resident (runyard-observe.service): looks at the jobs,
 │                                      memory, CPU and disk; keeps what each job used
-├─ runyard host network-check          for a moment when due (runyard-netcheck.timer): checks
+├─ runyard-probe                       for a moment when due (runyard-probe.timer): checks
 │                                      that jobs cannot reach the LAN
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
@@ -159,7 +159,7 @@ systemd
                                        (runyard-runner@owner.repo.2.service)
 ```
 
-`runyard-master`, `runyard-scout`, `runyard-observe`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
+`runyard-master`, `runyard-scout`, `runyard-observe`, `runyard-probe`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. The design and its reasons are in [docs/design.md](docs/design.md).
 
 ### Resources per job
 

@@ -381,7 +381,7 @@ enum HostCmd {
     /// Write what jobs may reach on the network, try it out, and record the result (runners go
     /// online only after a check passed).
     NetworkCheck {
-        /// Only when due (runyard-netcheck.timer): after boot, 10 minutes after a check that
+        /// Only when due (runyard-probe.timer): after boot, 10 minutes after a check that
         /// passed, at once after one that failed; not during an update or OS maintenance.
         #[arg(long)]
         when_due: bool,
@@ -679,6 +679,7 @@ pub const ROLES: &[(&str, &[&str])] = &[
     ("runyard-master", &["host", "master"]),
     ("runyard-scout", &["host", "scout"]),
     ("runyard-observe", &["host", "observe"]),
+    ("runyard-probe", &["host", "network-check"]),
     ("runyard-wreck", &["host", "wreck"]),
     ("runyard-clerk", &["hook"]),
 ];

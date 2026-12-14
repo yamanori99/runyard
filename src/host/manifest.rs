@@ -90,7 +90,7 @@ pub const ENABLED: &[&str] = &[
     "runyard-os-update.timer",
     "runyard-runner-update.timer",
     "runyard-clock.timer",
-    "runyard-netcheck.timer",
+    "runyard-probe.timer",
     "runyard-scout.service",
     "runyard-observe.service",
     "runyard-master.service",

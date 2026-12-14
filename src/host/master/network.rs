@@ -316,11 +316,11 @@ fn state_file() -> PathBuf {
     super::seats::dir().join("network")
 }
 
-/// A check older than this counts as none (runyard-netcheck checks every 10 minutes, and within
+/// A check older than this counts as none (runyard-probe checks every 10 minutes, and within
 /// a minute after one that failed).
 pub const STALE_SECS: u64 = 900;
 
-/// What the last check found, if it is recent: an older one (runyard-netcheck not running) is
+/// What the last check found, if it is recent: an older one (runyard-probe not running) is
 /// Unknown, and runners stay offline (fail-closed).
 pub fn state() -> State {
     let f = state_file();
@@ -464,7 +464,7 @@ fn connect_to(target: &str) -> Result<(), String> {
 /// Run `runyard host net-probe ARGS` in a short unit of its own in runyard-system.slice (named,
 /// so that doctor knows it as runyard's), with `props`.
 fn probe_unit(bin: &Path, role: &str, props: &[String], args: &[String]) -> sys::Out {
-    let unit = format!("--unit=runyard-netcheck-{role}-{}", std::process::id());
+    let unit = format!("--unit=runyard-probe-{role}-{}", std::process::id());
     let mut a: Vec<String> = vec![
         "--wait".into(),
         "--pipe".into(),
@@ -504,7 +504,7 @@ fn said(o: &sys::Out) -> String {
         .replace('\n', "; ")
 }
 
-/// `host network-check --when-due` (runyard-netcheck.timer, every minute): check after boot, 10
+/// `host network-check --when-due` (runyard-probe.timer, every minute): check after boot, 10
 /// minutes after a check that passed (subnets change with DHCP and Wi-Fi), and at once after one
 /// that failed (a network that comes up late should not keep CI off long), or one an older
 /// release left. Not while an update or OS maintenance runs. A change is said in the journal.
