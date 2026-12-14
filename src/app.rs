@@ -1,8 +1,8 @@
 //! The command line: arguments and what each command runs.
 
 use crate::{
-    cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::sync, cli::update,
-    config, host, read_token, sys, target,
+    cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::sync, cli::token,
+    cli::update, config, host, sys, target,
 };
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -777,11 +777,9 @@ fn run(cli: Cli) -> Result<i32, String> {
                 return Err("token cannot be used with --root".into());
             }
             match t.what {
-                TokenCmd::Set { owner, token_file } => {
-                    read_token::set(&owner, token_file.as_deref())
-                }
-                TokenCmd::Remove { owner } => read_token::remove(&owner),
-                TokenCmd::List => read_token::list(),
+                TokenCmd::Set { owner, token_file } => token::set(&owner, token_file.as_deref()),
+                TokenCmd::Remove { owner } => token::remove(&owner),
+                TokenCmd::List => token::list(),
             }
         }
         Cmd::Config(c) => match c.what {
@@ -1157,7 +1155,7 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
                 if !host::master::demand::valid_owner(&owner) {
                     return Err(format!("not a GitHub user or organization name: {owner}"));
                 }
-                let tok = read_token::prompt(&owner)?;
+                let tok = token::prompt(&owner)?;
                 let f = remote::TokenFile::new(
                     host,
                     remote::upload_private(host, &format!("{tok}\n"))?,

@@ -325,7 +325,7 @@ pub fn recent_jobs(unit: &str, lines: usize) -> Result<Vec<Job>, String> {
 
 pub const REJECTED: &str = "The runner registration has been deleted from the server";
 
-/// True if the runner's last start ended with GitHub rejecting its sign-in (see clock.rs).
+/// True if the runner's last start ended with GitHub rejecting its sign-in (see host/clock.rs).
 pub fn rejected_in_log(log: &str) -> bool {
     let rejected = log.rfind(REJECTED);
     let listening = log.rfind("Listening for Jobs");

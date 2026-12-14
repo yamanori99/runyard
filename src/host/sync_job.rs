@@ -272,7 +272,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         ));
         return 1;
     }
-    let mut job: Job = match crate::token::read_private_file(file, "job file")
+    let mut job: Job = match crate::registration_token::read_private_file(file, "job file")
         .and_then(|t| serde_json::from_str(&t).map_err(|e| format!("job file: {e}")))
     {
         Ok(j) => j,
@@ -301,7 +301,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         }
         for t in s.token_paths() {
             let res = if t.starts_with("/dev/shm/runyard-token.") {
-                crate::token::read_token_file(Path::new(t.as_str()))
+                crate::registration_token::read_token_file(Path::new(t.as_str()))
             } else {
                 Err(format!("unexpected token file {t}"))
             };

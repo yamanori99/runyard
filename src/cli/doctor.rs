@@ -1442,7 +1442,7 @@ fn check_network() -> Vec<Check> {
 
 fn check_time_sync(offline: bool) -> Vec<Check> {
     let mut out = vec![];
-    match crate::clock::state() {
+    match crate::host::clock::state() {
         Err(e) => out.push(c(
             Level::Unknown,
             "time",
@@ -1455,7 +1455,7 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
                 (Some(false), Some(false)) => c(
                     Level::Fail,
                     "time",
-                    format!("clock not synchronized and network time is off (time zone {tz}); {}", crate::clock::FIX),
+                    format!("clock not synchronized and network time is off (time zone {tz}); {}", crate::host::clock::FIX),
                 ),
                 (Some(false), _) => c(
                     Level::Fail,
@@ -1481,17 +1481,19 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
     if offline {
         out.push(c(Level::Skip, "clock vs GitHub", "skipped (--offline)"));
     } else {
-        out.push(match crate::clock::skew_against_github() {
-            Ok(s) if s.abs() <= crate::clock::MAX_SKEW_SECS => {
-                c(Level::Ok, "clock vs GitHub", crate::clock::describe_skew(s))
-            }
+        out.push(match crate::host::clock::skew_against_github() {
+            Ok(s) if s.abs() <= crate::host::clock::MAX_SKEW_SECS => c(
+                Level::Ok,
+                "clock vs GitHub",
+                crate::host::clock::describe_skew(s),
+            ),
             Ok(s) => c(
                 Level::Fail,
                 "clock vs GitHub",
                 format!(
                     "{}; GitHub rejects the runners' sign-in with such a clock; {}",
-                    crate::clock::describe_skew(s),
-                    crate::clock::FIX
+                    crate::host::clock::describe_skew(s),
+                    crate::host::clock::FIX
                 ),
             ),
             Err(e) => c(

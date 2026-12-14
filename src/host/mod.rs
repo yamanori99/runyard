@@ -4,6 +4,7 @@
 //! stage-0 builder (host/install-cli.sh), which cannot be Rust because it builds this program.
 
 pub mod clerk;
+pub mod clock;
 pub mod embedded;
 pub mod master;
 pub mod observe;

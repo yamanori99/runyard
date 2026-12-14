@@ -124,7 +124,7 @@ pub fn clock() -> i32 {
             l.strip_prefix("date: ")
                 .or_else(|| l.strip_prefix("Date: "))
                 .map(String::from)
-        }) && let Some(t) = crate::clock::parse_http_date(&h)
+        }) && let Some(t) = crate::host::clock::parse_http_date(&h)
         {
             remote = Some(t);
             break;
@@ -150,7 +150,7 @@ pub fn clock() -> i32 {
         let _ = sys::capture("hwclock", &["--systohc"]);
         say(&format!(
             "NTP is not synchronized; the clock was {} and is now set from GitHub's time",
-            crate::clock::describe_skew(skew)
+            crate::host::clock::describe_skew(skew)
         ));
     } else {
         say(&format!(
