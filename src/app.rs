@@ -344,6 +344,10 @@ enum HostCmd {
         /// Run as the unit runyard-install and show its output.
         #[arg(long)]
         detach: bool,
+        /// With --detach: say it as events (JSON lines), for the machine that runs sync to lay
+        /// out: its output, then how the install ended.
+        #[arg(long, requires = "detach")]
+        events: bool,
     },
     /// Stop the running sync after its current step.
     SyncCancel,
@@ -988,12 +992,14 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             allow_older,
             job_wait,
             detach,
+            events,
         } => host::update::channel::install_main(host::update::channel::InstallOpts {
             build,
             from,
             allow_older,
             job_wait,
             detach,
+            events,
         }),
         HostCmd::Supervise { new, token, args } => {
             host::update::supervise::main(&new, &token, &args)

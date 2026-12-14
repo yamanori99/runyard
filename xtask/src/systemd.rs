@@ -488,6 +488,23 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         ));
     }
     c.ok("host install --detach runs runyard in the unit runyard-install; a build that is not there changes nothing");
+    // the same as events, for the machine that runs sync: every line an event, the last a fail
+    let (_, out) = sh(&format!(
+        "/root/runyard host install dev@{} --from /root/incoming-empty --detach --events",
+        "0".repeat(40)
+    ))?;
+    let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty()
+        || !lines.iter().all(|l| l.starts_with("{\"event\":"))
+        || !lines
+            .last()
+            .is_some_and(|l| l.starts_with("{\"event\":\"fail\"") && l.contains("not installed"))
+    {
+        return Err(format!(
+            "host install --detach --events did not say it as events:\n{out}"
+        ));
+    }
+    c.ok("host install --detach --events says the install as events: its lines as output, then how it ended");
     // an address of the LAN to keep jobs from (192.168.77.1) and one that stands for the internet
     // (198.51.100.1), both on lo (this kernel may lack dummy interfaces); the container's own
     // subnet on eth0 is the directly connected one

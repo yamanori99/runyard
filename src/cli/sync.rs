@@ -654,6 +654,8 @@ pub struct HostState {
     pub can_install: bool,
     /// Its sync writes events (JSON lines) that this machine lays out.
     pub events: bool,
+    /// Its `host install --detach` can say it as events too.
+    pub install_events: bool,
     /// Every repository the host has served (owner/repo, lower case).
     pub served: BTreeSet<String>,
     /// The repositories whose jobs warn that their README lacks the keep-private badge; None:
@@ -709,6 +711,7 @@ fi
 echo "RUNYARD-FOLLOW $(head -c 2000 /var/lib/runyard/follow/last 2>/dev/null | tr -d '\n')"
 if runyard host install --help >/dev/null 2>&1; then echo RUNYARD-INSTALL; fi
 if runyard host sync-follow --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-EVENTS; fi
+if runyard host install --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-INSTALL-EVENTS; fi
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo RUNYARD-CONF
@@ -757,6 +760,8 @@ pub fn parse_state(text: &str) -> HostState {
             st.can_install = true;
         } else if line == "RUNYARD-EVENTS" {
             st.events = true;
+        } else if line == "RUNYARD-INSTALL-EVENTS" {
+            st.install_events = true;
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
         } else if line == "RUNYARD-CONF" {
@@ -2278,9 +2283,14 @@ fn start_host(
     if let Some((to, name, down)) = update.filter(|_| l.state.can_install) {
         remote::deliver(host, to, name, rp)?;
         install = format!(
-            "runyard host install {} --from '$HOME/.runyard-incoming' --detach{} || exit {INSTALL_FAILED}; ",
+            "runyard host install {} --from '$HOME/.runyard-incoming' --detach{}{} || exit {INSTALL_FAILED}; ",
             sh_quote(&to.token()),
-            if down { " --allow-older" } else { "" }
+            if down { " --allow-older" } else { "" },
+            if l.state.install_events {
+                " --events"
+            } else {
+                ""
+            }
         );
     }
     let rest = !steps.is_empty();
@@ -2333,7 +2343,16 @@ fn start_host(
     } else {
         format!("sudo sh -c \"{install}{start}\"")
     };
-    let status = Interactive::ssh(host, &cmd).status()?;
+    // laid out here when the host says it as events; a sudo prompt comes through as it is
+    let status = if l.state.events && (install.is_empty() || l.state.install_events) {
+        let mut relay = crate::report::Relay::default();
+        let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
+        relay.end(rp);
+        st
+    } else {
+        rp.flush();
+        Interactive::ssh(host, &cmd).status()?
+    };
     drop(files);
     match status.code() {
         // `host install --detach` showed the install and the update to their end
