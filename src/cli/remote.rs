@@ -3,9 +3,9 @@
 //! tmpfs, and are deleted by the host as soon as they are read. Nothing is left on the host.
 
 use crate::cli::admin::RUNS_ON;
+use crate::registration_token::{self, Kind};
 use crate::run::{Captured, Interactive};
 use crate::target::Target;
-use crate::token::{self, Kind};
 
 /// Quote for the remote POSIX shell.
 pub fn sh_quote(s: &str) -> String {
@@ -73,7 +73,7 @@ fn token_args(
     target: &Target,
     kind: Kind,
 ) -> Result<(Vec<String>, Option<TokenFile>), String> {
-    match token::from_gh(target, kind, None) {
+    match registration_token::from_gh(target, kind, None) {
         Ok(tok) => {
             eprintln!(
                 "runyard: got the {} for {} from gh on this machine",
@@ -125,7 +125,7 @@ impl TokenFile {
 /// A token from gh on this machine, in a private file on the host. Unlike `add --host`, no
 /// prompt on the host is offered instead: sync runs unattended there.
 pub fn token_file(host: &str, target: &Target, kind: Kind) -> Result<TokenFile, String> {
-    let tok = token::from_gh(target, kind, None)?;
+    let tok = registration_token::from_gh(target, kind, None)?;
     let path = upload_token(host, &tok)?;
     Ok(TokenFile::new(host, path))
 }

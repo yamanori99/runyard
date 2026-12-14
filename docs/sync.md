@@ -78,15 +78,19 @@ Every key is checked when the file is read: an unknown key, a setting out of ran
 
 ## The configuration repository is checked first
 
-A host must not be made to match a declaration that is out of date, or that only one machine has. So `sync` (whether it changes anything or not) first fetches the git repository that holds the file from `origin`, and stops, changing nothing, when:
+A host must not be made to match a declaration that is out of date, or that only one machine has. So `sync` (whether it changes anything or not) first fetches the git repository that holds the file from `origin`. When the checkout is only behind origin's default branch (on that branch, with no commit and no change of its own), `sync` brings it forward (a fast-forward, which loses nothing) and says so. It stops, changing nothing, when:
 
-- the checkout is behind origin's default branch (`git pull --ff-only`);
+- the checkout is behind origin's default branch and has commits or changes of its own (`git pull --ff-only` after you have dealt with them);
 - it has changes that are not committed, or the file is not tracked by git (commit and push them, or `git stash`);
 - it is not on a branch that follows origin's default branch (`git switch main`);
 - another branch of origin has commits that change the file and are not on the default branch (merge them, or delete the branch);
 - origin could not be fetched.
 
-Commits that are not pushed yet are only noted. `--no-fetch` goes on without fetching, with the checks against what was fetched before. runyard only fetches: it never pulls, merges, commits or pushes the repository, and each message says what to run. A file outside a git repository with an `origin` is used with a warning that nothing was checked.
+Commits that are not pushed yet are only noted. `--no-fetch` goes on without fetching, with the checks against what was fetched before. Beyond that fast-forward, runyard never merges, commits or pushes the repository, and each message says what to run.
+
+## This machine's runyard first
+
+When a newer runyard is published for this machine, on the line it is on (a release: the latest release; a development build: the newest development build), the plan begins with it. After a yes (or with `--yes`) it is installed, after the same checks as `runyard update`, and the sync goes on with it; without one, the hosts are planned with the runyard that runs. When the default branch has a commit whose development build is still being made, `sync` (and `runyard update --dev`) waits for it, at most 15 minutes, and says so; Ctrl-C ends the wait and uses the newest published one. A file outside a git repository with an `origin` is used with a warning that nothing was checked.
 
 Every run that changes something ends with one line per host (`✓ node-alpha: 0.22.0 (abc1234), as declared (3 changes made)`, `✗ node-beta: ...`), then one line that says where things stand, so that it can be acted on without reading what is above it: `✓ 2 hosts as declared`, or `✗ <what is wrong>. Next: <what to type>`. With one host, its line is the last line. `--verbose` shows what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build. The exit code agrees with it (0 for ✓, 1 for ✗). Without a terminal to ask (a script, a pipe), the plan is only shown and the last line says `Next: runyard sync --yes`.
 

@@ -20,11 +20,11 @@ use crate::builds::Build;
 use crate::cli::admin::RUNS_ON;
 use crate::cli::remote::{self, TokenFile, sh_quote};
 use crate::config::{self, Key};
+use crate::registration_token::Kind;
 use crate::report::{Event, Report, Same, Setting, count};
 use crate::run::{Captured, Interactive};
 use crate::sys::Conf;
 use crate::target::{self, Target};
-use crate::token::Kind;
 use crate::ui::Style;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1431,6 +1431,9 @@ pub struct Opts {
     pub verbose: bool,
 }
 
+/// Set when sync runs itself again after it updated runyard here: it does not offer it again.
+const SELF_UPDATED: &str = "RUNYARD_SYNC_UPDATED_HERE";
+
 /// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
 /// when there is no one to ask.
 fn wants_changes(o: &Opts) -> bool {
@@ -1584,12 +1587,30 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         return control(o);
     }
     let mut rp = Report::stdout(o.verbose);
-    let (file, mut fleet, note) = load(o)?;
+    let (file, mut fleet, mut note) = load(o)?;
     rp.heading("sync", Some(&crate::ui::tilde(&file)));
+    let mut facts = crate::cli::confrepo::look(&file, !o.no_fetch);
+    // only behind what was pushed: brought forward here (nothing of this checkout is lost)
+    if let Some(f) = facts.as_ref().filter(|f| f.only_behind())
+        && let Some(to) = f.default.clone()
+    {
+        match crate::cli::confrepo::fast_forward(&file, &to) {
+            Ok(did) => {
+                rp.ok(&format!("pulled {did}"));
+                (_, fleet, note) = load(o)?;
+                // looked at again as it is now (origin was just fetched)
+                facts = crate::cli::confrepo::look(&file, false).map(|mut f| {
+                    f.default.get_or_insert(to);
+                    f
+                });
+            }
+            Err(e) => rp.warn(&format!("could not bring it up to date: {e}")),
+        }
+    }
     if let Some(n) = note {
         rp.warn(&n);
     }
-    match crate::cli::confrepo::look(&file, !o.no_fetch) {
+    match facts {
         Some(facts) => {
             let (stop, note) = crate::cli::confrepo::verdict(&facts);
             if o.no_fetch {
@@ -1620,6 +1641,49 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
     for w in &fleet.warnings {
         rp.warn(w);
+    }
+    // the newest of what is on the default branch, for this machine and the hosts on dev
+    if !crate::builds::is_release_build() || fleet.hosts.iter().any(|h| h.want == Want::Dev) {
+        crate::builds::wait_for_main_dev(&mut |s| {
+            rp.aside(s);
+            rp.flush();
+        });
+    }
+    // this machine first: a newer runyard here plans and installs the hosts' (it is run again)
+    if std::env::var_os(SELF_UPDATED).is_none()
+        && let Some(n) = crate::cli::update::newer_here()
+    {
+        rp.heading(
+            "this machine",
+            Some(&crate::builds::version_name(env!("RUNYARD_VERSION_LONG"))),
+        );
+        rp.plan(
+            "update",
+            &format!(
+                "{} -> {} (then this sync goes on with it)",
+                crate::builds::version_name(env!("RUNYARD_VERSION_LONG")),
+                n.name
+            ),
+        );
+        rp.flush();
+        let go = if o.yes {
+            true
+        } else if wants_changes(o) {
+            crate::cli::admin::confirm(&format!("Update runyard here to {}?", n.name))?
+        } else {
+            false
+        };
+        if go {
+            let dest = crate::cli::update::install_here(&n, &mut rp)?;
+            rp.flush();
+            use std::os::unix::process::CommandExt;
+            let err = std::process::Command::new(&dest)
+                .args(std::env::args_os().skip(1))
+                .env(SELF_UPDATED, "1")
+                .exec();
+            return Err(format!("cannot run {}: {err}", dest.display()));
+        }
+        rp.aside("this machine keeps its runyard; the hosts are planned with it");
     }
     // Owners served as a whole: look through their private repositories (gh, read only). If a
     // look fails, nothing changes: a missing answer must not remove a repository's runners.

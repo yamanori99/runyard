@@ -8,5 +8,6 @@ pub mod remote;
 pub mod scratch;
 pub mod status;
 pub mod sync;
+pub mod token;
 pub mod update;
 pub mod visibility;

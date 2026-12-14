@@ -49,6 +49,10 @@ pub fn dev(verbose: bool) -> Result<(i32, Option<PathBuf>), String> {
             std::env::consts::ARCH
         )
     })?;
+    crate::builds::wait_for_main_dev(&mut |s| {
+        rp.aside(s);
+        rp.flush();
+    });
     let commit = crate::builds::dev_commit(target)?;
     let me = env!("RUNYARD_VERSION_LONG");
     if !crate::builds::is_release_build() && BUILT_FROM == commit {
@@ -122,4 +126,67 @@ pub fn release(want: Option<&str>, verbose: bool) -> Result<(i32, Option<PathBuf
         crate::builds::version_name(me)
     ));
     Ok((0, Some(dest)))
+}
+
+/// A newer build of runyard for this machine, on the line it is on (a release build: the latest
+/// release; a development build: the newest development build).
+pub struct Newer {
+    build: crate::builds::Build,
+    /// As a person reads it: "0.22.0-DEV.24 (29925b5)", "v0.22.0".
+    pub name: String,
+}
+
+/// Is there a [`Newer`] build here? None: this one is the newest, or there is none for this
+/// machine, or it cannot be told now (sync then goes on with this one).
+pub fn newer_here() -> Option<Newer> {
+    use crate::builds::{Build, is_release_build, own_tag};
+    let target = crate::builds::own_target()?;
+    if is_release_build() {
+        let tag = crate::builds::latest_tag().ok()?;
+        let newer = match (
+            semver::Version::parse(tag.trim_start_matches('v')),
+            semver::Version::parse(own_tag().trim_start_matches('v')),
+        ) {
+            (Ok(a), Ok(b)) => a > b,
+            _ => false,
+        };
+        return newer.then(|| Newer {
+            name: tag.clone(),
+            build: Build::Release(tag),
+        });
+    }
+    let (commit, title) = crate::builds::dev_newest(target).ok()?;
+    if BUILT_FROM == commit {
+        return None;
+    }
+    let build = Build::Dev(commit);
+    Some(Newer {
+        name: crate::builds::shown(&build, title.as_deref()),
+        build,
+    })
+}
+
+/// Install `n` over this program after the same checks as `runyard update`; where it is.
+pub fn install_here(n: &Newer, rp: &mut Report) -> Result<PathBuf, String> {
+    let target = crate::builds::own_target().ok_or("there is no build for this machine")?;
+    let checks = std::cell::RefCell::new(Vec::<String>::new());
+    let fetched = crate::builds::fetch_build(&n.build, target, &|s| {
+        checks.borrow_mut().push(s.to_string())
+    });
+    for c in checks.take() {
+        rp.detail(&c);
+    }
+    let mut f = fetched.map_err(|e| format!("{e}; nothing was installed"))?;
+    crate::builds::check_runs(&mut f).map_err(|e| format!("{e}; nothing was installed"))?;
+    checked(rp, &f.version);
+    let dest = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| format!("cannot tell where this runyard is: {e}"))?;
+    crate::builds::install_over(&f.program, &dest)?;
+    rp.ok(&format!(
+        "installed at {} (was {})",
+        crate::ui::tilde(&dest),
+        crate::builds::version_name(env!("RUNYARD_VERSION_LONG"))
+    ));
+    Ok(dest)
 }
