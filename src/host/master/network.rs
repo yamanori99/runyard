@@ -330,18 +330,20 @@ pub fn probe(denied: &[IpAddr], allowed: &[IpAddr]) -> i32 {
     for ip in denied {
         let r = reach(*ip);
         match &r {
-            Reach::Refused => println!("{ip}: denied"),
-            Reach::Sent => println!("{ip}: NOT DENIED (a datagram went out)"),
-            Reach::Other(e) => println!("{ip}: NOT DENIED ({e}, not the access list)"),
+            Reach::Refused => crate::out::data(&format!("{ip}: denied")),
+            Reach::Sent => crate::out::data(&format!("{ip}: NOT DENIED (a datagram went out)")),
+            Reach::Other(e) => {
+                crate::out::data(&format!("{ip}: NOT DENIED ({e}, not the access list)"))
+            }
         }
         ok &= r == Reach::Refused;
     }
     for ip in allowed {
         let r = reach(*ip);
         match &r {
-            Reach::Refused => println!("{ip}: DENIED"),
-            Reach::Sent => println!("{ip}: allowed"),
-            Reach::Other(e) => println!("{ip}: allowed ({e})"),
+            Reach::Refused => crate::out::data(&format!("{ip}: DENIED")),
+            Reach::Sent => crate::out::data(&format!("{ip}: allowed")),
+            Reach::Other(e) => crate::out::data(&format!("{ip}: allowed ({e})")),
         }
         ok &= r != Reach::Refused;
     }

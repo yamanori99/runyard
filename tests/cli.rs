@@ -446,7 +446,7 @@ fn remote_add_falls_back_to_the_host_prompt_without_gh_token() {
     let f = Fake::new("remote-nogh");
     f.tool("gh", "echo 'HTTP 403: Must have admin rights' >&2; exit 1");
     f.tool("ssh", r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; exit 0"#);
-    let (code, _, err) = f.run(&[
+    let (code, out, err) = f.run(&[
         "--host",
         "host-a",
         "add",
@@ -456,8 +456,12 @@ fn remote_add_falls_back_to_the_host_prompt_without_gh_token() {
         "--reregister",
     ]);
     assert_eq!(code, 0, "{err}");
-    assert!(err.contains("HTTP 403: Must have admin rights"), "{err}");
-    assert!(err.contains("the host will ask for it"), "{err}");
+    // a warning (said with the rest), and the host asks
+    assert!(
+        out.contains("HTTP 403: Must have admin rights"),
+        "{out}{err}"
+    );
+    assert!(out.contains("the host will ask for it"), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("--token-file"), "{calls}");
     assert!(!calls.contains("mktemp"), "{calls}");

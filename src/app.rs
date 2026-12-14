@@ -641,7 +641,7 @@ pub fn main() -> ! {
     let code = match run(cli) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("runyard: error: {e}");
+            crate::out::error(&format!("runyard: error: {e}"));
             2
         }
     };
@@ -836,7 +836,7 @@ fn run_hook(what: HookCmd) -> i32 {
         HookCmd::JobCompleted => host::clerk::hooks::job_completed(),
         HookCmd::SeatTest => {
             if !host::testing() {
-                eprintln!("runyard: hook seat-test is for tests only");
+                crate::out::error("runyard: hook seat-test is for tests only");
                 return 2;
             }
             let p = host::Paths::get();
@@ -845,7 +845,7 @@ fn run_hook(what: HookCmd) -> i32 {
             match r {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("{e}");
+                    crate::out::error(&e);
                     1
                 }
             }
@@ -911,7 +911,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             match set {
                 None => {
                     let all = crate::keep_private::read(&conf);
-                    println!("{}", all.into_iter().collect::<Vec<_>>().join(" "));
+                    crate::out::data(&all.into_iter().collect::<Vec<_>>().join(" "));
                     0
                 }
                 Some(list) => {
@@ -923,7 +923,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                     match crate::keep_private::write(&crate::keep_private::file(&conf), &all) {
                         Ok(()) => 0,
                         Err(e) => {
-                            eprintln!("runyard: {e}");
+                            crate::out::error(&format!("runyard: {e}"));
                             1
                         }
                     }
@@ -948,25 +948,25 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                         Some(b) => std::path::PathBuf::from(b),
                         None => std::env::current_exe().map_err(|e| e.to_string())?,
                     };
-                    release::stage(&p, &exe, &commit).map(|id| println!("{id}"))
+                    release::stage(&p, &exe, &commit).map(|id| crate::out::data(&id))
                 }
                 ReleaseCmd::Switch { id } => release::switch(&p, &id),
-                ReleaseCmd::Rollback => release::rollback(&p).map(|id| println!("{id}")),
+                ReleaseCmd::Rollback => release::rollback(&p).map(|id| crate::out::data(&id)),
                 ReleaseCmd::Prune => {
                     release::prune(&p);
                     Ok(())
                 }
                 ReleaseCmd::Current => release::current(&p)
-                    .map(|id| println!("{id}"))
+                    .map(|id| crate::out::data(&id))
                     .ok_or_else(|| "no current release".to_string()),
                 ReleaseCmd::Previous => release::previous(&p, None)
-                    .map(|id| println!("{id}"))
+                    .map(|id| crate::out::data(&id))
                     .ok_or_else(|| "no previous release".to_string()),
             };
             match r {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("{e}");
+                    crate::out::error(&e);
                     1
                 }
             }
@@ -976,16 +976,15 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             match action.as_str() {
                 "of" => match host::runner::instances::unit(&p, &root, &instance) {
                     Some(u) => {
-                        println!("{u}");
+                        crate::out::data(&u);
                         0
                     }
                     None => 1,
                 },
                 "install" => {
-                    println!(
-                        "{}",
-                        host::runner::instances::install_unit(&p, &root, &instance)?
-                    );
+                    crate::out::data(&host::runner::instances::install_unit(
+                        &p, &root, &instance,
+                    )?);
                     0
                 }
                 "uninstall" => {
@@ -1021,12 +1020,12 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SyncCancel => host::sync_job::cancel(),
         HostCmd::Names { target, n, org } => {
             let r = crate::runner_names::RunnerName::new(target::Target::parse(&target, org)?, n);
-            println!("display {}", r.display());
-            println!("key {}", r.key());
-            println!("unit {}", r.unit());
-            println!("slice {}", r.slice());
-            println!("user {}", r.user());
-            println!("github-name {}", r.github_name(&host::hostname()));
+            crate::out::data(&format!("display {}", r.display()));
+            crate::out::data(&format!("key {}", r.key()));
+            crate::out::data(&format!("unit {}", r.unit()));
+            crate::out::data(&format!("slice {}", r.slice()));
+            crate::out::data(&format!("user {}", r.user()));
+            crate::out::data(&format!("github-name {}", r.github_name(&host::hostname())));
             0
         }
         HostCmd::InstallRunner {
@@ -1055,11 +1054,11 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         },
         HostCmd::NetworkCheck => match host::master::network::check(&p, &mut Stdout) {
             host::master::network::State::Ok => {
-                println!("network: jobs reach the internet, not the LAN (checked)");
+                crate::out::data("network: jobs reach the internet, not the LAN (checked)");
                 0
             }
             host::master::network::State::Fail(e) => {
-                eprintln!("network: {e}");
+                crate::out::error(&format!("network: {e}"));
                 1
             }
             host::master::network::State::Unknown => 1,
@@ -1071,15 +1070,15 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             }
             match host::master::job_cgroup::kill_job(&unit) {
                 Some(n) => {
-                    println!(
+                    crate::out::data(&format!(
                         "runyard: ended the job of {unit} ({n} process(es)); the runner stays online"
-                    );
+                    ));
                     0
                 }
                 None => {
-                    eprintln!(
+                    crate::out::error(&format!(
                         "runyard: {unit} is not running, or not a runner unit of 0.18 (its job is not apart from its listener)"
-                    );
+                    ));
                     1
                 }
             }

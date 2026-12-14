@@ -12,6 +12,9 @@
         clippy::unimplemented
     )
 )]
+// Nothing prints on its own: a person's output is report events (src/report/), and the few lines
+// other programs read go through src/out.rs.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 //! runyard: run a yard of self-hosted GitHub Actions runners on your own Linux machines.
 //!
 //! One program does everything: on your machine it drives the hosts over SSH (`--host`, `sync`);
@@ -26,6 +29,7 @@ mod host;
 mod instance;
 mod keep_private;
 mod orggroup;
+mod out;
 mod registration_token;
 mod report;
 mod run;

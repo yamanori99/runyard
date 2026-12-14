@@ -103,18 +103,4 @@ impl Style {
     pub fn sep(&self) -> &'static str {
         if self.unicode { " · " } else { " | " }
     }
-    /// "  ✓ text" (or "  ok text").
-    pub fn ok(&self, s: &str) {
-        println!(
-            "  {} {s}",
-            self.green(if self.unicode { "✓" } else { "ok" })
-        );
-    }
-    pub fn header(&self, host: &str, what: &str) {
-        println!();
-        println!(
-            "{}",
-            self.bold(&format!("{host}{}runyard {what}", self.sep()))
-        );
-    }
 }

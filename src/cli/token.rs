@@ -21,7 +21,7 @@ fn require_root() -> Result<(), String> {
 
 /// Ask for a token without echoing it.
 pub fn prompt(owner: &str) -> Result<String, String> {
-    eprintln!("runyard: {}", HOW.replace("OWNER", owner));
+    crate::out::error(&format!("runyard: {}", HOW.replace("OWNER", owner)));
     let t = rpassword::prompt_password(format!("Paste the read token for {owner}: "))
         .map_err(|e| format!("cannot read the token from the terminal: {e}"))?;
     let t = t.trim().to_string();
@@ -52,12 +52,12 @@ pub fn set(owner: &str, token_file: Option<&Path>) -> Result<i32, String> {
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     crate::host::write_atomic(&dir.join(owner), format!("{token}\n").as_bytes(), 0o600)
         .map_err(|e| format!("cannot write the token: {e}"))?;
-    println!(
+    crate::host::say(&format!(
         "runyard: stored the read token for {owner} in {}/{owner} (root only)",
         dir.display()
-    );
+    ));
     let bad = check(owner)?;
-    println!("runyard: runyard-master uses it at its next look (within a minute)");
+    crate::host::say("runyard: runyard-master uses it at its next look (within a minute)");
     Ok(if bad { 1 } else { 0 })
 }
 
@@ -107,23 +107,25 @@ fn check(owner: &str) -> Result<bool, String> {
         // the same answer for every repository: about the token, not the repositories
         if let Some(e) = errors.first() {
             let all: Vec<&str> = results.iter().map(|(w, _)| w.as_str()).collect();
-            println!("  XX  {}: {e}", all.join(", "));
+            crate::host::say(&format!("  XX  {}: {e}", all.join(", ")));
         }
     } else {
         for (what, r) in &results {
             match r {
-                Ok(()) if what.ends_with("(organization)") => {
-                    println!("  ok  {what}: the token can read its runner groups")
-                }
-                Ok(()) => println!("  ok  {what}: the token can read its workflow runs"),
-                Err(e) => println!("  XX  {what}: {e}"),
+                Ok(()) if what.ends_with("(organization)") => crate::host::say(&format!(
+                    "  ok  {what}: the token can read its runner groups"
+                )),
+                Ok(()) => crate::host::say(&format!(
+                    "  ok  {what}: the token can read its workflow runs"
+                )),
+                Err(e) => crate::host::say(&format!("  XX  {what}: {e}")),
             }
         }
     }
     if !any {
-        println!(
+        crate::host::say(&format!(
             "  no repository of {owner} has runners on this host yet; the token is kept for when one does"
-        );
+        ));
     }
     Ok(bad)
 }
@@ -137,13 +139,13 @@ pub fn remove(owner: &str) -> Result<i32, String> {
     let _ = fs::remove_file(demand::expiry_dir().join(owner));
     match fs::remove_file(&f) {
         Ok(()) => {
-            println!(
+            crate::host::say(&format!(
                 "runyard: removed the read token for {owner}; seats go by turns for its repositories' runners"
-            );
+            ));
             Ok(0)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("runyard: there is no read token for {owner}");
+            crate::host::say(&format!("runyard: there is no read token for {owner}"));
             Ok(0)
         }
         Err(e) => Err(format!("cannot remove {}: {e}", f.display())),
@@ -166,17 +168,17 @@ pub fn list() -> Result<i32, String> {
         );
     }
     if owners.is_empty() {
-        println!("no runners and no read tokens on this host");
+        crate::host::say("no runners and no read tokens on this host");
         return Ok(0);
     }
     let mut bad = false;
     for o in owners {
         match demand::read_token(&demand::tokens_dir(), &o) {
             Ok(_) => {
-                println!("{o}: read token stored");
+                crate::host::say(&format!("{o}: read token stored"));
                 bad |= check(&o)?;
             }
-            Err(e) => println!("{o}: {e}"),
+            Err(e) => crate::host::say(&format!("{o}: {e}")),
         }
     }
     Ok(if bad { 1 } else { 0 })

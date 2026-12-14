@@ -125,7 +125,7 @@ pub fn follow_unit(unit: &str, out: &Path, from: u64, closed: &str) -> Result<()
         let _ = o.write_all(shown.as_bytes());
         let _ = o.flush();
     });
-    print!("{}", view.end());
+    crate::out::part(&view.end());
     if r.is_err() {
         say("");
         say(closed);
@@ -294,7 +294,7 @@ pub struct Opts {
 
 pub fn main(o: Opts) -> i32 {
     if !sys::is_root() && !crate::host::testing() {
-        eprintln!("runyard: host update must run as root");
+        crate::out::error("runyard: host update must run as root");
         return 1;
     }
     let p = Paths::get();
@@ -331,7 +331,7 @@ pub fn main(o: Opts) -> i32 {
             let _ = f.seek(SeekFrom::Start(size));
             let mut s = String::new();
             let _ = f.read_to_string(&mut s);
-            print!("{s}");
+            crate::out::part(&s);
         }
         return 0;
     }
@@ -400,7 +400,9 @@ pub fn main(o: Opts) -> i32 {
     // systemd expands $VAR and ${VAR} in a unit's command line: no dollar sign may reach it.
     for a in std::iter::once(&out).chain(&target) {
         if a.contains('$') {
-            eprintln!("runyard: refusing an argument that contains a dollar sign: {a}");
+            crate::out::error(&format!(
+                "runyard: refusing an argument that contains a dollar sign: {a}"
+            ));
             return 1;
         }
     }
@@ -431,12 +433,12 @@ pub fn main(o: Opts) -> i32 {
     let started = cmd.status().map(|s| s.success()).unwrap_or(false);
     drop(lock);
     if !started && o.detach {
-        eprintln!("runyard: could not start runyard-update.service with systemd-run");
+        crate::out::error("runyard: could not start runyard-update.service with systemd-run");
         return 1;
     }
     if !started {
-        eprintln!(
-            "runyard: could not start runyard-update.service with systemd-run; running the bootstrap in this session instead"
+        crate::out::error(
+            "runyard: could not start runyard-update.service with systemd-run; running the bootstrap in this session instead",
         );
         let Some((prog, args)) = target.split_first() else {
             return 1;
@@ -467,7 +469,7 @@ pub fn run_logged(out: &str, cmd: &[String]) -> i32 {
     let f = match fs::OpenOptions::new().create(true).append(true).open(out) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("runyard: cannot open {out}: {e}");
+            crate::out::error(&format!("runyard: cannot open {out}: {e}"));
             return 1;
         }
     };
@@ -480,7 +482,7 @@ pub fn run_logged(out: &str, cmd: &[String]) -> i32 {
         .stdout(f)
         .stderr(f2)
         .exec();
-    eprintln!("runyard: cannot run {prog}: {err}");
+    crate::out::error(&format!("runyard: cannot run {prog}: {err}"));
     1
 }
 

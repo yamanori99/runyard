@@ -655,7 +655,7 @@ const INSTALL_UNIT: &str = "runyard-install.service";
 pub fn install_main(o: InstallOpts) -> i32 {
     let p = Paths::get();
     if !crate::host::testing() && !sys::is_root() {
-        eprintln!("runyard: host install must run as root (sudo)");
+        crate::out::error("runyard: host install must run as root (sudo)");
         return 1;
     }
     if o.detach {
@@ -664,23 +664,25 @@ pub fn install_main(o: InstallOpts) -> i32 {
     let conf = match fs::read_to_string(&p.conf) {
         Ok(t) => sys::Conf::parse(&t),
         Err(e) => {
-            eprintln!("runyard: cannot read {}: {e}", p.conf.display());
+            crate::out::error(&format!("runyard: cannot read {}: {e}", p.conf.display()));
             return 1;
         }
     };
     if super::osupdate::busy(&p) {
-        println!("an update or OS maintenance runs now; nothing was changed");
+        crate::host::say("an update or OS maintenance runs now; nothing was changed");
         return 1;
     }
     let Some(cur) = Current::this_program() else {
         return 1;
     };
-    let mut say = |l: &str| println!("{l}");
+    let mut say = |l: &str| crate::host::say(l);
     let build = match o.build.as_deref() {
         Some(t) => match Build::parse(t) {
             Some(b) => b,
             None => {
-                eprintln!("runyard: '{t}' names no build (vX.Y.Z or dev@<commit>)");
+                crate::out::error(&format!(
+                    "runyard: '{t}' names no build (vX.Y.Z or dev@<commit>)"
+                ));
                 return 1;
             }
         },
@@ -774,7 +776,7 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(e) => e.to_string_lossy().to_string(),
         Err(e) => {
-            eprintln!("runyard: cannot find this program: {e}");
+            crate::out::error(&format!("runyard: cannot find this program: {e}"));
             return 1;
         }
     };
@@ -786,7 +788,7 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
         .chain(std::iter::once(&out_s))
         .any(|a| a.contains('$'))
     {
-        eprintln!("runyard: refusing an argument that contains a dollar sign");
+        crate::out::error("runyard: refusing an argument that contains a dollar sign");
         return 1;
     }
     let _ = crate::host::mkdir_mode(&p.log_dir, 0o755);
@@ -807,7 +809,9 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
         .map(|s| s.success())
         .unwrap_or(false);
     if !started {
-        eprintln!("runyard: could not start {INSTALL_UNIT} with systemd-run; nothing was changed");
+        crate::out::error(&format!(
+            "runyard: could not start {INSTALL_UNIT} with systemd-run; nothing was changed"
+        ));
         return 1;
     }
     let closed =
@@ -945,7 +949,7 @@ pub fn follow_running() -> Option<i32> {
         }
     }
     if super::run_update::unit_running(update) {
-        println!("the update of runyard runs (its output from here on):");
+        crate::host::say("the update of runyard runs (its output from here on):");
         let closed = "view closed; the update goes on on this host (its output: /var/log/runyard/update.out)";
         if let Err(c) = super::run_update::follow_unit(update, &p.update_out, from, closed) {
             return Some(c);

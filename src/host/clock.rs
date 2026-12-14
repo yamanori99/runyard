@@ -133,9 +133,9 @@ pub fn require_good_clock() -> Result<(), String> {
         )),
         Err(e) => match state() {
             Ok(st) if st.synchronized == Some(true) => {
-                eprintln!(
+                crate::out::error(&format!(
                     "runyard: could not compare the clock with GitHub ({e}); continuing because NTP reports it synchronized"
-                );
+                ));
                 Ok(())
             }
             _ => Err(format!(

@@ -396,7 +396,9 @@ pub fn swap(version: &str, sha256: &str) -> Result<i32, String> {
         fs::rename(next.join(n), &cur).map_err(|e| format!("cannot move in {n}: {e}"))?;
     }
     let _ = fs::remove_dir_all(&next);
-    println!("runyard: actions/runner {v} in place (the previous files are in {PREV})");
+    crate::host::say(&format!(
+        "runyard: actions/runner {v} in place (the previous files are in {PREV})"
+    ));
     Ok(0)
 }
 
@@ -425,7 +427,7 @@ pub fn swap_back() -> Result<i32, String> {
         }
     }
     let _ = fs::remove_dir_all(&prev);
-    println!("runyard: the runner's previous files are back");
+    crate::host::say("runyard: the runner's previous files are back");
     Ok(0)
 }
 

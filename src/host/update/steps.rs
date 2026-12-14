@@ -93,8 +93,7 @@ impl Ui {
         } else if live {
             say(&format!("  {} {label}", self.c("36", "...")));
         } else if self.tty {
-            print!("  {} {label} ", self.c("36", "..."));
-            let _ = std::io::stdout().flush();
+            crate::out::part(&format!("  {} {label} ", self.c("36", "...")));
         }
         let start = Instant::now();
         let (res, notes, tail) = {
@@ -117,7 +116,7 @@ impl Ui {
             String::new()
         };
         if self.tty && !shown {
-            print!("\r\x1b[K");
+            crate::out::part("\r\x1b[K");
         }
         self.current = None;
         let signal = crate::host::interrupted();

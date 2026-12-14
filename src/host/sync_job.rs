@@ -259,7 +259,7 @@ pub fn deregister_pending() -> Vec<(String, String, String)> {
 /// `host sync-start FILE`.
 pub fn start(file: &Path, follow: bool) -> i32 {
     if !sys::is_root() && !super::testing() {
-        eprintln!("runyard: host sync-start must run as root");
+        crate::out::error("runyard: host sync-start must run as root");
         return 1;
     }
     let host = super::hostname();
@@ -277,7 +277,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
     {
         Ok(j) => j,
         Err(e) => {
-            eprintln!("runyard: {e}");
+            crate::out::error(&format!("runyard: {e}"));
             return 1;
         }
     };
@@ -290,7 +290,7 @@ pub fn start(file: &Path, follow: bool) -> i32 {
     // tokens of an earlier job are not used again
     let _ = fs::remove_dir_all(&sp.run);
     if let Err(e) = super::mkdir_mode(&sp.run, 0o700) {
-        eprintln!("runyard: cannot create {}: {e}", sp.run.display());
+        crate::out::error(&format!("runyard: cannot create {}: {e}", sp.run.display()));
         return 1;
     }
     let mut problem = None;
@@ -323,14 +323,16 @@ pub fn start(file: &Path, follow: bool) -> i32 {
     }
     if let Some(e) = problem {
         let _ = fs::remove_dir_all(&sp.run);
-        eprintln!("runyard: the job was refused, nothing was changed: {e}");
+        crate::out::error(&format!(
+            "runyard: the job was refused, nothing was changed: {e}"
+        ));
         return 1;
     }
     job.received = super::unix_now();
     let job_path = sp.run.join("job.json");
     let text = serde_json::to_string_pretty(&job).unwrap_or_default();
     if super::write_atomic(&job_path, text.as_bytes(), 0o600).is_err() {
-        eprintln!("runyard: cannot write {}", job_path.display());
+        crate::out::error(&format!("runyard: cannot write {}", job_path.display()));
         return 1;
     }
     let _ = fs::write(&sp.out, b"");
@@ -344,7 +346,9 @@ pub fn start(file: &Path, follow: bool) -> i32 {
     let jp = job_path.display().to_string();
     for a in [&exe, &out, &jp] {
         if a.contains('$') {
-            eprintln!("runyard: refusing a path that contains a dollar sign: {a}");
+            crate::out::error(&format!(
+                "runyard: refusing a path that contains a dollar sign: {a}"
+            ));
             return 1;
         }
     }
@@ -369,7 +373,9 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         .unwrap_or(false);
     if !ok {
         let _ = fs::remove_dir_all(&sp.run);
-        eprintln!("runyard: could not start {UNIT} with systemd-run; nothing was changed");
+        crate::out::error(&format!(
+            "runyard: could not start {UNIT} with systemd-run; nothing was changed"
+        ));
         return 1;
     }
     // an empty job (after an install) says nothing: the sync's last line says how it ended;
@@ -458,7 +464,7 @@ pub fn follow(events: bool) -> i32 {
 /// `host sync-cancel`.
 pub fn cancel() -> i32 {
     if !sys::is_root() && !super::testing() {
-        eprintln!("runyard: host sync-cancel must run as root");
+        crate::out::error("runyard: host sync-cancel must run as root");
         return 1;
     }
     // runyard is installed before the sync's job starts: stop that too

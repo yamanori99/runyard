@@ -372,7 +372,7 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
                 })),
             })).collect::<Vec<_>>(),
         });
-        println!("{v:#}");
+        crate::out::data(&format!("{v:#}"));
         return Ok(0);
     }
 

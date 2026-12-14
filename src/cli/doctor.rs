@@ -61,24 +61,24 @@ pub fn report(rp: &mut crate::report::Report, host_name: &str, checks: &[Check])
 pub fn print_plain(checks: &[Check]) {
     let width = checks.iter().map(|x| x.name.len()).max().unwrap_or(0);
     for x in checks {
-        println!(
+        crate::out::data(&format!(
             "[{:<7}] {:<width$}  {}",
             x.level.tag(),
             x.name,
             x.detail,
             width = width
-        );
+        ));
     }
     let count = |l: Level| checks.iter().filter(|x| x.level == l).count();
-    println!();
-    println!(
+    crate::out::data("");
+    crate::out::data(&format!(
         "summary: {} ok, {} warning(s), {} failure(s), {} could not be determined, {} skipped",
         count(Level::Ok),
         count(Level::Warn),
         count(Level::Fail),
         count(Level::Unknown),
         count(Level::Skip)
-    );
+    ));
 }
 
 pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {

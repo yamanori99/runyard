@@ -76,9 +76,9 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     if let Some(i) = &o.instance
         && i != &base
     {
-        eprintln!(
+        crate::out::error(&format!(
             "runyard: --instance {i} is ignored: since 0.10 runners are named after their repository ({base}.<n>)"
-        );
+        ));
     }
     if let Some(l) = &o.labels
         && (l.is_empty()
@@ -130,19 +130,19 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             ));
         }
     }
-    println!(
+    crate::host::say(&format!(
         "runyard: {} runner(s) for {} as #1 ... #{count} (users {} ..., no sudo)",
         count,
         o.target.display(),
         instance::user_of(&format!("{base}.1"))
-    );
+    ));
     let mut token: Option<String> = None;
     let mut failed = 0;
     let host_labels = crate::host::runner::instances::base_labels(&conf);
     for n in 1..=count {
         let inst = format!("{base}.{n}");
-        println!();
-        println!("==> {}", instance::display_of(&inst));
+        crate::host::say("");
+        crate::host::say(&format!("==> {}", instance::display_of(&inst)));
         let home = host.p(conf.runner_root()).join(&inst);
         let mut existing = instance::load(host, &inst, home.clone());
         // Only the runners that are down (a registration GitHub no longer accepts).
@@ -153,9 +153,9 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
                 .as_deref()
                 .is_none_or(|u| instance::service_state(u).is_ok_and(|s| s.active != "active"))
         {
-            println!(
+            crate::host::say(&format!(
                 "runyard: --reregister: removing the local registration of {inst} (user and files are kept)"
-            );
+            ));
             forget_local_registration(&existing)?;
             existing = instance::load(host, &inst, home.clone());
         }
@@ -170,15 +170,15 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
                 crate::host::master::drain::stop_for_removal(&p, u, &mut crate::host::Stdout)
             });
             if idle {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {inst}: registering again so that runyard keeps its version (systemd starts its listener; it no longer updates itself)"
-                );
+                ));
                 forget_local_registration(&existing)?;
                 existing = instance::load(host, &inst, home.clone());
             } else {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {inst} is running a job; it is registered again for runyard to keep its version at the next sync"
-                );
+                ));
             }
         }
         // Registered with other labels of the host than it has now (the setting labels changed):
@@ -192,20 +192,20 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
                 crate::host::master::drain::stop_for_removal(&p, u, &mut crate::host::Stdout)
             });
             if idle {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {inst}: registering again with the host's labels {host_labels} (it has {was})"
-                );
+                ));
                 forget_local_registration(&existing)?;
                 existing = instance::load(host, &inst, home.clone());
             } else {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {inst} is running a job; it is registered again with the labels {host_labels} at the next sync"
-                );
+                ));
                 labels_kept = Some(was);
             }
         }
         let r = if existing.registration.is_ok() {
-            println!("runyard: {inst} is already registered to {url}");
+            crate::host::say(&format!("runyard: {inst} is already registered to {url}"));
             ensure_service(&p, &inst)
         } else {
             if token.is_none() {
@@ -229,7 +229,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             )
         };
         if let Err(e) = r {
-            eprintln!("runyard: {inst}: {e}");
+            crate::out::error(&format!("runyard: {inst}: {e}"));
             failed += 1;
             continue;
         }
@@ -260,15 +260,15 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         let removal =
             registration_token::obtain(&o.target, Kind::Removal, o.removal_token_file.as_deref())?;
         for m in extra {
-            println!();
-            println!("==> removing {} (above --count {count})", m.name);
+            crate::host::say("");
+            crate::host::say(&format!("==> removing {} (above --count {count})", m.name));
             if let Some(u) = &m.unit
                 && !crate::host::master::drain::stop_for_removal(&p, u, &mut crate::host::Stdout)
             {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {} is running a job; it is kept for now. Run the same command again when it is idle.",
                     m.name
-                );
+                ));
                 failed += 1;
                 continue;
             }
@@ -279,9 +279,9 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
                 Some(&removal),
                 &mut crate::host::Stdout,
             ) {
-                Ok(()) => println!("runyard: removed {}", m.name),
+                Ok(()) => crate::host::say(&format!("runyard: removed {}", m.name)),
                 Err(e) => {
-                    eprintln!("runyard: {}: {e}", m.name);
+                    crate::out::error(&format!("runyard: {}: {e}", m.name));
                     failed += 1;
                 }
             }
@@ -295,31 +295,33 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         .filter(|i| target::member_number(&base, &i.name).is_none())
         .map(|i| i.name.as_str())
         .collect();
-    println!();
+    crate::host::say("");
     if !others.is_empty() {
-        println!(
+        crate::host::say(&format!(
             "runyard: also registered to {}: {} (not part of {base}-<n>; remove with `runyard remove <name> --purge` when idle)",
             o.target.display(),
             others.join(", ")
-        );
+        ));
     }
     if failed > 0 {
         return Err(format!(
             "{failed} of the runners could not be set up or removed; see above"
         ));
     }
-    println!(
+    crate::host::say(&format!(
         "runyard: done. {} has {count} runner(s) here; at most {} job(s) run at once on this host (runyard config get max-concurrent-jobs).",
         o.target.display(),
         crate::seat_limit::limit(&conf).unwrap_or(2)
-    );
+    ));
     if let Target::Repo { owner, repo } = &o.target
         && !o.from_sync
     {
-        println!(
-            "runyard: to send this repository's jobs here, set its variable CI_RUNS_ON (README, Getting started, step 4):"
+        crate::host::say(
+            "runyard: to send this repository's jobs here, set its variable CI_RUNS_ON (README, Getting started, step 4):",
         );
-        println!("  gh variable set CI_RUNS_ON --repo {owner}/{repo} --body '{RUNS_ON}'");
+        crate::host::say(&format!(
+            "  gh variable set CI_RUNS_ON --repo {owner}/{repo} --body '{RUNS_ON}'"
+        ));
     }
     Ok(0)
 }
@@ -466,7 +468,9 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
                 o.stderr.trim()
             ));
         }
-        println!("runyard: thawed {unit}: it was frozen and could take no job");
+        crate::host::say(&format!(
+            "runyard: thawed {unit}: it was frozen and could take no job"
+        ));
     }
     // --no-block: without a free seat the start is skipped and the runner stays on standby
     // (host/seats.rs)
@@ -488,7 +492,10 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
         let s = instance::service_state(unit)
             .map_err(|e| format!("could not determine whether {unit} is running: {e}"))?;
         if s.active == "active" {
-            println!("runyard: {unit} is enabled and {} ({})", s.active, s.sub);
+            crate::host::say(&format!(
+                "runyard: {unit} is enabled and {} ({})",
+                s.active, s.sub
+            ));
             return Ok(());
         }
         let queued = queued_jobs(unit);
@@ -496,16 +503,16 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
             && queued.iter().all(|j| !j.starts_with(unit))
             && crate::host::master::seats::is_standby(unit)
         {
-            println!(
+            crate::host::say(&format!(
                 "runyard: {unit} is enabled and on standby, offline until runyard-master gives it a seat (every seat of this host is held by an online runner)"
-            );
+            ));
             return Ok(());
         }
         let starting = s.active == "activating" || queued.iter().any(|j| j.starts_with(unit));
         let waited = begun.elapsed().as_secs_f64();
         if starting && waited < wait {
             if !said && waited >= 5.0 {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {unit} is still queued to start ({}); waiting up to {} s",
                     if queued.is_empty() {
                         format!("{} ({})", s.active, s.sub)
@@ -513,7 +520,7 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
                         format!("systemd jobs: {}", queued.join("; "))
                     },
                     wait as u64
-                );
+                ));
                 said = true;
             }
             continue;
@@ -525,8 +532,8 @@ pub fn start_unit(unit: &str) -> Result<(), String> {
             "journalctl",
             &["-u", unit, "-n", "40", "--no-pager", "-o", "cat"],
         );
-        eprintln!("runyard: last journal lines of {unit}:");
-        eprintln!("{}", log.stdout.trim_end());
+        crate::out::error(&format!("runyard: last journal lines of {unit}:"));
+        crate::out::error(log.stdout.trim_end());
         return Err(if starting {
             format!(
                 "{unit} has not started {} s after `systemctl start` (still {} ({}), queued: {}); it starts when systemd gets to it: check with `systemctl list-jobs`",
@@ -598,13 +605,13 @@ pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
         ));
     }
     if maint.leftover() {
-        println!(
+        crate::host::say(&format!(
             "runyard: an interrupted update ({}) left runners stopped; starting them",
             maint.text.as_deref().unwrap_or("state unknown")
-        );
+        ));
     }
     if chosen.is_empty() {
-        println!("runyard: no runners to start");
+        crate::host::say("runyard: no runners to start");
         return Ok(0);
     }
     let all_chosen = names.is_empty();
@@ -613,26 +620,26 @@ pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
         match &i.unit {
             // registered, but its service is not installed (an add that was cut off): install it
             None if i.registration.is_ok() && !host.is_fake() => {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {} is registered but has no service; installing it",
                     i.display_name()
-                );
+                ));
                 if let Err(e) = ensure_service(&crate::host::Paths::get(), &i.name) {
-                    eprintln!("runyard: {}: {e}", i.name);
+                    crate::out::error(&format!("runyard: {}: {e}", i.name));
                     failed += 1;
                 }
             }
             None => {
-                eprintln!(
+                crate::out::error(&format!(
                     "runyard: {}: no service installed; {}",
                     i.name,
                     no_service_hint(i)
-                );
+                ));
                 failed += 1;
             }
             Some(unit) => {
                 if let Err(e) = start_unit(unit) {
-                    eprintln!("runyard: {}: {e}", i.name);
+                    crate::out::error(&format!("runyard: {}: {e}", i.name));
                     failed += 1;
                 }
             }
@@ -640,7 +647,7 @@ pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
     }
     if maint.leftover() && all_chosen && failed == 0 {
         crate::cli::status::clear_leftover(host);
-        println!("runyard: cleared the state left by the interrupted update");
+        crate::host::say("runyard: cleared the state left by the interrupted update");
     }
     Ok(if failed > 0 { 1 } else { 0 })
 }
@@ -749,24 +756,24 @@ pub fn remove(host: &Host, o: &RemoveOpts) -> Result<i32, String> {
     } else {
         "unregister and stop their services"
     };
-    println!(
+    crate::host::say(&format!(
         "runyard: {} runner(s) of {}: will {what}",
         chosen.len(),
         chosen
             .first()
             .map(Instance::target_display)
             .unwrap_or_default()
-    );
+    ));
     for i in &chosen {
         if !o.idle_only && sys::capture("pgrep", &["-u", &i.user(), "-f", "Runner.Worker"]).ok {
-            println!(
+            crate::host::say(&format!(
                 "runyard: WARNING: {} is running a job now; removing it cancels that job (wait for it to finish to avoid that)",
                 i.name
-            );
+            ));
         }
     }
     if !o.yes && !confirm("Continue?")? {
-        println!("runyard: cancelled; nothing changed");
+        crate::host::say("runyard: cancelled; nothing changed");
         return Ok(1);
     }
     let mut token: Option<String> = None;
@@ -780,10 +787,10 @@ pub fn remove(host: &Host, o: &RemoveOpts) -> Result<i32, String> {
             if !crate::host::master::drain::stop_for_removal(&p, u, &mut crate::host::Stdout)
                 && o.idle_only
             {
-                println!(
+                crate::host::say(&format!(
                     "runyard: {} is running a job; it is kept for now (run the same command again when it is idle)",
                     inst.name
-                );
+                ));
                 kept += 1;
                 continue;
             }
@@ -798,12 +805,12 @@ pub fn remove(host: &Host, o: &RemoveOpts) -> Result<i32, String> {
                     &mut crate::host::Stdout,
                 )
             }) {
-                Ok(()) => println!(
+                Ok(()) => crate::host::say(&format!(
                     "runyard: removed {} here; its registration on GitHub is deleted by the next sync",
                     inst.name
-                ),
+                )),
                 Err(e) => {
-                    eprintln!("runyard: {}: {e}", inst.name);
+                    crate::out::error(&format!("runyard: {}: {e}", inst.name));
                     failed += 1;
                 }
             }
@@ -827,9 +834,9 @@ pub fn remove(host: &Host, o: &RemoveOpts) -> Result<i32, String> {
             token.as_deref(),
             &mut crate::host::Stdout,
         ) {
-            Ok(()) => println!("runyard: removed {}", inst.name),
+            Ok(()) => crate::host::say(&format!("runyard: removed {}", inst.name)),
             Err(e) => {
-                eprintln!("runyard: {}: {e}", inst.name);
+                crate::out::error(&format!("runyard: {}: {e}", inst.name));
                 failed += 1;
             }
         }
