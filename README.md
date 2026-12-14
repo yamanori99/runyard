@@ -187,6 +187,7 @@ GitHub announced a per-minute charge for self-hosted runners in private reposito
 - `runyard update` installs the latest release on your workstation, and nothing else. `runyard sync` installs on each host the build of runyard your declaration names (`channel`, or a pinned `version`), checked and between jobs; between syncs, a host installs new builds of its channel in its nightly maintenance window.
 - Each host installs OS updates once a night, between jobs, and reboots only when an update needs it.
 - While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
+- Exit codes: 0 done, or all is well; 1 something was found wrong (a `doctor` failure, a `sync` that ends with ✗); 2 the command could not run (its arguments, a file, SSH, GitHub); 3 not now: a runner was busy (`remove --idle-only`) or a person has to change something first (`host check-upgrade`).
 
 ## Limitations
 

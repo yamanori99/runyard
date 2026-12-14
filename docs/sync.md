@@ -107,7 +107,7 @@ The work runs on the host as the transient unit `runyard-sync`, so closing your 
 
 On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`) to GitHub's labels and the labels of their hosts (the setting `labels`; hosts of one repository must agree), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
 
-Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run runyard 0.8.0 or later; `sync` says so and stops for an older host (`runyard init --host <host>` first).
+Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run runyard 0.20.0 or later (the oldest a new version takes over); `sync` says so and stops for an older host (`runyard init --host <host>` first).
 
 ## Read tokens
 

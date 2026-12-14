@@ -75,7 +75,7 @@ pub(super) fn top_level_split(s: &str) -> Option<(&str, &str)> {
 
 /// One line for a runner whose checks all passed: its name on GitHub, whether its repository is
 /// private, and what its service is doing.
-fn runner_summary(label: &str, group: &[&Check], st: Style) -> String {
+fn runner_summary(label: &str, group: &[&Check]) -> String {
     let mut parts = vec![];
     let registered = group
         .iter()
@@ -103,13 +103,12 @@ fn runner_summary(label: &str, group: &[&Check], st: Style) -> String {
         }
     });
     parts.push(svc.unwrap_or_else(|| "ok".to_string()));
-    parts.join(st.sep())
+    parts.join(", ")
 }
 
 /// (section, label, level, detail) per line.
 pub(super) fn rows_of(
     checks: &[&Check],
-    st: Style,
     verbose: bool,
 ) -> Vec<(&'static str, String, Level, String)> {
     let mut rows = vec![];
@@ -126,12 +125,7 @@ pub(super) fn rows_of(
             let (group, tail) = rest.split_at(n);
             rest = tail;
             if group.iter().all(|c| c.level == Level::Ok) {
-                rows.push((
-                    sec,
-                    label.clone(),
-                    Level::Ok,
-                    runner_summary(&label, group, st),
-                ));
+                rows.push((sec, label.clone(), Level::Ok, runner_summary(&label, group)));
             } else {
                 for c in group.iter().filter(|c| c.level != Level::Ok) {
                     rows.push((sec, label.clone(), c.level, c.detail.clone()));
@@ -148,7 +142,7 @@ pub(super) fn rows_of(
 /// The lines of the checks (each to be written as it is: wrapped here, at `width`; 0 is not).
 pub(super) fn lay_out(checks: &[&Check], st: Style, width: usize, verbose: bool) -> Vec<String> {
     let mut out = vec![];
-    let rows = rows_of(checks, st, verbose);
+    let rows = rows_of(checks, verbose);
     let col = rows
         .iter()
         .map(|r| r.1.chars().count())
@@ -251,10 +245,6 @@ mod tests {
 
     #[test]
     fn a_healthy_runner_is_one_line_with_its_github_name_visibility_and_service() {
-        let st = Style {
-            color: false,
-            unicode: false,
-        };
         let n = "runner o/r #1";
         let checks = [
             c(Level::Ok, "package", "x.tar.gz in /opt/runyard/dist"),
@@ -274,14 +264,14 @@ mod tests {
             ),
         ];
         let refs: Vec<&Check> = checks.iter().collect();
-        let rows = rows_of(&refs, st, false);
+        let rows = rows_of(&refs, false);
         let lines: Vec<String> = rows.iter().map(|r| format!("{}: {}", r.1, r.3)).collect();
         assert_eq!(
             lines,
             [
                 "package: x.tar.gz in /opt/runyard/dist",
-                "o/r #1: on GitHub as h-1 | private | service active (running)",
-                "o/r #2: on GitHub as h-2 | waiting for a seat (offline on purpose)",
+                "o/r #1: on GitHub as h-1, private, service active (running)",
+                "o/r #2: on GitHub as h-2, waiting for a seat (offline on purpose)",
             ]
         );
     }

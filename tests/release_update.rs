@@ -184,10 +184,10 @@ fn a_named_release_is_installed() {
     let Some(t) = T::new("named") else { return };
     t.release("v9.8.6", "runyard 9.8.6 (abcdef0)", true);
     t.release("v9.8.7", "runyard 9.8.7 (abcdef1)", true);
-    let o = t.run(&["update", "--release", "9.8.6"]);
+    let o = t.run(&["update", "--release", "9.8"]);
     assert!(!o.status.success());
-    assert!(text(&o).contains("not a release tag"), "{}", text(&o));
-    let o = t.run(&["update", "--release", "v9.8.6"]);
+    assert!(text(&o).contains("name a release as X.Y.Z"), "{}", text(&o));
+    let o = t.run(&["update", "--release", "9.8.6"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(t.version(), "runyard 9.8.6 (abcdef0)");
 }

@@ -137,7 +137,7 @@ jobs:
           Install this release on your machine, after checking it (SHA-256, build provenance):
 
           \`\`\`sh
-          runyard update --release ${TAG}
+          runyard update --release ${TAG#v}
           \`\`\`
 
           Then \`runyard sync\` installs on each host the build your \`runyard.toml\` names for it (the latest release with \`channel = "release"\`, the default). The first install of runyard: README, Getting started.

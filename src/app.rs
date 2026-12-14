@@ -14,10 +14,13 @@ use std::path::PathBuf;
     about = "Run a yard of self-hosted GitHub Actions runners on your own Linux machines",
     after_help = "Run on the runner host with sudo, or from your own machine with --host <name>, in\n\
                   any position (runyard status --host node-alpha). Tokens then come from gh on your\n\
-                  machine and nothing is left on the host."
+                  machine and nothing is left on the host.\n\n\
+                  Exit codes: 0 done; 1 found wrong (doctor, sync); 2 could not run; 3 not now\n\
+                  (a busy runner, or a change a person makes first)."
 )]
 struct Cli {
-    /// Act on this runner host over SSH (as `ssh NAME` reaches it) instead of this machine.
+    /// Act on this runner host over SSH (as `ssh NAME` reaches it) instead of this machine; with
+    /// sync, on this host of the declaration only.
     #[arg(long, global = true, value_name = "NAME")]
     host: Option<String>,
     /// Treat this directory as / (for tests; status and doctor only).
@@ -479,8 +482,8 @@ struct InitArgs {
 
 #[derive(Args)]
 struct UpdateArgs {
-    /// Install this release (vX.Y.Z) instead of the latest, also an older one.
-    #[arg(long, value_name = "vX.Y.Z", conflicts_with = "dev")]
+    /// Install this release instead of the latest, also an older one: X.Y.Z (0.21.1).
+    #[arg(long, value_name = "X.Y.Z", conflicts_with = "dev")]
     release: Option<String>,
     /// Install the development build of the default branch (built and checked like a release
     /// after each successful CI of main) instead of the latest release: the newest, or the one

@@ -31,18 +31,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The oldest host program that understands what sync runs there (`remove --idle-only`).
-pub const MIN_HOST_VERSION: (u64, u64, u64) = (0, 8, 0);
-/// The oldest host program that names runners after their repository (0.10): before it, the
-/// host is updated first and its runners are renamed by the next sync.
-pub const KEYS_HOST_VERSION: (u64, u64, u64) = (0, 10, 0);
-/// The oldest host program that registers organization runners into runyard's runner group.
-pub const ORG_HOST_VERSION: (u64, u64, u64) = (0, 12, 0);
-/// The oldest host program that keeps a repository's old runners when its new ones could not be
-/// added (the `after-add` of a removal). An older host is sent no such removal.
-pub const GUARDED_REMOVAL_HOST_VERSION: (u64, u64, u64) = (0, 14, 1);
-/// The first host program that registers runners for runyard to keep their version (0.18).
-pub const DIRECT_HOST_VERSION: (u64, u64, u64) = (0, 18, 0);
+/// The oldest host program sync manages: the oldest a new version takes over
+/// (`host check-upgrade`). An older host is installed again (`runyard init --host`).
+pub const MIN_HOST_VERSION: (u64, u64, u64) = crate::host::update::upgrade::OLDEST_FROM;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,18 +119,17 @@ pub enum Want {
     Pin(Build),
 }
 
-/// Read `version = "..."` of a host: 0.20.0, v0.20.0 or dev@<commit>.
+/// Read `version = "..."` of a host: 0.20.0 (v0.20.0 too), or dev@<commit> with its first 12
+/// hexadecimal digits or more, as `runyard update --dev <commit>` names it. A short commit is
+/// made whole when the plan is made, from the build's pre-release.
 fn pin_of(v: &str) -> Option<Build> {
     let t = v.trim();
-    if t.starts_with("dev@") {
-        return Build::parse(t);
+    if let Some(c) = t.strip_prefix("dev@") {
+        let c = c.to_ascii_lowercase();
+        return ((12..=40).contains(&c.len()) && c.chars().all(|x| x.is_ascii_hexdigit()))
+            .then_some(Build::Dev(c));
     }
-    let tag = if t.starts_with('v') {
-        t.to_string()
-    } else {
-        format!("v{t}")
-    };
-    Build::parse(&tag).filter(|b| matches!(b, Build::Release(_)))
+    crate::builds::tag_of(t).map(Build::Release)
 }
 
 /// The build a host is to run, as found on this machine before the plan.
@@ -328,7 +318,7 @@ fn repo_tables_removed(text: &str, tables: &[toml::Value]) -> String {
 /// to delete: one that is quietly ignored would leave the file saying what does not happen.
 pub fn parse(text: &str) -> Result<Fleet, String> {
     let f: FileDecl = toml::from_str(text).map_err(|e| e.to_string())?;
-    let warnings: Vec<String> = vec![];
+    let mut warnings: Vec<String> = vec![];
     let mut removed: Vec<String> = vec![];
     if !f.repo.is_empty() {
         removed.push(repo_tables_removed(text, &f.repo));
@@ -430,9 +420,22 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
         };
         let want = match want {
             None => Want::Release,
-            Some((v, true)) => Want::Pin(pin_of(v).ok_or_else(|| {
-                format!("{at}: '{v}' names no build (X.Y.Z, or dev@<commit> of 40 digits)")
-            })?),
+            Some((v, true)) => {
+                let b = pin_of(v).ok_or_else(|| {
+                    format!(
+                        "{at}: '{v}' names no build (X.Y.Z, or dev@<commit> with its first 12 digits or more)"
+                    )
+                })?;
+                if let Build::Release(t) = &b
+                    && v.trim().starts_with('v')
+                {
+                    warnings.push(format!(
+                        "{at}: write \"{}\" (runyard names a release without its v)",
+                        t.trim_start_matches('v')
+                    ));
+                }
+                Want::Pin(b)
+            }
             Some((c, false)) => match c.as_str() {
                 "release" => Want::Release,
                 "dev" => Want::Dev,
@@ -928,8 +931,13 @@ struct Newest {
 impl Newest {
     fn wanted(&mut self, w: &Want) -> Result<Wanted, String> {
         match w {
-            Want::Pin(b @ Build::Dev(_)) => Ok(Wanted {
-                build: b.clone(),
+            Want::Pin(Build::Dev(c)) => Ok(Wanted {
+                build: Build::Dev(if c.len() == 40 {
+                    c.clone()
+                } else {
+                    crate::builds::dev_commit_of(c, crate::builds::HOST_TARGET)
+                        .map_err(|e| format!("version = \"dev@{c}\": {e}"))?
+                }),
                 version: None,
                 pinned: true,
                 title: None,
@@ -1082,8 +1090,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
                     members: nums,
                     labels: Some(l.clone()),
                 });
-            } else if old.is_empty() || st.version_triple().is_none_or(|v| v < DIRECT_HOST_VERSION)
-            {
+            } else if old.is_empty() {
                 in_sync.push((r.full.clone(), count, r.base.clone()));
             } else {
                 steps.push(Step::Switch {
@@ -1130,48 +1137,6 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
         (r == "blocked").then(|| format!("{d} (looked {t})"))
     }) {
         notes.push(d);
-    }
-    // A host that names runners the old way cannot add runners under their new names: update it
-    // first; the next sync renames its runners.
-    // Runners of an organization need the runner group (0.12): an older host is updated first.
-    if st.version_triple().is_some_and(|v| v < ORG_HOST_VERSION) {
-        let before = steps.len();
-        steps.retain(|s| !matches!(s, Step::Add { repo, .. } if !repo.contains('/')));
-        if steps.len() < before {
-            notes.push(
-                "its organization runners are added after the update, by the next runyard sync"
-                    .into(),
-            );
-        }
-    }
-    if st.version_triple().is_some_and(|v| v < KEYS_HOST_VERSION) {
-        let before = steps.len();
-        steps.retain(|s| !matches!(s, Step::Add { .. } | Step::Remove { .. }));
-        if steps.len() < before {
-            notes.push("its runners are renamed after the update, by the next runyard sync".into());
-        }
-    }
-    // An older host would remove the old runners of a repository even when its new ones could
-    // not be added: it gets no replacing removal; the next sync, after its update, removes them.
-    if st
-        .version_triple()
-        .is_some_and(|v| v < GUARDED_REMOVAL_HOST_VERSION)
-    {
-        let before = steps.len();
-        steps.retain(|s| {
-            !matches!(
-                s,
-                Step::Remove {
-                    after_add: Some(_),
-                    ..
-                }
-            )
-        });
-        if steps.len() < before {
-            notes.push(
-                "its runners named the old way are removed after the update, by the next sync, once their replacements run".into(),
-            );
-        }
     }
     // Jobs warn when their repository's README lacks the keep-private badge: the list of those
     // this host serves. A repository whose README could not be read keeps what it had.
@@ -2554,13 +2519,13 @@ runs-on = false
 
     fn state(records: &[(&str, &str)], conf: &str) -> HostState {
         HostState {
-            version: Some("runyard 0.10.0 (abcdef1)".into()),
+            version: Some("runyard 0.20.0 (abcdef1)".into()),
             records: records
                 .iter()
                 .map(|(n, r)| Record {
                     name: n.to_string(),
                     url: format!("https://github.com/{r}"),
-                    direct: false,
+                    direct: true,
                 })
                 .collect(),
             conf: Conf::parse(conf),
@@ -2849,49 +2814,13 @@ runs-on = false
     }
 
     #[test]
-    fn a_host_too_old_to_keep_unreplaced_runners_gets_no_replacing_removal() {
-        let f = fleet(FILE);
-        let mut s = state(
-            &[("old-alpha", "acme/BetaRun-dev"), ("gone-1", "acme/gone")],
-            "RUNYARD_MAX_CONCURRENT_JOBS=3\n",
-        );
-        let replacing = |p: &HostPlan| {
-            p.steps.iter().any(|x| {
-                matches!(
-                    x,
-                    Step::Remove {
-                        after_add: Some(_),
-                        ..
-                    }
-                )
-            })
-        };
-        s.version = Some("runyard 0.14.0 (abc)".into());
-        let p = plan_host(&f, &f.hosts[0], &s, Some(&rel((0, 14, 1))));
-        assert!(!replacing(&p), "{:?}", p.steps);
-        assert!(
-            p.steps
-                .iter()
-                .any(|x| matches!(x, Step::Remove { instance, .. } if instance == "gone-1"))
-        );
-        assert!(
-            p.notes
-                .iter()
-                .any(|n| n.contains("once their replacements run"))
-        );
-        s.version = Some("runyard 0.14.1 (abc)".into());
-        let p = plan_host(&f, &f.hosts[0], &s, Some(&rel((0, 14, 1))));
-        assert!(replacing(&p), "{:?}", p.steps);
-    }
-
-    #[test]
     fn a_host_as_declared_has_no_steps_and_org_records_are_left_alone() {
         let f = fleet(FILE);
         let s = state(
             &[("acme.paper-2026.1", "acme/paper-2026"), ("shared", "acme")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
         );
-        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 10, 0))));
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
         assert!(p.steps.is_empty(), "{:?}", p.steps);
         assert_eq!(p.notes.len(), 1);
         assert!(p.notes[0].contains("left alone"));
@@ -2925,7 +2854,7 @@ runs-on = false
             "RUNYARD_MAX_CONCURRENT_JOBS=2\n",
         );
         let mut s12 = s.clone();
-        s12.version = Some("runyard 0.12.0 (abcdef1)".into());
+        s12.version = Some("runyard 0.20.0 (abcdef1)".into());
         let p = plan_host(&f, &f.hosts[0], &s12, Some(&rel((0, 12, 0))));
         assert!(
             p.steps.iter().any(|x| matches!(x, Step::Add { repo, have, count: 2, .. } if repo == "lab" && have == &vec![1])),
@@ -2944,14 +2873,6 @@ runs-on = false
                 .iter()
                 .any(|x| matches!(x, Step::Remove { instance, .. } if instance == "lab.1"))
         );
-        // an older host: the organization's runners wait for its update
-        let p = plan_host(&f, &f.hosts[0], &s, Some(&rel((0, 12, 0))));
-        assert!(
-            !p.steps
-                .iter()
-                .any(|x| matches!(x, Step::Add { repo, .. } if repo == "lab"))
-        );
-        assert!(p.notes.iter().any(|n| n.contains("organization runners")));
         // settings of a repository of an organization served as a whole: refused
         let mut f = parse("[hosts.a]\nserve = [\"lab\"]\n[repos.\"lab/model\"]\nruns-on = false\n")
             .unwrap();
@@ -2989,8 +2910,8 @@ runs-on = false
             &[("acme.paper-2026.1", "acme/paper-2026")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
         );
-        s.version = Some("runyard 0.18.0 (abc)".into());
-        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 18, 0))));
+        s.records[0].direct = false;
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
         assert_eq!(
             p.steps,
             vec![Step::Switch {
@@ -3004,14 +2925,8 @@ runs-on = false
         assert!(describe(&p.steps[0]).contains("keeps the actions/runner version"));
         // already switched: as declared
         s.records[0].direct = true;
-        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 18, 0))));
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
         assert!(p.steps.is_empty(), "{:?}", p.steps);
-        // a host before 0.18 cannot: it is updated first, the sync after the update switches
-        s.records[0].direct = false;
-        s.version = Some("runyard 0.17.1 (abc)".into());
-        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 18, 0))));
-        assert_eq!(p.steps.len(), 1, "{:?}", p.steps);
-        assert!(matches!(p.steps[0], Step::Update { .. }));
         // what the host reports
         let st = parse_state(
             "RUNYARD-VERSION runyard 0.18.0 (abc)\nRUNYARD-RECORD acme.paper-2026.1\n{\"url\": \"https://github.com/acme/paper-2026\", \"start\": \"direct\"}\nRUNYARD-CONF\n",
@@ -3123,12 +3038,11 @@ runs-on = false
     #[test]
     fn an_older_host_is_updated_last() {
         let f = fleet(FILE);
-        let mut s = state(
+        let s = state(
             &[("gone-1", "acme/gone")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
         );
-        s.version = Some("runyard 0.10.0 (abc)".into());
-        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 10, 1))));
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 1))));
         assert!(
             matches!(p.steps.last(), Some(Step::Update { .. })),
             "{:?}",
@@ -3139,18 +3053,8 @@ runs-on = false
             "{:?}",
             p.steps
         );
-        let q = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 10, 0))));
+        let q = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
         assert!(!q.steps.iter().any(|x| matches!(x, Step::Update { .. })));
-        // a host that names runners the old way is only updated; the next sync renames them
-        s.version = Some("runyard 0.9.0 (abc)".into());
-        let r = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 10, 0))));
-        assert_eq!(r.steps.len(), 1, "{:?}", r.steps);
-        assert!(matches!(r.steps.first(), Some(Step::Update { .. })));
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("renamed after the update"))
-        );
     }
 
     #[test]
@@ -3293,11 +3197,31 @@ runs-on = false
             e.contains("[hosts.a] version: '0.20' names no build"),
             "{e}"
         );
+        assert_eq!(pin_of("0.20.0"), Some(Build::Release("v0.20.0".into())));
         assert_eq!(pin_of("v0.20.0"), Some(Build::Release("v0.20.0".into())));
         assert!(matches!(
             pin_of("dev@0123456789abcdef0123456789abcdef01234567"),
             Some(Build::Dev(_))
         ));
+        // a commit as `update --dev` takes it: its first 12 digits or more
+        assert_eq!(
+            pin_of("dev@0123456789AB"),
+            Some(Build::Dev("0123456789ab".into()))
+        );
+        assert_eq!(pin_of("dev@0123456789a"), None);
+        assert_eq!(pin_of("dev@0123456789ag"), None);
+        // a release with its v is taken, and the file is to say it without
+        let w = parse("[hosts.a]\nversion = \"v0.20.0\"\n").unwrap();
+        assert_eq!(
+            w.warnings,
+            vec!["[hosts.a] version: write \"0.20.0\" (runyard names a release without its v)"]
+        );
+        assert!(
+            parse("[hosts.a]\nversion = \"0.20.0\"\n")
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3360,8 +3284,9 @@ runs-on = false
         assert!(dev.new_enough());
         assert!(!s.new_enough());
         assert_eq!(s.program(), "runyard");
-        let t = parse_state("RUNYARD-VERSION runyard 0.8.0 (abc)\nRUNYARD-CONF\n");
+        let t = parse_state("RUNYARD-VERSION runyard 0.20.0 (abc)\nRUNYARD-CONF\n");
         assert!(t.new_enough());
+        assert!(!parse_state("RUNYARD-VERSION runyard 0.19.3 (abc)\nRUNYARD-CONF\n").new_enough());
         assert_eq!(t.program(), "runyard");
         assert!(parse_state("RUNYARD-VERSION none\n").version.is_none());
         let u = parse_state(
