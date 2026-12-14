@@ -1594,7 +1594,8 @@ esac"#,
         "{out}"
     );
     // runyard-master's look at queued jobs is shown; a token GitHub refuses is a warning
-    let demand = f.root().join("run/runyard-seats/demand.json");
+    let demand = f.root().join("run/runyard-scout/demand.json");
+    fs::create_dir_all(demand.parent().unwrap()).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

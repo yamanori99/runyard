@@ -57,7 +57,8 @@ pub fn set(owner: &str, token_file: Option<&Path>) -> Result<i32, String> {
         dir.display()
     ));
     let bad = check(owner)?;
-    crate::host::say("runyard: runyard-master uses it at its next look (within a minute)");
+    reload_scout();
+    crate::host::say("runyard: runyard-scout uses it from its next look (within a minute)");
     Ok(if bad { 1 } else { 0 })
 }
 
@@ -130,6 +131,14 @@ fn check(owner: &str) -> Result<bool, String> {
     Ok(bad)
 }
 
+/// runyard-scout gets the tokens as credentials when it starts (LoadCredential=): a restart hands
+/// it the tokens as they are now. Not started if it is not running.
+fn reload_scout() {
+    if !crate::host::testing() {
+        let _ = crate::sys::capture("systemctl", &["try-restart", "runyard-scout.service"]);
+    }
+}
+
 pub fn remove(owner: &str) -> Result<i32, String> {
     if !demand::valid_owner(owner) {
         return Err(format!("not a GitHub user or organization name: {owner}"));
@@ -139,6 +148,7 @@ pub fn remove(owner: &str) -> Result<i32, String> {
     let _ = fs::remove_file(demand::expiry_dir().join(owner));
     match fs::remove_file(&f) {
         Ok(()) => {
+            reload_scout();
             crate::host::say(&format!(
                 "runyard: removed the read token for {owner}; seats go by turns for its repositories' runners"
             ));

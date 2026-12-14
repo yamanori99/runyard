@@ -638,11 +638,11 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
     };
     let mut chk = check_unit_active("runyard-master.service", name);
     if chk.level == Level::Ok {
-        let d = crate::host::master::demand::load(&host.p("/run/runyard-seats/demand.json"));
+        let d = crate::host::master::demand::load(&host.p("/run/runyard-scout/demand.json"));
         let (how, problem) = crate::host::master::demand::summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
-            crate::host::master::demand::load_started(&host.p("/run/runyard-seats/scout.started")),
+            crate::host::master::demand::load_started(&host.p("/run/runyard-scout/scout.started")),
         );
         chk.detail = format!(
             "at most {limit} runners online (one per job that may run); runyard-master.service active; seats go {how}"
@@ -658,7 +658,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             chk.detail = format!("{}; {u}", chk.detail);
         }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
-            &host.p("/var/lib/runyard/token-expiry"),
+            &host.p("/run/runyard-scout/token-expiry"),
             crate::host::master::demand::now_epoch(),
         ) {
             chk.level = Level::Warn;
@@ -675,7 +675,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             chk.level = Level::Fail;
             chk.detail = format!("{}; {o}", chk.detail);
         }
-        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-seats/stuck"));
+        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-scout/stuck"));
         if let Some(s) = crate::host::master::stuck::summary(&stuck) {
             if chk.level == Level::Ok {
                 chk.level = Level::Warn;
@@ -775,7 +775,7 @@ fn check_job_network(conf: &sys::Conf) -> Check {
         State::Unknown => c(
             Level::Warn,
             "job network",
-            "not checked since boot, so no runner goes online yet; runyard-master checks it (sudo runyard host network-check does it now)",
+            "not checked since boot, so no runner goes online yet; runyard-netcheck checks it within a minute (sudo runyard host network-check does it now)",
         ),
     }
 }

@@ -238,11 +238,11 @@ fn state_file() -> PathBuf {
     super::seats::dir().join("network")
 }
 
-/// A check older than this counts as none (runyard-scout checks every 10 minutes, and at once
-/// after one that failed).
+/// A check older than this counts as none (runyard-netcheck checks every 10 minutes, and within
+/// a minute after one that failed).
 pub const STALE_SECS: u64 = 900;
 
-/// What the last check found, if it is recent: an older one (runyard-scout not running) is
+/// What the last check found, if it is recent: an older one (runyard-netcheck not running) is
 /// Unknown, and runners stay offline (fail-closed).
 pub fn state() -> State {
     let f = state_file();
@@ -391,6 +391,32 @@ fn said(o: &sys::Out) -> String {
     format!("{} {}", o.stdout.trim(), o.stderr.trim())
         .trim()
         .replace('\n', "; ")
+}
+
+/// `host network-check --when-due` (runyard-netcheck.timer, every minute): check after boot, 10
+/// minutes after a check that passed (subnets change with DHCP and Wi-Fi), and at once after one
+/// that failed (a network that comes up late should not keep CI off long), or one an older
+/// release left. Not while an update or OS maintenance runs. A change is said in the journal.
+pub fn when_due(p: &Paths, out: &mut dyn crate::host::Out) -> i32 {
+    let before = state();
+    let age = fs::metadata(state_file())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| d.as_secs_f64());
+    let poll = crate::host::secs_or("RUNYARD_NETWORK_POLL", 600.0);
+    if (before == State::Ok && age.is_some_and(|a| a < poll)) || super::maintenance(p) {
+        return 0;
+    }
+    let after = check(p, out);
+    if before != after {
+        match &after {
+            State::Ok => out.line("network: jobs reach the internet, not the LAN (checked)"),
+            State::Fail(e) => out.line(&format!("network: {e}")),
+            State::Unknown => {}
+        }
+    }
+    0
 }
 
 /// `host network-check`: write the lists (reloading systemd if they changed), try them out in a

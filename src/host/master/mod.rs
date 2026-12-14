@@ -596,8 +596,8 @@ fn alive() {
 /// - runyard-master is the only one that starts runners on standby. If it is not running (it
 ///   failed past its restarts, or was stopped and the host is not in maintenance), runners on
 ///   standby would stay offline: it is started again, and the journal says so.
-/// - runyard-scout: without it the demand and the network check grow old, and runyard-master
-///   falls back to turns and, later, keeps runners offline. It is started again too.
+/// - runyard-scout: without it the demand grows old, and runyard-master falls back to turns. It
+///   is started again too.
 /// - runyard-observe: without it runyard-master gives no seat. It is started again too.
 pub fn revive(p: &Paths, out: &mut dyn Out) {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
