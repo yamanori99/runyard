@@ -562,7 +562,7 @@ then sudo runyard {}; else sudo runyard {}; fi",
 /// `runyard <args>` on a host, laid out here (a host of before writes its own lines; they are
 /// shown as they are).
 fn relayed(host: &str, args: &[String], rp: &mut crate::report::Report) -> Result<i32, String> {
-    let mut relay = crate::report::Relay::default();
+    let mut relay = crate::report::Relay::over_ssh();
     let st = Interactive::ssh(host, &events_cmd(args)).each_piece(|b| relay.feed(rp, b))?;
     relay.end(rp);
     Ok(st.code().unwrap_or(1))

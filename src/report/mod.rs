@@ -150,6 +150,8 @@ pub struct Report<'a> {
     held: Vec<Event>,
     /// A section was written: the next heading has a blank line before it.
     started: bool,
+    /// Lines end in CR LF: `ssh -t` holds the terminal raw, where a bare LF only moves down.
+    crlf: bool,
 }
 
 impl<'a> Report<'a> {
@@ -187,6 +189,7 @@ impl<'a> Report<'a> {
             out,
             held: vec![],
             started: false,
+            crlf: false,
         }
     }
 
@@ -270,7 +273,7 @@ impl<'a> Report<'a> {
             return;
         }
         let text = self.lay_out(&held);
-        let _ = self.out.write_all(text.as_bytes());
+        let _ = self.out.write_all(&self.ends(text.as_bytes()));
         let _ = self.out.flush();
     }
 
@@ -503,10 +506,22 @@ impl<'a> Report<'a> {
 #[derive(Default)]
 pub struct Relay {
     rest: Vec<u8>,
+    /// What is relayed comes from `ssh -t`, which holds the terminal raw (no CR at a LF).
+    raw_terminal: bool,
 }
 
 impl Relay {
+    /// For the output of `ssh -t`: it holds your terminal raw when its input is one.
+    pub fn over_ssh() -> Relay {
+        Relay {
+            raw_terminal: std::io::IsTerminal::is_terminal(&std::io::stdin()),
+            ..Relay::default()
+        }
+    }
+
     pub fn feed(&mut self, rp: &mut Report, bytes: &[u8]) {
+        // ssh -t holds your terminal raw while it runs
+        rp.crlf = self.raw_terminal;
         self.rest.extend_from_slice(bytes);
         while let Some(i) = self.rest.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.rest.drain(..=i).collect();
@@ -527,6 +542,7 @@ impl Relay {
             self.line(rp, &rest);
         }
         rp.flush();
+        rp.crlf = false;
     }
 
     fn line(&mut self, rp: &mut Report, line: &[u8]) {
@@ -553,9 +569,27 @@ impl Relay {
 }
 
 impl Report<'_> {
+    /// `bytes` with each bare LF made CR LF while [`Report::crlf`] holds.
+    fn ends(&self, bytes: &[u8]) -> Vec<u8> {
+        if !self.crlf {
+            return bytes.to_vec();
+        }
+        let mut v = Vec::with_capacity(bytes.len() + 8);
+        let mut prev = 0u8;
+        for &b in bytes {
+            if b == b'\n' && prev != b'\r' {
+                v.push(b'\r');
+            }
+            v.push(b);
+            prev = b;
+        }
+        v
+    }
+
     /// Bytes written as they are (after what is held).
     pub fn raw(&mut self, bytes: &[u8]) {
-        let _ = self.out.write_all(bytes);
+        let bytes = self.ends(bytes);
+        let _ = self.out.write_all(&bytes);
         let _ = self.out.flush();
     }
 }
@@ -790,6 +824,41 @@ mod tests {
         assert_eq!(
             String::from_utf8(buf).unwrap(),
             "[sudo] password for hostadmin: \nsync started on host-a (2 steps)\n  ✓ config set a 1\n  ✗ add o/r\n      cannot register\n"
+        );
+    }
+
+    #[test]
+    fn over_ssh_t_each_line_ends_in_cr_lf_for_the_raw_terminal() {
+        let mut buf: Vec<u8> = vec![];
+        {
+            let mut r = Report::new(
+                Form::Human { verbose: false },
+                Style {
+                    color: false,
+                    unicode: true,
+                },
+                0,
+                Box::new(&mut buf),
+            );
+            let mut relay = Relay {
+                raw_terminal: true,
+                ..Relay::default()
+            };
+            // the prompt, the CR LF after the password, then an event
+            for piece in [
+                "[sudo: authenticate] Password: ".as_bytes(),
+                b"\r\n",
+                b"{\"event\":\"ok\",\"text\":\"installed\"}\r\n",
+            ] {
+                relay.feed(&mut r, piece);
+            }
+            relay.end(&mut r);
+            // after ssh: plain LF again
+            r.raw(b"done\n");
+        }
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "[sudo: authenticate] Password: \r\n  \u{2713} installed\r\ndone\n"
         );
     }
 

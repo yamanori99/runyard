@@ -142,6 +142,9 @@ pub struct Wanted {
     pub pinned: bool,
     /// The version of a development build, from the title GitHub gives it.
     pub title: Option<String>,
+    /// The default branch's commit this development build stands in for, and why: "8314bd0
+    /// (its build ended: failure)".
+    pub instead: Option<String>,
 }
 
 impl Wanted {
@@ -151,6 +154,7 @@ impl Wanted {
             version: Some(semver::Version::parse(tag.trim_start_matches('v')).ok()?),
             pinned,
             title: None,
+            instead: None,
         })
     }
 }
@@ -935,6 +939,8 @@ pub fn triple_of(w: &str) -> Option<(u64, u64, u64)> {
 struct Newest {
     release: Option<Result<String, String>>,
     dev: Option<Result<(String, Option<String>), String>>,
+    /// The default branch's commit the newest development build stands in for, and why.
+    instead: Option<String>,
 }
 
 impl Newest {
@@ -950,6 +956,7 @@ impl Newest {
                 version: None,
                 pinned: true,
                 title: None,
+                instead: None,
             }),
             Want::Pin(Build::Release(t)) => {
                 Wanted::release(t, true).ok_or_else(|| format!("'{t}' is no version"))
@@ -973,6 +980,7 @@ impl Newest {
                     version: None,
                     pinned: false,
                     title,
+                    instead: self.instead.clone(),
                 })
             }
         }
@@ -1125,7 +1133,13 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
             Move::Up | Move::Down => steps.push(Step::Update {
                 from: v.to_string(),
                 to: w.build.clone(),
-                name: crate::builds::shown(&w.build, w.title.as_deref()),
+                name: match &w.instead {
+                    Some(i) => format!(
+                        "{}, not {i}",
+                        crate::builds::shown(&w.build, w.title.as_deref())
+                    ),
+                    None => crate::builds::shown(&w.build, w.title.as_deref()),
+                },
                 down: move_to(v, w) == Move::Down,
             }),
             Move::Newer => notes.push(format!(
@@ -1642,8 +1656,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
     // the newest of what is on the default branch, for this machine and the hosts on dev
+    let mut instead = None;
     if !crate::builds::is_release_build() || fleet.hosts.iter().any(|h| h.want == Want::Dev) {
-        crate::builds::wait_for_main_dev(&mut |s| {
+        instead = crate::builds::wait_for_main_dev(&mut |s| {
             rp.aside(s);
             rp.flush();
         });
@@ -1773,7 +1788,10 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let mut code = 0;
     let mut live: Vec<Live> = vec![];
     let mut unreached: Vec<String> = vec![];
-    let mut newest = Newest::default();
+    let mut newest = Newest {
+        instead,
+        ..Newest::default()
+    };
     for h in chosen(&fleet, o) {
         match read_state(&h.name) {
             Ok(state) => {
@@ -2443,7 +2461,7 @@ fn start_host(
     };
     // laid out here when the host says it as events; a sudo prompt comes through as it is
     let status = if l.state.events && (install.is_empty() || l.state.install_events) {
-        let mut relay = crate::report::Relay::default();
+        let mut relay = crate::report::Relay::over_ssh();
         let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
         relay.end(rp);
         st
@@ -2474,7 +2492,7 @@ fn follow_sync(
         return Interactive::ssh(host, &cmd).status();
     }
     let cmd = format!("{} host sync-follow --events", s.program());
-    let mut relay = crate::report::Relay::default();
+    let mut relay = crate::report::Relay::over_ssh();
     let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
     relay.end(rp);
     Ok(st)
@@ -3223,6 +3241,7 @@ runs-on = false
             version: None,
             pinned: false,
             title: None,
+            instead: None,
         };
         s.version = Some("runyard 0.23.0-DEV (0123456, dev build)".into());
         assert_eq!(update(&plan_host(&f, &f.hosts[1], &s, Some(&dev))), None);
@@ -3230,6 +3249,17 @@ runs-on = false
         assert_eq!(
             update(&plan_host(&f, &f.hosts[1], &s, Some(&dev))),
             Some((format!("dev@{c}"), false))
+        );
+        // standing in for the default branch's commit that has none: the plan says so
+        let instead = Wanted {
+            title: Some("v0.22.0-DEV.49".into()),
+            instead: Some("8314bd0 (its build ended: failure)".into()),
+            ..dev.clone()
+        };
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&instead));
+        assert_eq!(
+            describe(p.steps.last().unwrap()),
+            "update    0.22.0 (abc1234) -> 0.22.0-DEV.49 (0123456), not 8314bd0 (its build ended: failure) (after the running jobs)"
         );
         // the same version: nothing; no answer about the newest build: nothing either
         assert_eq!(

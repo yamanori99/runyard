@@ -188,8 +188,8 @@ pub enum MainDev {
     Published,
     /// Its checks or its build still run: its commit, and the seconds since they began.
     Pending { commit: String, since: u64 },
-    /// They ended without one (a check failed): its commit.
-    NotMade { commit: String },
+    /// They ended without one: its commit, and how (`Lint failed`, `its build was cancelled`).
+    NotMade { commit: String, why: String },
 }
 
 /// [`MainDev`] from the default branch's newest commit and the workflow runs of that commit
@@ -213,9 +213,13 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
         })
         .unwrap_or_default();
     let commit = head.to_string();
+    // a cancelled run (a job that found no machine in time) is likely run again: wait for it
     let running = runs
         .iter()
-        .filter(|r| r.get("status").and_then(|s| s.as_str()) != Some("completed"))
+        .filter(|r| {
+            r.get("status").and_then(|s| s.as_str()) != Some("completed")
+                || r.get("conclusion").and_then(|c| c.as_str()) == Some("cancelled")
+        })
         .filter_map(|r| r.get("created_at").and_then(|c| c.as_str()))
         // 2026-12-14T05:45:24Z
         .filter_map(|c| {
@@ -241,7 +245,24 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
             MainDev::Pending { commit, since: 0 }
         }
         None if runs.is_empty() => MainDev::Pending { commit, since: 0 },
-        None => MainDev::NotMade { commit },
+        None => MainDev::NotMade {
+            commit,
+            why: why_not_made(&runs),
+        },
+    }
+}
+
+/// How the runs of a commit ended without a development build, in words.
+fn why_not_made(runs: &[&serde_json::Value]) -> String {
+    let ended = |name: &str| {
+        runs.iter()
+            .find(|r| r.get("name").and_then(|n| n.as_str()) == Some(name))
+            .and_then(|r| r.get("conclusion").and_then(|c| c.as_str()))
+    };
+    match (ended("Lint"), ended("Development build")) {
+        (_, Some(c)) if c != "success" => format!("its build ended: {c}"),
+        (Some(c), _) if c != "success" => format!("its checks ended: {c}"),
+        _ => "no build was made for it".into(),
     }
 }
 
@@ -264,19 +285,20 @@ fn main_dev(published: &str) -> MainDev {
 /// When the default branch has a commit whose development build is still being made, wait for it
 /// (at most 15 minutes; Ctrl-C ends the wait), saying so: this machine and the hosts are then on
 /// what is on the default branch, not one build behind. A build that was not made is said, and
-/// the newest published one is used.
-pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) {
+/// the newest published one is used, and returned: which commit it stands in for, and why.
+pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
     const MOST: u64 = 15 * 60;
     if base().0.starts_with("file://") {
-        return;
+        return None;
     }
     let start = std::time::Instant::now();
     let mut said = false;
+    let mut waiting_for: String;
     let _guard = CtrlC::catch();
     loop {
         // a build published meanwhile is the newest now
         let Ok((published, _)) = latest_dev() else {
-            return;
+            return None;
         };
         let using = published
             .trim_start_matches("dev-")
@@ -288,16 +310,17 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) {
                 if said {
                     say("its development build is published");
                 }
-                return;
+                return None;
             }
-            MainDev::NotMade { commit } => {
+            MainDev::NotMade { commit, why } => {
                 say(&format!(
-                    "the default branch is at {}, which has no development build (its checks failed, or it needed none); using {using}",
+                    "the default branch is at {}, which has no development build ({why}); using {using}",
                     short(&commit)
                 ));
-                return;
+                return Some(format!("{} ({why})", short(&commit)));
             }
             MainDev::Pending { commit, since } => {
+                waiting_for = short(&commit).to_string();
                 if !said {
                     said = true;
                     say(&format!(
@@ -310,12 +333,12 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) {
         }
         if start.elapsed().as_secs() >= MOST {
             say(&format!("not ready after 15 min; using {using}"));
-            return;
+            return Some(format!("{waiting_for} (its build was not ready in 15 min)"));
         }
         for _ in 0..150 {
             if CtrlC::caught() {
                 say(&format!("not waiting any more; using {using}"));
-                return;
+                return Some(format!("{waiting_for} (its build was not waited for)"));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -944,7 +967,8 @@ mod tests {
         assert_eq!(
             main_dev_of(head, &runs(failed), "dev-3f547efa2b75", now),
             MainDev::NotMade {
-                commit: head.into()
+                commit: head.into(),
+                why: "its checks ended: failure".into()
             }
         );
         // the build ended without publishing
@@ -955,9 +979,27 @@ mod tests {
         assert_eq!(
             main_dev_of(head, &runs(built), "dev-3f547efa2b75", now),
             MainDev::NotMade {
-                commit: head.into()
+                commit: head.into(),
+                why: "its build ended: failure".into()
             }
         );
+        // the build was cancelled (a job that found no machine): it is likely run again
+        let cancelled = serde_json::json!([
+            { "name": "Lint", "status": "completed", "conclusion": "success", "created_at": "1970-01-12T13:44:40Z" },
+            { "name": "Development build", "status": "completed", "conclusion": "cancelled", "created_at": "1970-01-12T13:44:40Z" }
+        ]);
+        assert!(matches!(
+            main_dev_of(head, &runs(cancelled), "dev-3f547efa2b75", now),
+            MainDev::Pending { .. }
+        ));
+        let again = serde_json::json!([
+            { "name": "Lint", "status": "completed", "conclusion": "success", "created_at": "1970-01-12T13:44:40Z" },
+            { "name": "Development build", "status": "queued", "created_at": "1970-01-12T13:44:40Z" }
+        ]);
+        assert!(matches!(
+            main_dev_of(head, &runs(again), "dev-3f547efa2b75", now),
+            MainDev::Pending { .. }
+        ));
     }
 
     #[test]
