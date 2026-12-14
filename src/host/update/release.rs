@@ -12,7 +12,7 @@
 //! older releases name scripts too, so hooks/ and maintenance/ hold one-line scripts that exec the
 //! program of the release in use, so a rollback keeps every path the runners and timers use.
 
-use crate::host::{Paths, embedded, mkdir_mode, write_atomic};
+use crate::host::{Paths, embedded, manifest, mkdir_mode, write_atomic};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -163,6 +163,7 @@ pub fn stage(p: &Paths, bin: &Path, commit: &str) -> Result<String, String> {
         )
         .map_err(|e| e.to_string())?;
         fs::write(stage.join("commit"), format!("{commit}\n")).map_err(|e| e.to_string())?;
+        crate::host::manifest::stage(&stage)?;
         // The staged program must run here (a truncated copy, a build for another machine).
         let v = Command::new(stage.join("bin/runyard"))
             .arg("--version")
@@ -311,8 +312,10 @@ pub fn install_cli(p: &Paths, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Make `id` current: program, hooks, maintenance entry points and drop-ins together.
-pub fn switch(p: &Paths, id: &str) -> Result<(), String> {
+/// Make `id` current: program, hooks, maintenance entry points, units and drop-ins together.
+/// What the release before placed and `id` does not is turned off and removed (manifest.rs); a
+/// line for each. The caller runs daemon-reload.
+pub fn switch(p: &Paths, id: &str) -> Result<Vec<String>, String> {
     if !p.opt.join("releases").join(id).join("hooks").is_dir() {
         return Err(format!("release: {id} does not exist"));
     }
@@ -320,45 +323,63 @@ pub fn switch(p: &Paths, id: &str) -> Result<(), String> {
     if dir.join("maintenance/runyard-master.sh").exists() {
         check_links(&dir).map_err(|e| format!("release: {e}"))?;
     }
-    if let Some(prev) = current(p)
-        && prev != id
-    {
+    let before = current(p).filter(|b| b != id);
+    if let Some(prev) = &before {
         fs::write(
             p.opt.join("releases").join(id).join("previous"),
             format!("{prev}\n"),
         )
         .map_err(|e| e.to_string())?;
     }
+    manifest::install_units(p, id)?;
     point(p, id)?;
     link_dir(p, "hooks")?;
     link_dir(p, "maintenance")?;
     apply_dropins(p, id)?;
     install_cli(p, id)?;
-    Ok(())
+    Ok(retire(p, before.as_deref(), id))
 }
 
-/// Return to the release before the current one; its id.
-pub fn rollback(p: &Paths) -> Result<String, String> {
+/// What release `from` placed and `to` does not, turned off and removed; a line for each.
+/// Nothing when either has no manifest (a release from before manifests).
+fn retire(p: &Paths, from: Option<&str>, to: &str) -> Vec<String> {
+    match (
+        from.and_then(|f| manifest::of_release(p, f)),
+        manifest::of_release(p, to),
+    ) {
+        (Some(a), Some(b)) => manifest::retire(p, &a, &b),
+        _ => vec![],
+    }
+}
+
+/// Return to the release before the current one, with its units; its id, and a line for each
+/// unit or file the release left had placed and that one has not (removed). The caller runs
+/// daemon-reload.
+pub fn rollback(p: &Paths) -> Result<(String, Vec<String>), String> {
     let cur = current(p).ok_or("release: no current release")?;
     let prev = previous(p, Some(&cur)).ok_or("release: no previous release")?;
     if !p.opt.join("releases").join(&prev).join("hooks").is_dir() {
         return Err(format!("release: previous release {prev} is gone"));
     }
+    manifest::install_units(p, &prev)?;
     point(p, &prev)?;
     apply_dropins(p, &prev)?;
     install_cli(p, &prev)?;
-    Ok(prev)
+    let said = retire(p, Some(&cur), &prev);
+    Ok((prev, said))
 }
 
-/// Delete old releases; keep the newest `keep`, the current one and the one before it.
-pub fn prune(p: &Paths) {
+/// Delete old releases; keep the newest `keep`, the current one and the one before it. What
+/// only the deleted releases kept in runyard's directories goes with them (manifest.rs); a line
+/// for each.
+pub fn prune(p: &Paths) -> Vec<String> {
     let keep = crate::host::test_env("RUNYARD_RELEASES_KEEP")
         .and_then(|v| v.parse().ok())
         .unwrap_or(3usize);
     let cur = current(p);
     let prev = previous(p, None);
     let Ok(rd) = fs::read_dir(p.opt.join("releases")) else {
-        return;
+        return vec![];
     };
     let mut all: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = vec![];
     for e in rd.flatten() {
@@ -378,10 +399,18 @@ pub fn prune(p: &Paths) {
         }
     }
     all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    let mut kept = vec![];
+    let mut dropped = vec![];
     for (i, (_, name, path)) in all.iter().enumerate() {
         if i < keep || Some(name) == cur.as_ref() || Some(name) == prev.as_ref() {
+            kept.push(manifest::of_release(p, name));
             continue;
+        }
+        // a release without a manifest leaves nothing known to collect
+        if let Some(m) = manifest::of_release(p, name) {
+            dropped.push(m);
         }
         let _ = fs::remove_dir_all(path);
     }
+    manifest::collect(p, &kept, &dropped)
 }

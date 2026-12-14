@@ -958,10 +958,21 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                     };
                     release::stage(&p, &exe, &commit).map(|id| crate::out::data(&id))
                 }
-                ReleaseCmd::Switch { id } => release::switch(&p, &id),
-                ReleaseCmd::Rollback => release::rollback(&p).map(|id| crate::out::data(&id)),
+                ReleaseCmd::Switch { id } => release::switch(&p, &id).map(|said| {
+                    for l in said {
+                        crate::host::say(&l);
+                    }
+                }),
+                ReleaseCmd::Rollback => release::rollback(&p).map(|(id, said)| {
+                    for l in said {
+                        crate::host::say(&l);
+                    }
+                    crate::out::data(&id);
+                }),
                 ReleaseCmd::Prune => {
-                    release::prune(&p);
+                    for l in release::prune(&p) {
+                        crate::out::data(&l);
+                    }
                     Ok(())
                 }
                 ReleaseCmd::Current => release::current(&p)

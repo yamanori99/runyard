@@ -15,6 +15,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- Each release carries a manifest of what it places on a host. An update removes what the release before placed and the new one no longer does (a unit is turned off first), a rollback puts back the units of the release it returns to, and state the kept releases no longer use is removed when its last release is pruned; settings and tokens in /etc/runyard are never removed. `doctor` reports anything in runyard's places that no release placed (check "placed files") and leaves it alone. Hosts updated from a release before this one get their first manifest with the update; what is left from before is reported, not removed.
 - `doctor` checks that runyard-master, runyard-observe and runyard-scout run and that runyard-observe's look is fresh (a failure each); after an update, the host waits for all of them before it checks it, and takes the update back when one does not come up (before: runyard-master only).
 
 - Breaking: hosts on releases before 0.21.0 are no longer taken over: a version takes over hosts from the minor release before it (`cargo xtask release next-dev minor` raises it with each minor, and a test holds it there). `sync` and the update stop for an older host (before: `sync` from 0.8.0); it is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 and the units kept for a rollback to 0.20 are gone.
