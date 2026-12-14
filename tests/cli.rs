@@ -1682,7 +1682,7 @@ fn sync_without_apply_only_shows_the_plan() {
     }
     assert!(
         out.contains(&format!(
-            "host-a | {} (abcdef1)\n",
+            "host-a  {} (abcdef1)\n",
             env!("CARGO_PKG_VERSION")
         )),
         "{out}"

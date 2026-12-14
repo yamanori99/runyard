@@ -1,12 +1,11 @@
 ---
-source: src/report.rs
-assertion_line: 502
+source: src/report/mod.rs
 expression: "shown(&plan_of_one_host(), false, 100)"
 ---
-sync · ~/.config/runyard/fleet.toml
+sync  ~/.config/runyard/fleet.toml
   ! rename it: git mv fleet.toml runyard.toml, commit, push (fleet.toml is read until 0.23)
 
-host-a · 0.22.0-DEV.7 (483e2cd)
+host-a  0.22.0-DEV.7 (483e2cd)
   settings: labels=lab, channel=dev
   ✓ 3 repositories, 4 runners each
   update  0.22.0-DEV.7 (483e2cd) -> 0.22.0-DEV.10 (e574e50) (after the running jobs)

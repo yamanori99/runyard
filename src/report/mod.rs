@@ -309,11 +309,11 @@ impl<'a> Report<'a> {
                         lines.push(String::new());
                     }
                     self.started = true;
-                    let t = match detail {
-                        Some(d) => format!("{title}{}{d}", st.sep()),
-                        None => title.clone(),
-                    };
-                    lines.push(st.bold(&t));
+                    // the title in bold, what it is about two spaces after it in plain type
+                    lines.push(match detail {
+                        Some(d) => format!("{}  {d}", st.bold(title)),
+                        None => st.bold(title),
+                    });
                 }
                 Event::Settings { settings } if verbose => {
                     if settings.is_empty() {

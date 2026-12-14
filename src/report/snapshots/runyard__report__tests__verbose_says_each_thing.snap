@@ -1,12 +1,11 @@
 ---
-source: src/report.rs
-assertion_line: 507
+source: src/report/mod.rs
 expression: "shown(&plan_of_one_host(), true, 0)"
 ---
-sync · ~/.config/runyard/fleet.toml
+sync  ~/.config/runyard/fleet.toml
   ! rename it: git mv fleet.toml runyard.toml, commit, push (fleet.toml is read until 0.23)
 
-host-a · 0.22.0-DEV.7 (483e2cd)
+host-a  0.22.0-DEV.7 (483e2cd)
   settings that differ from runyard's defaults:
     labels = lab (default runyard; [defaults.config])
     channel = dev (default release; [hosts.host-a] channel)

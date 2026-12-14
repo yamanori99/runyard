@@ -10,6 +10,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 - `sync` manages hosts from 0.20.0, the oldest a new version takes over (before: 0.8.0); an older host is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 are gone.
 - A release is named X.Y.Z everywhere: `update --release 0.21.1` (`v0.21.1` is still taken), and a declaration's `version = "v0.21.1"` is taken with a note to write `"0.21.1"`. `version = "dev@<commit>"` takes the commit's first 12 digits or more, as `update --dev <commit>` does.
+- Output has no `·` (nor `|` in place of it): a heading is the title in bold and its subject two spaces after it (`host-a  runyard doctor`), and a runner's folded checks are joined by commas.
 - The help names the exit codes (0 done, 1 found wrong, 2 could not run, 3 not now), and says what `--host` means for `sync`.
 - Breaking: the declaration is `runyard.toml` (was `fleet.toml`) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`); the old names are read until 0.23, with a note. `sync --follow` is `sync --watch`, and `sync --apply` is gone (`sync` asks after the plan; `--yes` does not ask).
 - Breaking: `[[repo]]` tables are gone from the declaration: `serve` names the repositories of each host (`[defaults] serve` for the hosts without their own), and `[repos."owner/repo"]` sets `labels` and `runs-on`. A file with `[[repo]]` stops `sync` with the lines to write in its place.

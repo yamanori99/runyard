@@ -100,7 +100,4 @@ impl Style {
     pub fn red(&self, s: &str) -> String {
         self.paint("31", s)
     }
-    pub fn sep(&self) -> &'static str {
-        if self.unicode { " · " } else { " | " }
-    }
 }
