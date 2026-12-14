@@ -542,12 +542,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     } else {
         return Err(format!("the network check did not pass:\n{out}\n{lists}"));
     }
-    // a failure left by an older release (as after an update): runyard-netcheck, once started,
+    // a failure left by an older release (as after an update): runyard-probe, once started,
     // must not keep it for its 10 minutes
     if c.enforced {
         must("echo 'fail left by an older release' > /run/runyard-seats/network")?;
     }
-    // runyard-master and runyard-observe, from the test build; runyard-scout and runyard-netcheck
+    // runyard-master and runyard-observe, from the test build; runyard-scout and runyard-probe
     // are the real units with a drop-in that runs the test build (scout talks to the stand-in
     // GitHub), so that scout runs as the user systemd makes for it, with the tokens as credentials
     // (the test build in a place that user can read, and outside /usr and /opt: test mode)
@@ -568,12 +568,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let netcheck_env = if c.enforced {
         ""
     } else {
-        // where the lists do not hold, the state was set by hand above: keep runyard-netcheck
+        // where the lists do not hold, the state was set by hand above: keep runyard-probe
         // from checking again during the test
         " RUNYARD_NETWORK_POLL=86400"
     };
     must(&format!(
-        "install -D -m 755 /root/runyard /var/lib/runyard-test/runyard && {}{}{}printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-observe.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-netcheck.timer runyard-scout.service runyard-observe.service runyard-master.service",
+        "install -D -m 755 /root/runyard /var/lib/runyard-test/runyard && {}{}{}printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-observe.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-probe.timer runyard-scout.service runyard-observe.service runyard-master.service",
         real(
             "runyard-scout.service",
             include_str!("../../host/systemd/runyard-scout.service"),
@@ -582,25 +582,25 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             ),
         ),
         real(
-            "runyard-netcheck.service",
-            include_str!("../../host/systemd/runyard-netcheck.service"),
+            "runyard-probe.service",
+            include_str!("../../host/systemd/runyard-probe.service"),
             &format!(
                 "ExecStart=/root/runyard host network-check --when-due\nEnvironment=RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none{netcheck_env}\n"
             ),
         ),
         real(
-            "runyard-netcheck.timer",
-            include_str!("../../host/systemd/runyard-netcheck.timer"),
+            "runyard-probe.timer",
+            include_str!("../../host/systemd/runyard-probe.timer"),
             "",
         ),
         unit("master", "RUNYARD_SEAT_DWELL=5"),
         unit("observe", ""),
     ))?;
     if c.enforced {
-        wait_for("runyard-netcheck checks the network again", 30, &mut || {
+        wait_for("runyard-probe checks the network again", 30, &mut || {
             Ok(must("cat /run/runyard-seats/network")?.starts_with("ok"))
         })?;
-        c.ok("runyard-netcheck (root, every minute) checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
+        c.ok("runyard-probe (root, every minute) checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
     }
     // runyard-scout runs as a user of its own, not root, with no capabilities, and writes only
     // its own directory

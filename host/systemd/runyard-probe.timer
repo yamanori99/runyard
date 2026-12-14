@@ -1,5 +1,5 @@
 [Unit]
-Description=runyard-netcheck: what jobs may reach, after boot and every minute when due
+Description=runyard-probe: what jobs may reach, after boot and every minute when due
 
 [Timer]
 OnBootSec=0

@@ -10,7 +10,7 @@
 //! systemd hands it, writes only its directory, and has no capabilities. What it needs from the
 //! host it reads: the settings, the runner records, the units' states, and the name of each
 //! running job, which runyard-observe writes (job_sizes::name_file). What jobs may reach is
-//! checked by root (runyard-netcheck, network.rs).
+//! checked by root (runyard-probe, network.rs).
 
 use crate::host::master::{self, demand, seats};
 use crate::host::{Out, Paths};

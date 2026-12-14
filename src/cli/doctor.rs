@@ -796,7 +796,7 @@ fn check_job_network(conf: &sys::Conf) -> Check {
         State::Unknown => c(
             Level::Warn,
             "job network",
-            "not checked since boot, so no runner goes online yet; runyard-netcheck checks it within a minute (sudo runyard host network-check does it now)",
+            "not checked since boot, so no runner goes online yet; runyard-probe checks it within a minute (sudo runyard host network-check does it now)",
         ),
     }
 }

@@ -33,12 +33,12 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-observe.service"),
     ),
     (
-        "runyard-netcheck.service",
-        include_str!("../../host/systemd/runyard-netcheck.service"),
+        "runyard-probe.service",
+        include_str!("../../host/systemd/runyard-probe.service"),
     ),
     (
-        "runyard-netcheck.timer",
-        include_str!("../../host/systemd/runyard-netcheck.timer"),
+        "runyard-probe.timer",
+        include_str!("../../host/systemd/runyard-probe.timer"),
     ),
     (
         "runyard-cleanup.service",
@@ -94,7 +94,7 @@ pub const UNITS: &[(&str, &str)] = &[
 pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-cleanup.timer", "runyard-cleanup.sh"),
     ("runyard-clock.timer", "runyard-clock.sh"),
-    ("runyard-netcheck.timer", "runyard-netcheck.sh"),
+    ("runyard-probe.timer", "runyard-probe.sh"),
     ("runyard-wreck.timer", "runyard-wreck.sh"),
     ("runyard-os-update.timer", "runyard-os-update.sh"),
     ("runyard-runner-update.timer", "runyard-runner-update.sh"),
