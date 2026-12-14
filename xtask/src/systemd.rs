@@ -438,6 +438,11 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     must(
         "for t in $(systemctl list-unit-files 'runyard-*.timer' --no-legend | cut -d' ' -f1); do systemctl stop $t; systemctl disable -q $t 2>/dev/null; done; true",
     )?;
+    // the clock check before the runners' first start: in a container NTP never syncs, so it
+    // falls back to GitHub's time after 30 s, which every runner start would wait for
+    must(
+        "mkdir -p /etc/systemd/system/runyard-clock-boot.service.d && printf '[Service]\\nExecStart=\\nExecStart=/bin/true\\n' > /etc/systemd/system/runyard-clock-boot.service.d/zz-test.conf && systemctl daemon-reload",
+    )?;
     let template = must("cat /etc/systemd/system/runyard-runner@.service")?;
     if !template.contains("ExecCondition=+/opt/runyard/current/bin/runyard host seat-check %n") {
         return Err(format!(
@@ -1030,7 +1035,96 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     direct(&mut c)?;
     organization(&mut c, mock)?;
     supervised(&mut c)?;
+    placed(&mut c)?;
     Ok(c)
+}
+
+/// The manifest: everything runyard placed after all of the above is known to its release, a
+/// unit and a file that the release before placed and the next does not are removed by the
+/// switch and put back by a rollback, and what no release placed is reported, never removed.
+fn placed(c: &mut Check) -> R<()> {
+    let line = |doctor: &str| {
+        doctor
+            .lines()
+            .find(|l| l.contains("] placed files"))
+            .unwrap_or("")
+            .to_string()
+    };
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    let l = line(&doctor);
+    if !l.starts_with("[OK") {
+        return Err(format!(
+            "runyard's places hold what no release placed (or doctor does not check them):\n{doctor}"
+        ));
+    }
+    c.ok("after every check above, everything in runyard's places belongs to the release in use (doctor: placed files)");
+    // the release in use pretends it placed a timer of its own and a file the next one drops
+    let cur = must("readlink /opt/runyard/current | xargs basename")?
+        .trim()
+        .to_string();
+    must(&format!(
+        "cd /opt/runyard/releases/{cur} && python3 - <<'PY'
+import json
+m = json.load(open('manifest.json'))
+m['units'].append('runyard-gone.timer')
+m['files'].append('/etc/modprobe.d/runyard-gone.conf')
+json.dump(m, open('manifest.json', 'w'))
+PY
+printf '[Timer]\\nOnCalendar=yearly\\nUnit=runyard-cleanup.service\\n[Install]\\nWantedBy=timers.target\\n' > units/runyard-gone.timer
+cp units/runyard-gone.timer /etc/systemd/system/ && echo x > /etc/modprobe.d/runyard-gone.conf
+systemctl daemon-reload && systemctl enable -q --now runyard-gone.timer"
+    ))?;
+    let id = must("/root/runyard host release stage 2222222 | tail -1")?;
+    let id = id.trim().rsplit(' ').next().unwrap_or("").to_string();
+    let (ok, out) = sh(&format!(
+        "/root/runyard host release switch {id} 2>&1; systemctl daemon-reload"
+    ))?;
+    let (unit_left, _) = sh("test -e /etc/systemd/system/runyard-gone.timer")?;
+    let (file_left, _) = sh("test -e /etc/modprobe.d/runyard-gone.conf")?;
+    let (active, _) = sh("systemctl is-active -q runyard-gone.timer")?;
+    if !ok || unit_left || file_left || active || !out.contains("removed runyard-gone.timer") {
+        return Err(format!(
+            "the switch left what only the release before placed:\n{out}\nunit {unit_left}, file {file_left}, active {active}"
+        ));
+    }
+    c.ok("a switch turns off and removes a unit and a file that the release before placed and the new one does not");
+    let (ok, out) = sh("/root/runyard host release rollback 2>&1")?;
+    let (back, _) = sh("test -e /etc/systemd/system/runyard-gone.timer")?;
+    if !ok || !back {
+        return Err(format!(
+            "a rollback did not put back the units of the release it went back to:\n{out}"
+        ));
+    }
+    let (ok, out) = sh(&format!(
+        "/root/runyard host release switch {id} 2>&1; systemctl daemon-reload"
+    ))?;
+    let (unit_left, _) = sh("test -e /etc/systemd/system/runyard-gone.timer")?;
+    if !ok || unit_left {
+        return Err(format!("the switch again left runyard-gone.timer:\n{out}"));
+    }
+    c.ok("a rollback puts back the units of the release it returns to, and the next switch removes them again");
+    // what no release placed: reported by doctor, left in place
+    must(
+        "touch /var/lib/runyard/leftover && cp /etc/systemd/system/runyard-cleanup.timer /etc/systemd/system/runyard-stray.timer",
+    )?;
+    let (_, doctor) = sh("runyard doctor --plain --offline")?;
+    let l = line(&doctor);
+    let (kept, _) =
+        sh("test -e /var/lib/runyard/leftover && test -e /etc/systemd/system/runyard-stray.timer")?;
+    if !l.starts_with("[WARN")
+        || !l.contains("/var/lib/runyard/leftover")
+        || !l.contains("/etc/systemd/system/runyard-stray.timer")
+        || !kept
+    {
+        return Err(format!(
+            "doctor did not report what no release placed, or it was removed:\n{doctor}"
+        ));
+    }
+    must("rm -f /var/lib/runyard/leftover /etc/systemd/system/runyard-stray.timer")?;
+    c.ok(
+        "doctor reports what no release placed in runyard's places as unknown and leaves it alone",
+    );
+    Ok(())
 }
 
 /// runyard-update (`host supervise`): the version in use runs the new one's bootstrap and checks
