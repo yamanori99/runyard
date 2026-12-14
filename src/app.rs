@@ -392,8 +392,7 @@ enum HostCmd {
         allowed: Vec<std::net::IpAddr>,
     },
     /// runyard-runner-update.timer: install a new actions/runner on idle runners that start
-    /// directly (a canary first). (runner-follow: its name before 0.21.)
-    #[command(alias = "runner-follow")]
+    /// directly (a canary first).
     RunnerUpdate {
         /// GitHub's answer for the latest release, from a file (tests).
         #[arg(long)]

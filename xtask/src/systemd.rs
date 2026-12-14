@@ -456,7 +456,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     must(
         "cp /etc/runyard/runyard.conf /root/conf.before && echo RUNYARD_FOLLOW=nightly >> /etc/runyard/runyard.conf",
     )?;
-    let (ok, out) = sh("/root/runyard host check-upgrade --from 0.20.0; echo rc=$?")?;
+    let (ok, out) = sh("/root/runyard host check-upgrade --from 0.21.0; echo rc=$?")?;
     let after = must("cat /etc/runyard/runyard.conf")?;
     if !ok
         || !out.contains("rc=3")

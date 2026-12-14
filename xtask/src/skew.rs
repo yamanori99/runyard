@@ -58,7 +58,7 @@ impl From {
 }
 
 /// The oldest release a new version takes over, as src/host/update/upgrade.rs declares it
-/// (`pub const OLDEST_FROM: (u64, u64, u64) = (0, 20, 0);`).
+/// (`pub const OLDEST_FROM: (u64, u64, u64) = (0, 21, 0);`).
 fn oldest_from(root: &Path) -> R<semver::Version> {
     let f = root.join("src/host/update/upgrade.rs");
     let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;

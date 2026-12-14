@@ -2066,7 +2066,14 @@ fn sync_offers_a_newer_runyard_for_this_machine_first() {
 #[test]
 fn sync_updates_a_host_before_host_install_the_way_it_was() {
     let f = Fake::new("sync-old-update");
-    fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
+    // a development build of 0.21 from before `host install`: the oldest a sync takes over
+    fake_sync(
+        &f,
+        &SYNC_STATE.replace(
+            "runyard 0.8.0",
+            "runyard 0.21.0-DEV.60 (abc1234, dev build)",
+        ),
+    );
     f.published_dev();
     let c = head();
     // the host runs the build after the update

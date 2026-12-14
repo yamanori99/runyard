@@ -90,22 +90,6 @@ pub const TIMERS: &[(&str, &str)] = &[
     ("runyard-observe.service", "runyard-observe.sh"),
 ];
 
-/// The units 0.21 renamed (runyard-runner-follow became runyard-runner-update): (file name,
-/// contents, the entry point it runs). An update removes them; `host rollback` to a release from before writes them
-/// back.
-pub const RENAMED_021_UNITS: &[(&str, &str, &str)] = &[
-    (
-        "runyard-runner-follow.service",
-        include_str!("../../host/systemd/legacy/runyard-runner-follow.service"),
-        "runyard-runner-follow.sh",
-    ),
-    (
-        "runyard-runner-follow.timer",
-        include_str!("../../host/systemd/legacy/runyard-runner-follow.timer"),
-        "runyard-runner-follow.sh",
-    ),
-];
-
 /// The packages of packages.txt (comments and blank lines removed).
 pub fn packages() -> Vec<&'static str> {
     PACKAGES
