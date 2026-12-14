@@ -1,6 +1,6 @@
 //! Builds of runyard on GitHub: a release (tag vX.Y.Z), or a development build of the default
 //! branch (a pre-release `dev-<commit, 12 digits>`, published by .github/workflows/dev.yml after
-//! each successful CI of `main`, which keeps the 10 newest; GitHub's "latest release"
+//! each successful CI of `main`, which keeps the 3 newest; GitHub's "latest release"
 //! never names a pre-release). Find one, download a platform's archive
 //! with SHA256SUMS, and check it before anything uses it. An archive is accepted only if (1) its
 //! SHA-256 matches SHA256SUMS of the same release, (2) its build provenance verifies with

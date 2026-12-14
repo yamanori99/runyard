@@ -169,7 +169,7 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
-      - name: Publish dev-<commit> and keep the 10 newest development builds
+      - name: Publish dev-<commit> and keep the 3 newest development builds
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.check.outputs.commit }}
@@ -198,17 +198,17 @@ jobs:
               "runyard update --dev ${short}" \
               '```' \
               "" \
-              "The newest development build: \`runyard update --dev\`. Back to the latest release: \`runyard update\`. The 10 newest development builds are kept; older ones are deleted.")"
+              "The newest development build: \`runyard update --dev\`. Back to the latest release: \`runyard update\`. The 3 newest development builds are kept; older ones are deleted.")"
             # a draft with every asset, then published: a published release is immutable
             gh release create "${tag}" dist/*.tar.gz dist/SHA256SUMS --repo "${repo}" \
               --draft --prerelease --latest=false --target "${COMMIT}" \
               --title "${VERSION}" --notes "${notes}"
             gh release edit "${tag}" --repo "${repo}" --draft=false --prerelease --latest=false
           fi
-          # the 10 newest development builds stay (a build can be named: runyard update --dev
+          # the 3 newest development builds stay (a build can be named: runyard update --dev
           # <commit>); the older ones go, with their tags. GitHub lists the newest first.
           gh api "repos/${repo}/releases?per_page=100" --jq '.[] | select(.prerelease) | .tag_name' \
-            | grep -E '^dev-[0-9a-f]{12}$' | tail -n +11 | while read -r old; do
+            | grep -E '^dev-[0-9a-f]{12}$' | tail -n +4 | while read -r old; do
               gh release delete "${old}" --repo "${repo}" --yes --cleanup-tag
             done || true
           echo "published the development build of ${COMMIT:0:7} as ${tag}"

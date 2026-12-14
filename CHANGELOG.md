@@ -24,7 +24,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
-- The notes of a release begin with the command that installs it (`runyard update --release vX.Y.Z`), and those of a development build with the one that installs that build: `runyard update --dev <commit>` (new: its first 12 digits or more). The 10 newest development builds are kept (before, only the newest).
+- The notes of a release begin with the command that installs it (`runyard update --release vX.Y.Z`), and those of a development build with the one that installs that build: `runyard update --dev <commit>` (new: its first 12 digits or more). The 3 newest development builds are kept (before, only the newest).
 - `sync` does all of it: when the configuration repository is only behind origin (nothing of its own), sync brings it forward (fast-forward) and says so; a newer runyard for this machine (on the line it is on: release or development) is planned first, installed after a yes (or with `--yes`), and the sync goes on with it.
 - When the default branch has a commit whose development build is still being made, `sync` and `update --dev` wait for it (at most 15 minutes; Ctrl-C uses the newest published one) and say so, instead of installing the build before it.
 - `sync --verbose` and `update --verbose` show what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.
