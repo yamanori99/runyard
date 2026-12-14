@@ -52,8 +52,12 @@ struct FileDecl {
     defaults: HostDecl,
     #[serde(default)]
     hosts: BTreeMap<String, HostDecl>,
+    /// removed in 0.22 ([[repo]]): read only to say what to write instead
     #[serde(default)]
-    repo: Vec<RepoDecl>,
+    repo: Vec<toml::Value>,
+    /// settings of one repository ("owner/repo"); which hosts serve it is said by serve
+    #[serde(default)]
+    repos: BTreeMap<String, RepoDecl>,
     /// repositories never served, even when an owner's look finds them
     #[serde(default)]
     exclude: Vec<String>,
@@ -76,10 +80,6 @@ struct HostDecl {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RepoDecl {
-    name: String,
-    hosts: Option<Vec<String>>,
-    count: Option<u32>,
-    instance: Option<String>,
     labels: Option<String>,
     runs_on: Option<bool>,
 }
@@ -87,7 +87,10 @@ struct RepoDecl {
 /// The declaration, checked.
 pub struct Fleet {
     pub hosts: Vec<HostSpec>,
+    /// What serve gives, once expanded (`Fleet::expand`).
     pub repos: Vec<RepoSpec>,
+    /// [repos."owner/repo"] of the declaration, by lowercase owner/repo.
+    pub settings: BTreeMap<String, RepoSettings>,
     /// owner/repo never served (lowercase).
     pub exclude: BTreeSet<String>,
     /// What was accepted but deserves a change in the file.
@@ -95,6 +98,13 @@ pub struct Fleet {
     /// Whether each repository's README carries the keep-private badge (owner/repo, lower
     /// case), as sync found; a repository it could not read is missing.
     pub badges: BTreeMap<String, bool>,
+}
+
+/// The settings a declaration gives one repository.
+pub struct RepoSettings {
+    pub full: String,
+    pub labels: Option<String>,
+    pub runs_on: bool,
 }
 
 pub struct HostSpec {
@@ -196,10 +206,6 @@ pub struct RepoSpec {
     pub base: String,
     pub labels: Option<String>,
     pub runs_on: bool,
-    /// [[repo]] named its hosts (serve does not change them).
-    pub hosts_given: bool,
-    /// Why an owner's look found it, if it did.
-    pub found: Option<String>,
     /// For an organization served as a whole: the repositories its runner group selects.
     pub group: Vec<crate::cli::discover::Found>,
 }
@@ -253,23 +259,79 @@ fn at_lines(v: &[usize]) -> String {
     }
 }
 
+/// What to write in place of [[repo]] (removed in 0.22): the repositories in serve, and what a
+/// table set besides its name in [repos."owner/repo"].
+fn repo_tables_removed(text: &str, tables: &[toml::Value]) -> String {
+    let lines: Vec<usize> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim() == "[[repo]]")
+        .map(|(i, _)| i + 1)
+        .collect();
+    let mut everywhere: Vec<String> = vec![];
+    let mut on_hosts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut settings: Vec<String> = vec![];
+    for t in tables {
+        let name = t
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("owner/repo");
+        let quoted = format!("\"{name}\"");
+        match t.get("hosts").and_then(|v| v.as_array()) {
+            Some(hs) => {
+                for h in hs.iter().filter_map(|h| h.as_str()) {
+                    on_hosts
+                        .entry(h.to_string())
+                        .or_default()
+                        .push(quoted.clone());
+                }
+            }
+            None => everywhere.push(quoted.clone()),
+        }
+        let mut set: Vec<String> = vec![];
+        if let Some(l) = t.get("labels").and_then(|v| v.as_str()) {
+            set.push(format!("labels = \"{l}\""));
+        }
+        if let Some(r) = t.get("runs-on").and_then(|v| v.as_bool()) {
+            set.push(format!("runs-on = {r}"));
+        }
+        if !set.is_empty() {
+            settings.push(format!("[repos.{quoted}] {}", set.join(", ")));
+        }
+    }
+    let mut write: Vec<String> = vec![];
+    if !everywhere.is_empty() {
+        write.push(format!("[defaults] serve = [{}]", everywhere.join(", ")));
+    }
+    for (h, rs) in &on_hosts {
+        write.push(format!("[hosts.{h}] serve = [{}]", rs.join(", ")));
+    }
+    write.extend(settings);
+    if !everywhere.is_empty() {
+        write.push(
+            "(a host with a serve of its own does not take [defaults] serve: add them there too)"
+                .into(),
+        );
+    }
+    format!(
+        "{}: [[repo]] was removed in 0.22: a host's serve names its repositories. In place of these tables, write:\n{}",
+        at_lines(&lines),
+        write
+            .iter()
+            .map(|w| format!("  {w}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
 /// Read and check a declaration. A setting that runyard no longer has stops it, with the lines
 /// to delete: one that is quietly ignored would leave the file saying what does not happen.
 pub fn parse(text: &str) -> Result<Fleet, String> {
     let f: FileDecl = toml::from_str(text).map_err(|e| e.to_string())?;
     let warnings: Vec<String> = vec![];
     let mut removed: Vec<String> = vec![];
-    if f.repo.iter().any(|r| r.count.is_some()) {
-        removed.push(format!(
-            "{}: `count` was removed in 0.21: a repository gets as many runners as the host has seats (max-concurrent-jobs); delete the line",
-            at_lines(&lines_setting(text, "count"))
-        ));
-    }
-    if f.repo.iter().any(|r| r.instance.is_some()) {
-        removed.push(format!(
-            "{}: `instance` was removed in 0.10: runners are named after their repository; delete the line",
-            at_lines(&lines_setting(text, "instance"))
-        ));
+    if !f.repo.is_empty() {
+        removed.push(repo_tables_removed(text, &f.repo));
     }
     for c in std::iter::once(&f.defaults.config).chain(f.hosts.values().map(|h| &h.config)) {
         for k in c.keys() {
@@ -396,39 +458,13 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             want,
         });
     }
-    let mut repos: Vec<RepoSpec> = vec![];
-    for r in &f.repo {
-        let target = Target::parse(&r.name, false).map_err(|_| {
-            format!(
-                "[[repo]] name '{}': give <owner>/<repo> (sync declares repositories, not organizations)",
-                r.name
-            )
-        })?;
-        let full = match &target {
-            Target::Repo { owner, repo } => format!("{owner}/{repo}"),
-            Target::Org { org } => org.clone(),
+    let mut settings: BTreeMap<String, RepoSettings> = BTreeMap::new();
+    for (name, r) in &f.repos {
+        let at = format!("[repos.\"{name}\"]");
+        let full = match Target::parse(name, false) {
+            Ok(Target::Repo { owner, repo }) => format!("{owner}/{repo}"),
+            _ => return Err(format!("{at}: give <owner>/<repo>")),
         };
-        if repos.iter().any(|x| x.full.eq_ignore_ascii_case(&full)) {
-            return Err(format!("{full} is declared twice"));
-        }
-        let rhosts = match &r.hosts {
-            Some(v) => {
-                for h in v {
-                    if !f.hosts.contains_key(h) {
-                        return Err(format!(
-                            "{full}: host '{h}' has no [hosts.{h}] table in the file"
-                        ));
-                    }
-                }
-                let set: BTreeSet<&String> = v.iter().collect();
-                if set.len() != v.len() {
-                    return Err(format!("{full}: a host is listed twice"));
-                }
-                v.clone()
-            }
-            None => f.hosts.keys().cloned().collect(),
-        };
-        let base = target::key_base(&target);
         if let Some(l) = &r.labels
             && (l.is_empty()
                 || !l
@@ -436,20 +472,21 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
                     .all(|c| c.is_ascii_alphanumeric() || "_.,-".contains(c)))
         {
             return Err(format!(
-                "{full}: labels must be comma-separated labels of [A-Za-z0-9_.-]"
+                "{at}: labels must be comma-separated labels of [A-Za-z0-9_.-]"
             ));
         }
-        repos.push(RepoSpec {
-            target,
-            full,
-            hosts: rhosts,
-            base,
-            labels: r.labels.clone(),
-            runs_on: r.runs_on.unwrap_or(true),
-            hosts_given: r.hosts.is_some(),
-            found: None,
-            group: vec![],
-        });
+        let key = full.to_ascii_lowercase();
+        if settings.contains_key(&key) {
+            return Err(format!("{at}: {full} is declared twice"));
+        }
+        settings.insert(
+            key,
+            RepoSettings {
+                full,
+                labels: r.labels.clone(),
+                runs_on: r.runs_on.unwrap_or(true),
+            },
+        );
     }
     let mut exclude = BTreeSet::new();
     for e in &f.exclude {
@@ -460,8 +497,8 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             _ => return Err(format!("exclude: '{e}' is not <owner>/<repo>")),
         }
     }
-    let named: Vec<&String> = repos
-        .iter()
+    let named: Vec<&String> = settings
+        .values()
         .map(|r| &r.full)
         .chain(hosts.iter().flat_map(|h| {
             h.serve.iter().filter_map(|s| match s {
@@ -478,7 +515,8 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
     }
     Ok(Fleet {
         hosts,
-        repos,
+        repos: vec![],
+        settings,
         exclude,
         warnings,
         badges: BTreeMap::new(),
@@ -515,8 +553,7 @@ impl Fleet {
     }
 
     /// Turn serve into repositories per host, with what the owners' looks found (lowercase owner
-    /// -> repositories). A [[repo]] without hosts goes to the hosts that serve it, or to every
-    /// host when none does (as before serve existed).
+    /// -> repositories), with the settings [repos."owner/repo"] gives them.
     pub fn expand(
         &mut self,
         found: &BTreeMap<String, Vec<crate::cli::discover::Found>>,
@@ -548,12 +585,6 @@ impl Fleet {
                         hosts: vec![],
                         labels: None,
                         runs_on: true,
-                        hosts_given: false,
-                        found: Some(format!(
-                            "organization: its runner group {} selects {} repositories",
-                            crate::orggroup::GROUP,
-                            group.len()
-                        )),
                         group,
                     }
                 });
@@ -561,68 +592,64 @@ impl Fleet {
             }
         }
         for spec in org_specs.values() {
-            for r in &self.repos {
+            for r in self.settings.values() {
                 let owner = r.full.split('/').next().unwrap_or("");
                 if owner.eq_ignore_ascii_case(&spec.full) {
                     return Err(format!(
-                        "{} is declared by [[repo]] while the organization {} is served as a whole; keep one of them",
+                        "[repos.\"{}\"]: the organization {} is served as a whole, its runners are the organization's; give the settings no repository of it",
                         r.full, spec.full
                     ));
                 }
             }
         }
-        // owner/repo (lowercase) -> (owner/repo, hosts, why found)
-        let mut serving: BTreeMap<String, (String, Vec<String>, Option<String>)> = BTreeMap::new();
+        // owner/repo (lowercase) -> (owner/repo, hosts)
+        let mut serving: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
         for h in &self.hosts {
             for s in &h.serve {
-                let list: Vec<(String, Option<String>)> = match s {
-                    Serve::Repo(r) => vec![(r.clone(), None)],
+                let list: Vec<String> = match s {
+                    Serve::Repo(r) => vec![r.clone()],
                     Serve::Owner(o) if orgs.contains(&o.to_ascii_lowercase()) => vec![],
                     Serve::Owner(o) => found
                         .get(&o.to_ascii_lowercase())
                         .into_iter()
                         .flatten()
                         .filter(|f| !self.exclude.contains(&f.full.to_ascii_lowercase()))
-                        .map(|f| (f.full.clone(), Some(f.why.clone())))
+                        .map(|f| f.full.clone())
                         .collect(),
                 };
-                for (full, why) in list {
+                for full in list {
                     let e = serving
                         .entry(full.to_ascii_lowercase())
-                        .or_insert_with(|| (full.clone(), vec![], None));
+                        .or_insert_with(|| (full.clone(), vec![]));
                     if !e.1.contains(&h.name) {
                         e.1.push(h.name.clone());
                     }
-                    if e.2.is_none() {
-                        e.2 = why;
-                    }
                 }
             }
         }
-        for r in &mut self.repos {
-            if let Some((_, hosts, why)) = serving.remove(&r.full.to_ascii_lowercase()) {
-                if !r.hosts_given {
-                    r.hosts = hosts;
-                }
-                r.found = why;
-            }
-        }
-        for (_, (full, hosts, why)) in serving {
+        for (key, (full, hosts)) in serving {
             let Ok(target) = Target::parse(&full, false) else {
                 continue;
             };
             let base = target::key_base(&target);
+            let set = self.settings.get(&key);
             self.repos.push(RepoSpec {
                 target,
                 full,
                 hosts,
                 base,
-                labels: None,
-                runs_on: true,
-                hosts_given: false,
-                found: why,
+                labels: set.and_then(|x| x.labels.clone()),
+                runs_on: set.is_none_or(|x| x.runs_on),
                 group: vec![],
             });
+        }
+        for (key, r) in &self.settings {
+            if !self.repos.iter().any(|x| x.full.eq_ignore_ascii_case(key)) {
+                self.warnings.push(format!(
+                    "[repos.\"{}\"]: no host serves it, so its settings do nothing",
+                    r.full
+                ));
+            }
         }
         self.repos.extend(org_specs.into_values());
         Ok(())
@@ -1640,9 +1667,6 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             );
         }
     }
-    for w in &fleet.warnings {
-        rp.warn(w);
-    }
     // the newest of what is on the default branch, for this machine and the hosts on dev
     if !crate::builds::is_release_build() || fleet.hosts.iter().any(|h| h.want == Want::Dev) {
         crate::builds::wait_for_main_dev(&mut |s| {
@@ -1711,6 +1735,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 file.display()
             )),
         ));
+    }
+    for w in &fleet.warnings {
+        rp.warn(w);
     }
 
     // Every declared repository must be private (or internal) and visible to gh: a typo must not
@@ -2508,18 +2535,22 @@ mod tests {
     const FILE: &str = r#"
 [hosts.host-a]
 config = { max-concurrent-jobs = 3, min-free-gib = 20 }
+serve = ["acme/BetaRun-dev", "acme/paper-2026"]
 
 [hosts.host-b]
 config = { max-concurrent-jobs = 1 }
+serve = ["acme/paper-2026"]
 
-[[repo]]
-name = "acme/BetaRun-dev"
-hosts = ["host-a"]
-
-[[repo]]
-name = "acme/paper-2026"
+[repos."acme/paper-2026"]
 runs-on = false
 "#;
+
+    /// A declaration read and expanded, with no owner looked through.
+    fn fleet(text: &str) -> Fleet {
+        let mut f = parse(text).unwrap();
+        f.expand(&BTreeMap::new(), &BTreeSet::new()).unwrap();
+        f
+    }
 
     fn state(records: &[(&str, &str)], conf: &str) -> HostState {
         HostState {
@@ -2539,7 +2570,7 @@ runs-on = false
 
     #[test]
     fn jobs_warn_where_the_readme_lacks_the_keep_private_badge() {
-        let mut f = parse(FILE).unwrap();
+        let mut f = fleet(FILE);
         let a = &f.hosts[0];
         let mut st = state(&[], "");
         // a host whose runyard does not know the warning gets no step
@@ -2587,7 +2618,7 @@ runs-on = false
 
     #[test]
     fn parses_and_checks() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         assert_eq!(f.hosts.len(), 2);
         assert_eq!(f.repos[0].base, "acme.BetaRun-dev");
         assert!(f.warnings.is_empty(), "{:?}", f.warnings);
@@ -2596,18 +2627,15 @@ runs-on = false
         assert!(!f.repos[1].runs_on);
         assert_eq!(f.hosts[0].config.len(), 2);
         for (bad, why) in [
-            ("[[repo]]\nname = \"acme/x\"\n", "no [hosts"),
+            ("[repos.\"acme/x\"]\n", "no [hosts"),
+            ("[hosts.a]\n[repos.acme]\n", "give <owner>/<repo>"),
             (
-                "[hosts.a]\n[[repo]]\nname = \"acme\"\n",
-                "not organizations",
-            ),
-            (
-                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\nhosts = [\"b\"]\n",
-                "no [hosts.b]",
-            ),
-            (
-                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\n[[repo]]\nname = \"ACME/X\"\n",
+                "[hosts.a]\n[repos.\"acme/x\"]\n[repos.\"ACME/X\"]\n",
                 "twice",
+            ),
+            (
+                "[hosts.a]\n[repos.\"acme/x\"]\nlabels = \"a b\"\n",
+                "comma-separated",
             ),
             (
                 "[hosts.a]\nconfig = { max-concurrent-jobs = 99 }\n",
@@ -2615,7 +2643,7 @@ runs-on = false
             ),
             ("[hosts.a]\nconfig = { nope = 1 }\n", "unknown setting"),
             (
-                "[hosts.a]\n[[repo]]\nname = \"acme/x\"\ncolour = 1\n",
+                "[hosts.a]\n[repos.\"acme/x\"]\ncolour = 1\n",
                 "unknown field",
             ),
             ("[hosts.\"-x\"]\n", "invalid host"),
@@ -2636,15 +2664,11 @@ serve = ["acme"]
 [hosts.host-b]
 serve = ["acme", "beta/tool"]
 [hosts.host-c]
-serve = ["beta/tool"]
-[[repo]]
-name = "acme/paper"
+serve = ["beta/tool", "acme/pinned"]
+[repos."acme/paper"]
 labels = "gpu"
-[[repo]]
-name = "acme/pinned"
-hosts = ["host-c"]
-[[repo]]
-name = "other/old"
+[repos."other/old"]
+runs-on = false
 "#;
         let mut f = parse(text).unwrap();
         assert_eq!(f.owners(), ["acme".to_string()].into_iter().collect());
@@ -2652,7 +2676,7 @@ name = "other/old"
         let mut found = BTreeMap::new();
         found.insert(
             "acme".to_string(),
-            ["acme/paper", "acme/new", "acme/skip", "acme/pinned"]
+            ["acme/paper", "acme/new", "acme/skip"]
                 .iter()
                 .map(|r| Found {
                     full: r.to_string(),
@@ -2669,13 +2693,18 @@ name = "other/old"
                 .map(|x| x.hosts.clone())
                 .unwrap_or_default()
         };
-        // a [[repo]] keeps its settings and goes where it is served
+        let spec = |r: &str| f.repos.iter().find(|x| x.full == r).unwrap();
+        // [repos] gives settings to a repository where it is served
         assert_eq!(hosts("acme/paper"), vec!["host-a", "host-b"]);
-        assert_eq!(f.repos[0].found.as_deref(), Some("ci.yml"));
-        // hosts named in [[repo]] stay
+        assert_eq!(spec("acme/paper").labels.as_deref(), Some("gpu"));
+        assert!(spec("acme/new").labels.is_none() && spec("acme/new").runs_on);
         assert_eq!(hosts("acme/pinned"), vec!["host-c"]);
-        // a [[repo]] that nothing serves goes everywhere, as before
-        assert_eq!(hosts("other/old"), vec!["host-a", "host-b", "host-c"]);
+        // settings of a repository that nothing serves: said, and nothing else
+        assert!(f.repos.iter().all(|r| r.full != "other/old"));
+        assert_eq!(
+            f.warnings,
+            vec!["[repos.\"other/old\"]: no host serves it, so its settings do nothing"]
+        );
         assert_eq!(hosts("acme/new"), vec!["host-a", "host-b"]);
         assert_eq!(hosts("beta/tool"), vec!["host-b", "host-c"]);
         assert!(f.repos.iter().all(|r| r.full != "acme/skip"));
@@ -2711,15 +2740,18 @@ name = "other/old"
             "{e}"
         );
         let e = parse(
-            "[hosts.a]\n\n[[repo]]\nname = \"acme/x\"\ncount = 3\n\n[[repo]]\nname = \"acme/y\"\n  count = 3\ninstance = \"y\"\n",
+            "[hosts.a]\n\n[[repo]]\nname = \"acme/x\"\ncount = 3\n\n[[repo]]\nname = \"acme/y\"\nhosts = [\"a\"]\nlabels = \"gpu\"\nruns-on = false\n",
         )
         .err()
         .unwrap_or_default();
-        assert!(
-            e.contains("lines 5, 9: `count` was removed in 0.21: a repository gets as many runners as the host has seats"),
-            "{e}"
+        assert_eq!(
+            e,
+            "lines 3, 7: [[repo]] was removed in 0.22: a host's serve names its repositories. In place of these tables, write:\n  \
+             [defaults] serve = [\"acme/x\"]\n  \
+             [hosts.a] serve = [\"acme/y\"]\n  \
+             [repos.\"acme/y\"] labels = \"gpu\", runs-on = false\n  \
+             (a host with a serve of its own does not take [defaults] serve: add them there too)"
         );
-        assert!(e.contains("line 10: `instance` was removed in 0.10"), "{e}");
         assert_eq!(
             lines_setting("labels = \"a\"\nconfig = { x = 1, labels=2 }\n", "labels"),
             vec![1, 2]
@@ -2753,7 +2785,7 @@ name = "other/old"
 
     #[test]
     fn plans_config_removals_and_adds_in_order() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let mut s = state(
             &[
                 ("acme.BetaRun-dev.1", "acme/BetaRun-dev"),
@@ -2818,7 +2850,7 @@ name = "other/old"
 
     #[test]
     fn a_host_too_old_to_keep_unreplaced_runners_gets_no_replacing_removal() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let mut s = state(
             &[("old-alpha", "acme/BetaRun-dev"), ("gone-1", "acme/gone")],
             "RUNYARD_MAX_CONCURRENT_JOBS=3\n",
@@ -2854,7 +2886,7 @@ name = "other/old"
 
     #[test]
     fn a_host_as_declared_has_no_steps_and_org_records_are_left_alone() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let s = state(
             &[("acme.paper-2026.1", "acme/paper-2026"), ("shared", "acme")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
@@ -2920,16 +2952,16 @@ name = "other/old"
                 .any(|x| matches!(x, Step::Add { repo, .. } if repo == "lab"))
         );
         assert!(p.notes.iter().any(|n| n.contains("organization runners")));
-        // [[repo]] of a repository of an organization served as a whole: refused
-        let mut f =
-            parse("[hosts.a]\nserve = [\"lab\"]\n[[repo]]\nname = \"lab/model\"\n").unwrap();
+        // settings of a repository of an organization served as a whole: refused
+        let mut f = parse("[hosts.a]\nserve = [\"lab\"]\n[repos.\"lab/model\"]\nruns-on = false\n")
+            .unwrap();
         let e = f.expand(&found, &orgs).err().unwrap_or_default();
-        assert!(e.contains("keep one of them"), "{e}");
+        assert!(e.contains("served as a whole"), "{e}");
     }
 
     #[test]
     fn extra_members_are_scaled_down_by_add() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let s = state(
             &[
                 ("acme.paper-2026.1", "acme/paper-2026"),
@@ -2952,7 +2984,7 @@ name = "other/old"
 
     #[test]
     fn runners_that_update_themselves_are_registered_again() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let mut s = state(
             &[("acme.paper-2026.1", "acme/paper-2026")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
@@ -3025,31 +3057,29 @@ name = "other/old"
 
     #[test]
     fn ci_runs_on_names_the_labels_of_the_hosts() {
-        let f = parse("[hosts.a]\n\n[[repo]]\nname = \"acme/x\"\n").unwrap();
+        let f = fleet("[hosts.a]\nserve = [\"acme/x\"]\n");
         assert_eq!(
             runs_on_of(&f, &f.repos[0]),
             Ok(r#"["self-hosted","Linux","X64","runyard"]"#.to_string())
         );
-        let f = parse(
-            "[defaults]\nconfig = { labels = \"lab\" }\n\n[hosts.a]\n\n[hosts.b]\n\n[[repo]]\nname = \"acme/x\"\n",
-        )
-        .unwrap();
+        let f = fleet(
+            "[defaults]\nconfig = { labels = \"lab\" }\nserve = [\"acme/x\"]\n\n[hosts.a]\n\n[hosts.b]\n",
+        );
         assert_eq!(
             runs_on_of(&f, &f.repos[0]),
             Ok(r#"["self-hosted","Linux","X64","lab"]"#.to_string())
         );
         // hosts of one repository with different labels: some would never get its jobs
-        let f = parse(
-            "[defaults]\nconfig = { labels = \"lab\" }\n\n[hosts.a]\n\n[hosts.b]\nconfig = { labels = \"gpu\" }\n\n[[repo]]\nname = \"acme/x\"\n",
-        )
-        .unwrap();
+        let f = fleet(
+            "[defaults]\nconfig = { labels = \"lab\" }\nserve = [\"acme/x\"]\n\n[hosts.a]\n\n[hosts.b]\nconfig = { labels = \"gpu\" }\n",
+        );
         let e = runs_on_of(&f, &f.repos[0]).unwrap_err();
         assert!(e.contains("different labels"), "{e}");
     }
 
     #[test]
     fn a_setting_changed_on_the_host_and_not_declared_goes_back_to_the_default() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let s = state(
             &[("acme.paper-2026.1", "acme/paper-2026")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_LABELS=gpu\nRUNYARD_OS_UPDATE=on\n",
@@ -3092,7 +3122,7 @@ name = "other/old"
 
     #[test]
     fn an_older_host_is_updated_last() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let mut s = state(
             &[("gone-1", "acme/gone")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
@@ -3125,7 +3155,7 @@ name = "other/old"
 
     #[test]
     fn a_new_version_that_waits_for_a_change_is_named_in_the_plan() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let text = "RUNYARD-VERSION runyard 0.21.0 (abc1234)\nRUNYARD-FOLLOW 2026-12-14T18:05:00Z blocked v0.22.0 needs a change before it replaces 0.21.0: /etc/runyard/runyard.conf line 3: follow = nightly: set follow in the declaration\nRUNYARD-CONF\nRUNYARD_MAX_CONCURRENT_JOBS=1\n";
         let s = parse_state(text);
         assert!(
@@ -3158,7 +3188,7 @@ name = "other/old"
 
     #[test]
     fn sync_installs_the_declared_build_and_takes_a_host_back_only_when_pinned() {
-        let f = parse(FILE).unwrap();
+        let f = fleet(FILE);
         let mut s = state(
             &[("acme.paper-2026.1", "acme/paper-2026")],
             "RUNYARD_MAX_CONCURRENT_JOBS=1\n",

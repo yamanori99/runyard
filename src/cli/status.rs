@@ -343,16 +343,18 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
         .and_then(|t| sys::parse_meminfo(&t));
 
     if json {
+        // `schema` changes when a field changes meaning or goes; a new field leaves it
         let v = serde_json::json!({
+            "schema": 1,
             "host": hostname(host),
             "disk_free_bytes": space.map(|s| s.0),
             "disk_total_bytes": space.map(|s| s.1),
             "min_free_gib": conf.min_free_gib(),
             "maintenance": maint.text,
             "maintenance_leftover": maint.leftover(),
-            "job_slots": crate::seat_limit::doctor(host, &conf).detail,
-            "instances": rows.iter().map(|r| serde_json::json!({
-                "instance": r.inst.name,
+            "seats": crate::seat_limit::doctor(host, &conf).detail,
+            "runners": rows.iter().map(|r| serde_json::json!({
+                "name": r.inst.name,
                 "user": r.inst.user(),
                 "url": r.inst.registration.as_ref().ok().map(|x| x.url.clone()),
                 "runner_name": r.inst.registration.as_ref().ok().map(|x| x.runner_name.clone()),
