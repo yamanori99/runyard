@@ -160,6 +160,123 @@ pub fn last(p: &Paths) -> Option<(String, String, String)> {
     ))
 }
 
+/// Whether this host is current enough to take jobs: its channel decided what to run within
+/// `max_secs` (a look that found it up to date, or the switch to the release it runs), and the
+/// newest look did not find that it cannot take the newest release by itself. `history` is the
+/// channel's history ("time result detail" lines), `release` the id of the release in use
+/// (it starts with the time of its switch).
+pub fn fresh(history: &str, release: Option<&str>, now: i64, max_secs: i64) -> Result<(), String> {
+    use crate::host::master::demand::epoch_of;
+    let switched = release.and_then(|id| {
+        let t = id.split('-').next()?;
+        // 20261214T131743Z
+        let (d, h) = t.split_once('T')?;
+        if d.len() != 8 || h.len() != 7 {
+            return None;
+        }
+        epoch_of(&format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            d.get(0..4)?,
+            d.get(4..6)?,
+            d.get(6..8)?,
+            h.get(0..2)?,
+            h.get(2..4)?,
+            h.get(4..6)?
+        ))
+    });
+    let looks: Vec<(i64, &str, &str)> = history
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.splitn(3, ' ');
+            Some((epoch_of(w.next()?)?, w.next()?, w.next().unwrap_or("")))
+        })
+        .collect();
+    let ok = looks
+        .iter()
+        .filter(|(_, r, _)| *r == "ok")
+        .map(|(t, _, _)| *t)
+        .chain(switched)
+        .max();
+    if let Some((t, _, d)) = looks
+        .iter()
+        .filter(|(_, r, _)| *r == "blocked")
+        .max_by_key(|(t, _, _)| *t)
+        && ok.is_none_or(|o| *t > o)
+    {
+        return Err(format!(
+            "this host cannot take the newest runyard by itself ({d}); it takes no job until runyard sync on your machine brings it up to date"
+        ));
+    }
+    match ok {
+        Some(t) if now - t <= max_secs => Ok(()),
+        Some(t) => Err(format!(
+            "this host last made sure it runs a current runyard {} h ago (more than {} h); it takes no job until its channel looks again in its OS maintenance window, or runyard sync on your machine brings it up to date",
+            (now - t) / 3600,
+            max_secs / 3600
+        )),
+        None => Err(
+            "this host has not made sure it runs a current runyard; it takes no job until its channel looks in its OS maintenance window, or runyard sync on your machine brings it up to date"
+                .into(),
+        ),
+    }
+}
+
+/// fresh() for this host, by its settings (channel off: not checked).
+pub fn fresh_here(p: &Paths, conf: &sys::Conf) -> Result<(), String> {
+    fresh_in(&dir(p).join("history"), &p.opt.join("current"), conf)
+}
+
+/// fresh_here() with the channel's history and the link to the release in use given (doctor
+/// reads them under the root it looks at).
+pub fn fresh_in(history: &Path, current: &Path, conf: &sys::Conf) -> Result<(), String> {
+    if Channel::of(conf) == Channel::Off {
+        return Ok(());
+    }
+    let hours: i64 = conf
+        .values
+        .get("RUNYARD_STALE_AFTER_HOURS")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48);
+    let days = conf
+        .values
+        .get("RUNYARD_OS_UPDATE_DAYS")
+        .map(String::as_str)
+        .unwrap_or("daily");
+    fresh(
+        &fs::read_to_string(history).unwrap_or_default(),
+        fs::read_link(current)
+            .ok()
+            .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .as_deref(),
+        super::osupdate::epoch_now(),
+        (hours * 3600).max(window_gap_days(days) * 86400 + 86400),
+    )
+}
+
+/// The most days from one window to the next (the channel looks once in each): 1 when daily,
+/// 7 when weekly; an invalid list counts as daily (the setting is refused elsewhere).
+fn window_gap_days(days: &str) -> i64 {
+    let all = super::osupdate::DAYS;
+    let Some(on) = super::osupdate::parse_days(days) else {
+        return 1;
+    };
+    let mut idx: Vec<i64> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| on.contains(d))
+        .map(|(i, _)| i as i64)
+        .collect();
+    idx.sort_unstable();
+    idx.dedup();
+    let n = all.len() as i64;
+    idx.iter()
+        .zip(idx.iter().cycle().skip(1))
+        .map(|(a, b)| (b - a).rem_euclid(n))
+        .map(|g| if g == 0 { n } else { g })
+        .max()
+        .unwrap_or(1)
+}
+
 /// Has this window had its look? (A look that could not reach GitHub is tried again at the next
 /// check; one that decided is not.)
 pub fn done_in(p: &Paths, window: &str) -> bool {
@@ -1110,5 +1227,45 @@ mod tests {
         assert_eq!(Channel::of(&c("RUNYARD_CHANNEL=dev\n")), Channel::Dev);
         assert_eq!(Channel::of(&c("RUNYARD_FOLLOW=dev\n")), Channel::Dev);
         assert_eq!(Channel::of(&c("RUNYARD_FOLLOW=off\n")), Channel::Off);
+    }
+
+    #[test]
+    fn current_enough_to_take_jobs() {
+        let now = crate::host::master::demand::epoch_of("2026-12-14T12:00:00Z").unwrap_or(0);
+        let day = 86400;
+        let release = Some("20261213T120000Z-abc1234");
+        // switched in a day ago: fresh
+        assert_eq!(fresh("", release, now, 2 * day), Ok(()));
+        // three days ago, no look since: stale
+        assert!(fresh("", Some("20261211T120000Z-abc1234"), now, 2 * day).is_err());
+        // an up-to-date look an hour ago keeps an old release fresh
+        let h = "2026-12-14T11:00:00Z ok up to date (v0.22.0, the latest release)\n";
+        assert_eq!(
+            fresh(h, Some("20261201T000000Z-abc1234"), now, 2 * day),
+            Ok(())
+        );
+        // a failed look does not count
+        let h = "2026-12-14T11:00:00Z failed cannot tell what is published\n";
+        assert!(fresh(h, Some("20261201T000000Z-abc1234"), now, 2 * day).is_err());
+        // blocked after the last good look: no jobs, whatever the time
+        let h = "2026-12-14T10:00:00Z ok up to date\n2026-12-14T11:00:00Z blocked v0.24.0 cannot take over 0.21\n";
+        let e = fresh(h, release, now, 2 * day).err().unwrap_or_default();
+        assert!(e.contains("runyard sync"), "{e}");
+        // a switch after the block (sync brought it up to date) clears it
+        assert_eq!(
+            fresh(h, Some("20261214T113000Z-def5678"), now, 2 * day),
+            Ok(())
+        );
+        // nothing known: not fresh
+        assert!(fresh("", None, now, 2 * day).is_err());
+    }
+
+    #[test]
+    fn days_between_windows() {
+        assert_eq!(window_gap_days("daily"), 1);
+        assert_eq!(window_gap_days("sat,sun"), 6);
+        assert_eq!(window_gap_days("wed"), 7);
+        assert_eq!(window_gap_days("mon,thu"), 4);
+        assert_eq!(window_gap_days("nonsense"), 1);
     }
 }

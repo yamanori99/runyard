@@ -351,6 +351,10 @@ pub fn check(unit: &str) -> i32 {
         (super::network::State::Unknown, _) => Err(
             "network: what jobs may reach has not been checked since boot; runyard-probe checks it within a minute, and runners start after it passed".into(),
         ),
+        // a host that may run an old runyard with known faults takes no job (stale hosts)
+        _ if crate::host::update::channel::fresh_here(&p, &conf).is_err() => {
+            crate::host::update::channel::fresh_here(&p, &conf)
+        }
         // also without a limit: a runner that ended after its job (run --once) and is started
         // again by systemd must not take another one while an update drains the runners
         _ if super::maintenance(&p) => {

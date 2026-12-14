@@ -40,7 +40,7 @@ pub fn parse_window(s: &str) -> Option<(i64, i64)> {
     (len >= 30).then_some((a, len))
 }
 
-const DAYS: [&str; 7] = ["thu", "fri", "sat", "sun", "mon", "tue", "wed"]; // 1970-01-01 was a Thursday
+pub const DAYS: [&str; 7] = ["thu", "fri", "sat", "sun", "mon", "tue", "wed"]; // 1970-01-01 was a Thursday
 
 pub fn parse_days(s: &str) -> Option<Vec<&'static str>> {
     let s = s.trim().to_ascii_lowercase();

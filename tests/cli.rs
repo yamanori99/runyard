@@ -165,6 +165,18 @@ impl Fake {
             self.root().join("opt/runyard/current"),
         )
         .unwrap();
+        // its channel made sure an hour ago that it runs a current runyard
+        let now = std::process::Command::new("date")
+            .args(["-u", "-d", "1 hour ago", "+%Y-%m-%dT%H:%M:%SZ"])
+            .output()
+            .unwrap();
+        self.write(
+            "var/lib/runyard/follow/history",
+            &format!(
+                "{} ok up to date (the latest release)\n",
+                String::from_utf8_lossy(&now.stdout).trim()
+            ),
+        );
         // example.paper-2026.1: registered and running; example.draft.1: created but never
         // registered
         let rd = "srv/runyard/example.paper-2026.1/actions-runner";

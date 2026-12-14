@@ -98,18 +98,36 @@ fn step_packages(s: &mut Step) -> Result<(), String> {
 fn step_gh(s: &mut Step) -> Result<(), String> {
     let kr = Path::new("/etc/apt/keyrings/githubcli-archive-keyring.gpg");
     crate::host::mkdir_mode(Path::new("/etc/apt/keyrings"), 0o755).map_err(|e| e.to_string())?;
-    if fs::metadata(kr).map(|m| m.len()).unwrap_or(0) == 0 {
-        let part = "/etc/apt/keyrings/githubcli-archive-keyring.gpg.part";
-        run_ok(
-            &mut curl(&[
-                "https://cli.github.com/packages/githubcli-archive-keyring.gpg",
-                "-o",
-                part,
-            ]),
-            s,
-        )?;
-        fs::rename(part, kr).map_err(|e| e.to_string())?;
-        sys::capture("chmod", &["0644", &kr.display().to_string()]);
+    // fetched every time: GitHub changes the key now and then, and apt refuses the source with
+    // the old one (gh would stay as it is). A key that cannot be fetched keeps the one in place.
+    let part = "/etc/apt/keyrings/githubcli-archive-keyring.gpg.part";
+    let got = run_ok(
+        &mut curl(&[
+            "https://cli.github.com/packages/githubcli-archive-keyring.gpg",
+            "-o",
+            part,
+        ]),
+        s,
+    );
+    let have = fs::metadata(kr).map(|m| m.len()).unwrap_or(0) > 0;
+    match got {
+        Ok(()) if fs::metadata(part).map(|m| m.len()).unwrap_or(0) > 0 => {
+            if fs::read(part).ok() != fs::read(kr).ok() {
+                if have {
+                    s.note("GitHub CLI's apt key changed: the new one is in place");
+                }
+                fs::rename(part, kr).map_err(|e| e.to_string())?;
+                sys::capture("chmod", &["0644", &kr.display().to_string()]);
+            } else {
+                let _ = fs::remove_file(part);
+            }
+        }
+        Ok(()) | Err(_) if have => {
+            let _ = fs::remove_file(part);
+            s.note("could not fetch GitHub CLI's apt key; the one in place is kept");
+        }
+        Ok(()) => return Err("GitHub CLI's apt key came empty".into()),
+        Err(e) => return Err(e),
     }
     let arch = sys::capture("dpkg", &["--print-architecture"])
         .stdout

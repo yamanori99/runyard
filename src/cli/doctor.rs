@@ -177,6 +177,30 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.push(check_runner_versions(host));
     out.push(check_last_online(host));
     out.push(check_job_network(&conf));
+    out.push(
+        match crate::host::update::channel::fresh_in(
+            &host.p("/var/lib/runyard/follow/history"),
+            &host.p("/opt/runyard/current"),
+            &conf,
+        ) {
+            Ok(())
+                if crate::host::update::channel::Channel::of(&conf)
+                    == crate::host::update::channel::Channel::Off =>
+            {
+                c(
+                    Level::Ok,
+                    "current runyard",
+                    "not checked: channel off (runyard sync keeps this host up to date)",
+                )
+            }
+            Ok(()) => c(
+                Level::Ok,
+                "current runyard",
+                "the channel made sure recently that this host runs a current runyard",
+            ),
+            Err(e) => c(Level::Fail, "current runyard", e),
+        },
+    );
     let held = crate::seat_limit::doctor(host, &conf);
     out.push(c(held.level, "seats held", held.detail));
     let (warn, share) = crate::host::master::share::report(&conf);
