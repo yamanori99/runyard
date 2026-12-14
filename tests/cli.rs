@@ -231,7 +231,7 @@ fn status_lists_instances_and_jobs() {
     let f = Fake::new("status");
     f.host();
     let (code, out, err) = f.run(&["--root", &root_arg(&f), "status", "--jobs", "5"]);
-    assert!(out.contains("host: host-a"), "{out}{err}");
+    assert!(out.starts_with("host-a | runyard "), "{out}{err}");
     assert!(
         out.contains("memory: 14.3 GiB available of 19.1 GiB"),
         "{out}"
@@ -947,6 +947,42 @@ fn doctor_pretty_output_groups_and_folds() {
             .count()
             >= 3,
         "{verbose}"
+    );
+}
+
+#[test]
+fn a_hosts_doctor_is_laid_out_here_as_it_is_there() {
+    let f = Fake::new("doctor-events");
+    f.host();
+    let (_, events, _) = f.run(&["--root", &root_arg(&f), "doctor", "--offline", "--events"]);
+    for l in events.lines() {
+        let v: serde_json::Value = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+        assert!(v["event"].is_string(), "{l}");
+    }
+    assert!(events.contains(r#""event":"check""#), "{events}");
+    assert!(
+        events
+            .lines()
+            .last()
+            .unwrap()
+            .contains(r#""event":"verdict""#),
+        "{events}"
+    );
+    // the host answers with those events, over ssh
+    f.write("doctor.jsonl", &events);
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"; cat "$FAKE_DIR/root/doctor.jsonl""#,
+    );
+    let (_, here, err) = f.run(&["--host", "host-a", "doctor", "--offline"]);
+    let (_, there, _) = f.run(&["--root", &root_arg(&f), "doctor", "--offline"]);
+    assert_eq!(here, there, "{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    // a host whose runyard does not know --events is asked for its own output
+    assert!(
+        calls.contains("runyard doctor --events --help")
+            && calls.contains("then sudo runyard doctor --events --offline; else sudo runyard doctor --offline; fi"),
+        "{calls}"
     );
 }
 

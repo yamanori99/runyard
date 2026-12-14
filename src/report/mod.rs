@@ -11,9 +11,33 @@
 //! this machine what a sync does there, and [`Relay`] lays them out here like this machine's own.
 //! A line that is not an event (a host of before, a password prompt) is shown as it is.
 
+mod checks;
+
 use crate::ui::Style;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+
+pub use checks::counts;
+
+/// How a check of `doctor` came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Level {
+    Ok,
+    Skip,
+    Unknown,
+    Warn,
+    Fail,
+}
+
+/// One check of `doctor`: what it looked at (its name says its section: "runner o/r #1",
+/// "network github.com", "disk") and what it found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub level: Level,
+    pub name: String,
+    pub detail: String,
+}
 
 /// "1 change", "3 changes".
 pub fn count(n: usize, one: &str, many: &str) -> String {
@@ -90,6 +114,17 @@ pub enum Event {
     Output {
         text: String,
     },
+    /// A line of what `status` shows (a measure, a setting, a list's item).
+    Fact {
+        text: String,
+    },
+    /// The runners of `status`: a table, aligned and coloured by what its cells say.
+    Table {
+        head: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    /// A check of `doctor`. The checks of a section are laid out together, by their section.
+    Check(Check),
     /// The last line: whether things are as declared, and what to do if not.
     Verdict {
         ok: bool,
@@ -256,6 +291,7 @@ impl<'a> Report<'a> {
         let mut said_runners = false;
         let mut said_vars: Vec<&str> = vec![];
         let mut said_notes: Vec<(&str, &Option<String>)> = vec![];
+        let mut said_checks = false;
         // a program's own lines are kept out of the way unless something failed
         let failed = events.iter().any(|e| matches!(e, Event::Fail { .. }));
         // a step's lines go under the line that says how it ended
@@ -395,6 +431,44 @@ impl<'a> Report<'a> {
                         output.push(format!("\u{0}      {}", st.dim(text)));
                     }
                 }
+                Event::Fact { text } => {
+                    lines.push(if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  {text}")
+                    });
+                }
+                Event::Table { head, rows } => {
+                    lines.push(String::new());
+                    lines.extend(
+                        crate::cli::status::table_lines(
+                            head,
+                            rows,
+                            st,
+                            self.width.saturating_sub(2),
+                        )
+                        .into_iter()
+                        .map(|l| format!("\u{0}  {l}")),
+                    );
+                }
+                Event::Check(_) => {
+                    if !said_checks {
+                        said_checks = true;
+                        let all: Vec<&Check> = events
+                            .iter()
+                            .filter_map(|x| match x {
+                                Event::Check(c) => Some(c),
+                                _ => None,
+                            })
+                            .collect();
+                        // wrapped already, by the column the details start at
+                        lines.extend(
+                            checks::lay_out(&all, st, self.width, verbose)
+                                .into_iter()
+                                .map(|l| format!("\u{0}{l}")),
+                        );
+                    }
+                }
                 Event::Verdict { ok, text, next } => {
                     // ✓ and ✗ always: the last line is read alone, also in a log
                     lines.push(String::new());
@@ -460,7 +534,11 @@ impl Relay {
         let text = text.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Event>(text) {
             Ok(e) => {
-                let ends = !matches!(e, Event::Output { .. } | Event::Step { .. });
+                // the checks of doctor are laid out together, at the verdict
+                let ends = !matches!(
+                    e,
+                    Event::Output { .. } | Event::Step { .. } | Event::Check(_)
+                );
                 rp.emit(e);
                 if ends {
                     rp.flush();
@@ -713,6 +791,63 @@ mod tests {
             String::from_utf8(buf).unwrap(),
             "[sudo] password for ops: \nsync started on host-a (2 steps)\n  ✓ config set a 1\n  ✗ add o/r\n      cannot register\n"
         );
+    }
+
+    #[test]
+    fn a_hosts_checks_are_laid_out_here_as_the_hosts_own_doctor_would() {
+        let c = |level, name: &str, detail: &str| Check {
+            level,
+            name: name.into(),
+            detail: detail.into(),
+        };
+        let mut events = vec![Event::Heading {
+            title: "host-a".into(),
+            detail: Some("runyard doctor".into()),
+        }];
+        for x in [
+            c(Level::Ok, "os", "Ubuntu 26.04.1 LTS"),
+            c(
+                Level::Warn,
+                "link",
+                "Wi-Fi (wlan0); a wired link is recommended",
+            ),
+            c(Level::Ok, "disk", "9.6 GiB free"),
+            c(Level::Ok, "runner o/r #1", "registered to o/r as host-a-1"),
+            c(Level::Ok, "runner o/r #1", "service u active (running)"),
+            c(
+                Level::Fail,
+                "time",
+                "clock not synchronized; the network may block NTP",
+            ),
+        ] {
+            events.push(Event::Check(x));
+        }
+        events.push(Event::Verdict {
+            ok: false,
+            text: "4 ok, 1 warning, 1 failure".into(),
+            next: None,
+        });
+        let here = tests::shown(&events, false, 0);
+        let mut buf: Vec<u8> = vec![];
+        {
+            let mut r = Report::new(
+                Form::Human { verbose: false },
+                Style {
+                    color: false,
+                    unicode: true,
+                },
+                0,
+                Box::new(&mut buf),
+            );
+            let mut relay = Relay::default();
+            for e in &events {
+                let line = format!("{}\r\n", serde_json::to_string(e).unwrap());
+                relay.feed(&mut r, line.as_bytes());
+            }
+            relay.end(&mut r);
+        }
+        assert_eq!(String::from_utf8(buf).unwrap(), here);
+        insta::assert_snapshot!(here);
     }
 
     #[test]

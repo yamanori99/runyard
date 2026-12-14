@@ -275,7 +275,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
                 .code()
                 .unwrap_or(1));
         }
-        let code = ssh_sudo(host, &["doctor".to_string()])?;
+        let code = doctor(host, false, false)?;
         println!();
         if code == 0 {
             println!(
@@ -505,6 +505,53 @@ fn fetch_once(
 
 pub fn passthrough(host: &str, args: Vec<String>) -> Result<i32, String> {
     ssh_sudo(host, &args)
+}
+
+/// The shell command that runs `runyard <args>` on a host: with --events where its runyard
+/// knows it (this machine lays the events out), else as that runyard prints it.
+fn events_cmd(args: &[String]) -> String {
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    let mut with = vec![cmd.to_string(), "--events".to_string()];
+    with.extend(args.iter().skip(1).cloned());
+    format!(
+        "if runyard {} --events --help >/dev/null 2>&1; \
+then sudo runyard {}; else sudo runyard {}; fi",
+        sh_quote(cmd),
+        remote_cmd(&with),
+        remote_cmd(args)
+    )
+}
+
+/// `runyard <args>` on a host, laid out here (a host of before writes its own lines; they are
+/// shown as they are).
+fn relayed(host: &str, args: &[String], rp: &mut crate::report::Report) -> Result<i32, String> {
+    let mut relay = crate::report::Relay::default();
+    let st = Interactive::ssh(host, &events_cmd(args)).each_piece(|b| relay.feed(rp, b))?;
+    relay.end(rp);
+    Ok(st.code().unwrap_or(1))
+}
+
+/// `doctor` on a host, laid out here.
+pub fn doctor(host: &str, offline: bool, verbose: bool) -> Result<i32, String> {
+    let mut args = vec!["doctor".to_string()];
+    if offline {
+        args.push("--offline".into());
+    }
+    if verbose {
+        args.push("--verbose".into());
+    }
+    relayed(host, &args, &mut crate::report::Report::stdout(verbose))
+}
+
+/// `status` on a host, laid out here, under this machine's own version (a difference shows at a
+/// glance).
+pub fn status(host: &str, args: &[String], verbose: bool) -> Result<i32, String> {
+    let mut rp = crate::report::Report::stdout(verbose);
+    rp.heading(
+        "this machine",
+        Some(&format!("runyard {}", env!("RUNYARD_VERSION_LONG"))),
+    );
+    relayed(host, args, &mut rp)
 }
 
 pub struct RemoteAdd {
