@@ -7,8 +7,9 @@
 //! holds only fixes. It sets the version in Cargo.toml and Cargo.lock, renames `[Unreleased]` in
 //! CHANGELOG.md to the version and today's date, starts an empty `[Unreleased]`, and ends the
 //! section with a link to its commits since the last release.
-//! `next-dev minor` puts main on the next minor's `-DEV` after a release; `next-dev patch` puts
-//! the branch release-X.Y on the next patch's (`0.22.1-DEV` after 0.22.0).
+//! `next-dev minor` puts main on the next minor's `-DEV` after a release, and raises the oldest
+//! release it takes over (`OLDEST_FROM`) to the release just made; `next-dev patch` puts the
+//! branch release-X.Y on the next patch's (`0.22.1-DEV` after 0.22.0).
 //! `backport SHA` adds the CHANGELOG lines a commit of main added under Fixed to this checkout's
 //! `[Unreleased]` (a cherry-pick of the rest conflicts there).
 //! Each prints the version it set (or the lines it added) as the last line of its output.
@@ -71,6 +72,11 @@ pub fn next_dev(root: &Path, which: Next) -> Result<i32, String> {
     let next = dev_after(&current, which)?;
     write(&toml_path, &set_package_version(&toml, &next)?)?;
     write(&lock_path, &set_lock_version(&read(&lock_path)?, &next)?)?;
+    if which == Next::Minor {
+        let up = root.join(UPGRADE_RS);
+        let from = Version::new(current.major, current.minor, 0);
+        write(&up, &set_oldest_from(&read(&up)?, &from)?)?;
+    }
     println!("{next}");
     Ok(0)
 }
@@ -318,6 +324,33 @@ fn dev_after(v: &Version, which: Next) -> Result<Version, String> {
     Ok(next)
 }
 
+/// Where the oldest release a version takes over is declared.
+const UPGRADE_RS: &str = "src/host/update/upgrade.rs";
+
+/// upgrade.rs with `OLDEST_FROM` set to `v`: the next minor takes over hosts from the release
+/// just made, and no older ones.
+fn set_oldest_from(text: &str, v: &Version) -> Result<String, String> {
+    const HEAD: &str = "pub const OLDEST_FROM: (u64, u64, u64) = ";
+    let mut found = false;
+    let mut out: Vec<String> = vec![];
+    for l in text.lines() {
+        if l.starts_with(HEAD) {
+            found = true;
+            out.push(format!("{HEAD}({}, {}, {});", v.major, v.minor, v.patch));
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !found {
+        return Err(format!("{UPGRADE_RS}: no line starts with '{HEAD}'"));
+    }
+    let mut s = out.join("\n");
+    if text.ends_with('\n') {
+        s.push('\n');
+    }
+    Ok(s)
+}
+
 fn today() -> Result<String, String> {
     Ok(run(Path::new("."), "date", &["-u", "+%F"])?
         .trim()
@@ -349,6 +382,25 @@ mod tests {
 
     const FIXES: &str = "\n### Fixed\n\n- a fix\n\n";
     const MIXED: &str = "\n### Added\n\n- a thing\n\n### Fixed\n\n- a fix\n\n";
+
+    #[test]
+    fn the_next_minor_takes_over_hosts_from_the_release_just_made() {
+        let text = "/// doc\npub const OLDEST_FROM: (u64, u64, u64) = (0, 21, 0);\n\nfn f() {}\n";
+        let new = set_oldest_from(text, &Version::new(0, 22, 0)).unwrap();
+        assert_eq!(
+            new,
+            "/// doc\npub const OLDEST_FROM: (u64, u64, u64) = (0, 22, 0);\n\nfn f() {}\n"
+        );
+        assert!(set_oldest_from("fn f() {}\n", &Version::new(0, 22, 0)).is_err());
+        // the line it rewrites is there
+        let real = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(UPGRADE_RS),
+        )
+        .unwrap();
+        assert!(set_oldest_from(&real, &Version::new(0, 22, 0)).is_ok());
+    }
 
     #[test]
     fn main_makes_the_minor_and_a_release_branch_the_patch() {

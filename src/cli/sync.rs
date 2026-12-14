@@ -3315,9 +3315,9 @@ runs-on = false
         assert!(dev.new_enough());
         assert!(!s.new_enough());
         assert_eq!(s.program(), "runyard");
-        let t = parse_state("RUNYARD-VERSION runyard 0.20.0 (abc)\nRUNYARD-CONF\n");
+        let t = parse_state("RUNYARD-VERSION runyard 0.21.0 (abc)\nRUNYARD-CONF\n");
         assert!(t.new_enough());
-        assert!(!parse_state("RUNYARD-VERSION runyard 0.19.3 (abc)\nRUNYARD-CONF\n").new_enough());
+        assert!(!parse_state("RUNYARD-VERSION runyard 0.20.3 (abc)\nRUNYARD-CONF\n").new_enough());
         assert_eq!(t.program(), "runyard");
         assert!(parse_state("RUNYARD-VERSION none\n").version.is_none());
         let u = parse_state(

@@ -17,7 +17,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 - `doctor` checks that runyard-master, runyard-observe and runyard-scout run and that runyard-observe's look is fresh (a failure each); after an update, the host waits for all of them before it checks it, and takes the update back when one does not come up (before: runyard-master only).
 
-- `sync` manages hosts from 0.20.0, the oldest a new version takes over (before: 0.8.0); an older host is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 are gone.
+- Breaking: hosts on releases before 0.21.0 are no longer taken over: a version takes over hosts from the minor release before it (`cargo xtask release next-dev minor` raises it with each minor, and a test holds it there). `sync` and the update stop for an older host (before: `sync` from 0.8.0); it is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 and the units kept for a rollback to 0.20 are gone.
 - A release is named X.Y.Z everywhere: `update --release 0.21.1` (`v0.21.1` is still taken), and a declaration's `version = "v0.21.1"` is taken with a note to write `"0.21.1"`. `version = "dev@<commit>"` takes the commit's first 12 digits or more, as `update --dev <commit>` does.
 - Output has no `·` (nor `|` in place of it): a heading is the title in bold and its subject two spaces after it (`host-a  runyard doctor`), and a runner's folded checks are joined by commas.
 - The help names the exit codes (0 done, 1 found wrong, 2 could not run, 3 not now), and says what `--host` means for `sync`.
@@ -29,7 +29,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for (not reached, or its own error) keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
 - Release notes end with a link to the commits since the previous release.
 - Releases: each minor release X.Y.0 starts the branch `release-X.Y` for its patch releases (X.Y.1, ...), which the Release PR workflow makes from that branch; fixes labeled `backport` on main are cherry-picked onto it. The older `release-*` branch is deleted with each minor release.
-- CI syncs with each change also a host that the oldest release taken over (0.20.0) set up, besides the latest release and the newest development build (skew-test).
+- CI syncs with each change also a host that the oldest release taken over (0.21.0) set up, besides the latest release and the newest development build (skew-test).
 - CI reports how much of the program the tests run (coverage, in the run's summary).
 - `sync` and `update` say what they do in fewer lines: a build is named by its version and commit (`0.22.0-DEV.10 (e574e50)`), the checks of a build are one line, settings that differ from the defaults are one line, repositories alike are said once, a line to paste is shown once for all the READMEs that need it, and with one host the last line is its result.
 - `sync` shows what it does on a host as it shows its own plan: each step is one line that says how it ended, a step's own output is shown only when it failed (or with `--verbose`), and a runner that waits for its job says so while it waits. A host of this version writes its sync as events for the machine that runs `sync` to lay out (`host sync-follow --events`); a host of before is shown as before.
