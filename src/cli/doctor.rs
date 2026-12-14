@@ -139,6 +139,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.extend(check_time_sync(opts.offline));
     out.push(check_reboot(host));
     out.push(check_pending_updates(host, &conf));
+    out.push(check_unneeded_services(host, &conf));
     out.extend(check_os_update(host, &conf));
     out.push(check_inventory(host, &conf));
     out.push(check_master(host, &conf));
@@ -1501,6 +1502,64 @@ fn check_inventory(host: &Host, conf: &sys::Conf) -> Check {
         Level::Ok
     };
     c(level, name, lines.join("; "))
+}
+
+/// Services a runner host does not need (runyard_scheduler::inventory::UNNEEDED_SERVICES) that
+/// run here and are not declared: named with the command that turns each off. runyard never
+/// stops an OS service itself.
+fn check_unneeded_services(host: &Host, conf: &sys::Conf) -> Check {
+    use runyard_scheduler::inventory::{UNNEEDED_SERVICES, unneeded};
+    let name = "unneeded services";
+    if host.is_fake() {
+        return c(Level::Skip, name, "not looked at (a test root)");
+    }
+    let active = UNNEEDED_SERVICES
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .filter(|n| sys::capture("systemctl", &["is-active", "-q", &format!("{n}.service")]).ok)
+        .collect();
+    let declared = conf
+        .values
+        .get("RUNYARD_EXPECTED_SERVICES")
+        .and_then(|v| crate::host::observe::inventory::parse_expected(v).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    let snaps: Vec<String> = fs::read_dir("/var/lib/snapd/snaps")
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    let n = n.strip_suffix(".snap")?;
+                    // name_revision.snap
+                    Some(n.rsplit_once('_').map_or(n, |(a, _)| a).to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let found = unneeded(&active, &snaps, &declared);
+    if found.is_empty() {
+        return c(
+            Level::Ok,
+            name,
+            "none of the services a runner host does not need is running (or each is declared)",
+        );
+    }
+    let units: Vec<String> = found.iter().map(|(n, _)| format!("{n}.service")).collect();
+    c(
+        Level::Warn,
+        name,
+        format!(
+            "running, though a runner host does not need them: {}. Each is a root process that only adds to what can go wrong; runyard leaves them alone. To turn them off: sudo systemctl disable --now {}; to keep one, declare it: expected-services NAME:reason",
+            found
+                .iter()
+                .map(|(n, w)| format!("{n} ({w})"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            units.join(" ")
+        ),
+    )
 }
 
 /// Updates waiting: apt's (and how many are security updates), shown for information; WARN when

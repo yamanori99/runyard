@@ -78,6 +78,34 @@ pub const UBUNTU_SERVICES: &[&str] = &[
     "wpa_supplicant",
 ];
 
+/// Services of a stock Ubuntu Server that a runner host does not need, with what they are for:
+/// each is a root process that only adds to what can go wrong. runyard never stops one; doctor
+/// names those that run, unless the host declares them (`expected-services`). snapd only when no
+/// snap but its own is installed.
+pub const UNNEEDED_SERVICES: &[(&str, &str)] = &[
+    ("ModemManager", "mobile broadband modems"),
+    ("multipathd", "multipath storage (SAN)"),
+    ("udisks2", "disks mounted by a desktop user"),
+    ("upower", "batteries and power supplies of a desktop"),
+    ("snapd", "snap packages, and none is installed"),
+];
+
+/// The unneeded services among `active` (unit names without `.service`) that the host did not
+/// declare. `snaps`: names of the installed snaps.
+pub fn unneeded(
+    active: &BTreeSet<String>,
+    snaps: &[String],
+    declared: &BTreeSet<String>,
+) -> Vec<(&'static str, &'static str)> {
+    let own = |n: &str| n == "snapd" || n == "bare" || n.starts_with("core");
+    UNNEEDED_SERVICES
+        .iter()
+        .filter(|(n, _)| active.contains(*n) && !declared.contains(*n))
+        .filter(|(n, _)| *n != "snapd" || snaps.iter().all(|s| own(s)))
+        .map(|(n, w)| (*n, *w))
+        .collect()
+}
+
 /// A runner user: `ry-...` (0.10 and later) or `gha-...` (before).
 pub fn runner_user(u: &str) -> bool {
     u.starts_with("ry-") || u.starts_with("gha-")
@@ -555,5 +583,27 @@ mod tests {
         assert!(journal_size(330 << 20, 4 << 30).is_some());
         assert!(journal_size(3500 << 20, 100 << 30).is_some());
         assert!(journal_size(1, 0).is_none());
+    }
+
+    #[test]
+    fn unneeded_services_are_named_unless_declared_or_in_use() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let active = set(&["ModemManager", "upower", "snapd", "ssh"]);
+        let names = |v: Vec<(&'static str, &'static str)>| {
+            v.into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(unneeded(
+                &active,
+                &["core24".into(), "snapd".into()],
+                &set(&[])
+            )),
+            ["ModemManager", "upower", "snapd"]
+        );
+        // a snap of the administrator's: snapd is needed
+        assert_eq!(
+            names(unneeded(&active, &["lxd".into()], &set(&["upower"]))),
+            ["ModemManager"]
+        );
     }
 }
