@@ -1513,7 +1513,9 @@ fn direct(c: &mut Check) -> R<()> {
         must(
             "runyard config set deny-networks 198.51.100.0/24:test-campus >/dev/null && /root/runyard host network-check >/dev/null",
         )?;
-        must(&format!("rm -f {rd}/_diag/probe.txt && systemctl restart {unit}"))?;
+        must(&format!(
+            "rm -f {rd}/_diag/probe.txt && systemctl restart {unit}"
+        ))?;
         let seen = probe("the job's network probe with a range declared to deny")?;
         if !seen.contains("198.51.100.1: DENIED") {
             return Err(format!("deny-networks did not close 198.51.100.1:\n{seen}"));
