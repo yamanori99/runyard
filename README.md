@@ -95,14 +95,6 @@ A repository with runners on your hosts must stay private, also after it stops u
 
 To make one public after all, take it off your hosts first: remove it from `runyard.toml` and run `runyard sync`. Sync deletes its variable `CI_RUNS_ON` first, so its new jobs go to GitHub-hosted runners, then removes its runners as soon as they are idle. Then delete its workflow runs (`gh run list -R <owner>/<repo>`, `gh run delete`), remove the badge, and make it public.
 
-A badge in the repository's README says the same to its readers. `runyard sync` shows the line to paste, in the style of the README's other shields.io badges, and until it is there the repository's jobs show a warning (they still run). The badge in the default style:
-
-```markdown
-[![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D)](https://github.com/yamanori99/runyard#keep-your-repositories-private)
-```
-
-The other styles are in [docs/sync.md](docs/sync.md#the-keep-private-badge).
-
 ## Day to day
 
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
@@ -124,3 +116,13 @@ The other styles are in [docs/sync.md](docs/sync.md#the-keep-private-badge).
 runyard is licensed under the MIT License ([LICENSE](LICENSE)). It started in a small research group whose office desktops had fallen out of use; it is maintained by one person for their own machines.
 
 Please report security problems privately through GitHub's "Report a vulnerability" on this repository's Security tab, not in a public issue.
+
+## The keep-private badge
+
+A badge in each served repository's README says the rule in [Keep your repositories private](#keep-your-repositories-private) to its readers. `runyard sync` shows the line to paste, in the style of the README's other shields.io badges, and until it is there the repository's jobs show a warning (they still run). The badge in the default style:
+
+```markdown
+[![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D)](https://github.com/yamanori99/runyard#keep-your-repositories-private)
+```
+
+The other styles are in [docs/sync.md](docs/sync.md#the-keep-private-badge).
