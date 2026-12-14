@@ -15,6 +15,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- CI checks the dependencies for known vulnerabilities, yanked versions, licenses and sources (`cargo deny`, `deny.toml`), on each change of them and weekly.
 - Jobs no longer see the system bus or Avahi's socket; they need neither.
 - `deny-networks` (CIDR:reason,...) keeps jobs off ranges besides the private ones, such as a site's network past its router. A host looks past its router every 6 hours; `doctor` names what jobs reach there, and `sync` looks up who holds it (RDAP, from your machine, kept 30 days) and suggests the line to declare.
 - A host installs a new build by itself as root: the build is checked in a directory of root's own, a delivered build is copied out of the admin user's home first and its provenance is verified again where the host has a read token, and nothing from the checkout in /opt/runyard/src is run (before: `host/install-cli.sh` of that checkout).

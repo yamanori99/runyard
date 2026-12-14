@@ -1,0 +1,26 @@
+# cargo deny check (CI: .github/workflows/deps.yml, on each change of the dependencies and weekly):
+# known vulnerabilities and yanked versions, licenses, duplicate or wildcard dependencies, and
+# where crates come from.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+confidence-threshold = 0.9
+# the crates of this workspace are not published
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
