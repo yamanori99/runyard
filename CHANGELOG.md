@@ -15,6 +15,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- A host takes no job unless its channel made sure within `stale-after-hours` (default 48; at least the days between its OS maintenance windows and one more) that it runs a current runyard, and the newest look did not find that it cannot take the newest release by itself. Otherwise `doctor` fails and `runyard sync` brings it up to date. With `channel = "off"` this is not checked.
+- Installing or updating a host fetches GitHub CLI's apt key every time, so that a new key replaces the old one; a key that cannot be fetched keeps the one in place.
 - runyard-scout runs as a user systemd makes for it (`DynamicUser=`), not root: it gets the read tokens as credentials, writes only `/run/runyard-scout` (where its answers and the tokens' expiry now are) and has no capabilities. The network check moved to a process of its own, runyard-probe (a timer, as root). `runyard token set` and `token remove` restart runyard-scout so that it sees the change.
 - CI checks the dependencies for known vulnerabilities, yanked versions, licenses and sources (`cargo deny`, `deny.toml`), on each change of them and weekly.
 - Jobs no longer see the system bus or Avahi's socket; they need neither.

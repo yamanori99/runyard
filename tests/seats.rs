@@ -46,6 +46,12 @@ impl S {
         s.set("conf", "RUNYARD_MAX_CONCURRENT_JOBS=2\n");
         // what jobs may reach was checked (host/network.rs); see no_runner_goes_online_unchecked
         s.set("seats/network", "ok\n");
+        // this host's channel made sure an hour ago that it runs a current runyard; see
+        // a_host_not_known_to_be_current_takes_no_job
+        s.set(
+            "var/follow/history",
+            &format!("{} ok up to date\n", hour_ago()),
+        );
         S { s }
     }
     fn conf(&self, text: &str) {
@@ -816,4 +822,26 @@ fn a_runner_whose_env_was_changed_gets_no_seat() {
         r.out
     );
     assert_eq!(s.seated(), "a-1");
+}
+
+fn hour_ago() -> String {
+    let o = std::process::Command::new("date")
+        .args(["-u", "-d", "1 hour ago", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+#[test]
+fn a_host_not_known_to_be_current_takes_no_job() {
+    let s = S::new("stale");
+    s.s.set("var/follow/history", "2026-01-01T00:00:00Z ok up to date\n");
+    let r = s.gate("a-1");
+    assert!(!r.ok(), "{}", r.out);
+    assert!(r.out.contains("runyard sync"), "{}", r.out);
+    assert_eq!(s.seated(), "");
+    // channel off: the one who runs runyard sync keeps it current
+    s.conf("RUNYARD_MAX_CONCURRENT_JOBS=2\nRUNYARD_CHANNEL=off\n");
+    let r = s.gate("a-1");
+    assert!(r.ok(), "{}", r.out);
 }

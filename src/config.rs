@@ -125,6 +125,15 @@ pub const KEYS: &[Key] = &[
         about: "which builds of runyard this host installs by itself, in the OS maintenance window, after the same checks as runyard update: release (the latest release), dev (the newest development build) or off. Never an older version than it runs",
     },
     Key {
+        name: "stale-after-hours",
+        var: "RUNYARD_STALE_AFTER_HOURS",
+        default: "48",
+        min: 12,
+        max: 720,
+        kind: Kind::Number,
+        about: "a host whose channel has not looked for a newer runyard for this long (it looks once in each OS maintenance window; with windows on some days only, the days between them and one more), or that cannot take the newest release by itself, takes no job until it has, or until runyard sync brings it up to date (channel off: not checked)",
+    },
+    Key {
         name: "os-update",
         var: "RUNYARD_OS_UPDATE",
         default: "on",
