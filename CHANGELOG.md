@@ -15,6 +15,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- `doctor` names services a runner host does not need that run (ModemManager, multipathd, udisks2, upower, and snapd when no snap is installed), with the command that turns them off. runyard does not stop them; one declared in `expected-services` is not named.
 - A host takes no job unless its channel made sure within `stale-after-hours` (default 48; at least the days between its OS maintenance windows and one more) that it runs a current runyard, and the newest look did not find that it cannot take the newest release by itself. Otherwise `doctor` fails and `runyard sync` brings it up to date. With `channel = "off"` this is not checked.
 - Installing or updating a host fetches GitHub CLI's apt key every time, so that a new key replaces the old one; a key that cannot be fetched keeps the one in place.
 - When a served repository becomes public, its idle runners are stopped at once (also on a host without a limit on concurrent jobs) and their home and work area are emptied; `status` and `doctor` say so. `runyard sync` removes the runners.
