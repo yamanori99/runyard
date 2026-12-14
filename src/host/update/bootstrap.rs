@@ -307,6 +307,11 @@ fn files_commit(p: &Paths, id: &str, st: &mut State, s: &mut Step) -> Result<(),
         s.note(&l);
     }
     run_ok(&mut cmd("systemctl", &["daemon-reload"]), s)?;
+    // runyard-scout loads the read tokens from this directory (LoadCredential=), and systemd
+    // does not start a unit whose credential path is missing: a host given no token yet has none
+    let tokens = crate::host::master::demand::tokens_dir();
+    crate::host::mkdir_mode(&tokens, 0o700)
+        .map_err(|e| format!("cannot make {}: {e}", tokens.display()))?;
     enable_timers(s)
 }
 
