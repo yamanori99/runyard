@@ -30,6 +30,8 @@ struct Mock {
     with_token: u32,
     /// github-authentication-token-expiration, sent with every answer when set
     expires: Option<String>,
+    /// repositories GitHub says are public (the rest are private)
+    public: std::collections::BTreeSet<String>,
 }
 
 /// GitHub's form of a time `days` from now: "YYYY-MM-DD HH:MM:SS UTC".
@@ -105,6 +107,17 @@ fn answer(m: &mut Mock, path: &str, auth: bool) -> (u16, String) {
             200,
             format!(r#"{{"repositories": [{{"name": "{ORG_REPO}", "private": true}}]}}"#),
         ),
+        ["repos", o, r] => {
+            let public = m.public.contains(&format!("{o}/{r}"));
+            (
+                200,
+                format!(
+                    r#"{{"full_name": "{o}/{r}", "private": {}, "visibility": "{}"}}"#,
+                    !public,
+                    if public { "public" } else { "private" }
+                ),
+            )
+        }
         ["repos", o, r, "actions", "runs"] => {
             let repo = format!("{o}/{r}");
             let n = m.queued.get(&repo).copied().unwrap_or(0);
@@ -425,8 +438,9 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
                 "sed -n 's/^User=//p' /etc/systemd/system/{unit}.d/instance.conf"
             ))?;
             must(&format!(
-                "useradd -M -s /usr/sbin/nologin {} && printf '[Service]\\nExecStart=\\nExecStart=/bin/sleep infinity\\nRestart=no\\n' > /etc/systemd/system/{unit}.d/zz-stand-in.conf && systemctl enable -q {unit}",
-                user.trim()
+                // the runner's user owns its home, as `runyard add` makes it
+                "useradd -M -d /srv/runyard/{inst} -s /usr/sbin/nologin {u} && chown -R {u}: /srv/runyard/{inst} && chmod 750 /srv/runyard/{inst} && printf '[Service]\\nExecStart=\\nExecStart=/bin/sleep infinity\\nRestart=no\\n' > /etc/systemd/system/{unit}.d/zz-stand-in.conf && systemctl enable -q {unit}",
+                u = user.trim()
             ))?;
             units.push(unit);
         }
@@ -578,7 +592,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             "runyard-scout.service",
             include_str!("../../host/systemd/runyard-scout.service"),
             &format!(
-                "ExecStart=/var/lib/runyard-test/runyard host scout\nWatchdogSec=15s\nRestartSec=1\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3\n"
+                "ExecStart=/var/lib/runyard-test/runyard host scout\nWatchdogSec=15s\nRestartSec=1\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_PUBLIC_POLL=3 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3\n"
             ),
         ),
         real(
@@ -991,6 +1005,52 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     }
     c.ok("a runner with a job keeps its seat; the idle runner gives its seat to the queued job");
     must("systemctl stop fake-job")?;
+    // a repository made public: its idle runner goes on standby and root empties its files
+    let gone = running()?
+        .into_iter()
+        .find(|u| u != &busy)
+        .ok_or("no idle runner online")?;
+    let (gone_user, gone_repo) = (
+        user_of(&gone)?,
+        GROUPS
+            .iter()
+            .find(|(g, _, _)| *g == group_of(&gone))
+            .map(|(_, r, _)| r.to_string())
+            .ok_or("no repository for the runner")?,
+    );
+    let gone_home = must(&format!("getent passwd {gone_user} | cut -d: -f6"))?
+        .trim()
+        .to_string();
+    must(&format!(
+        "sudo -u {gone_user} mkdir -p {gone_home}/.cache/private-past"
+    ))?;
+    if let Ok(mut m) = mock.lock() {
+        m.queued.clear();
+        m.public.insert(gone_repo.clone());
+    }
+    wait_for(
+        &format!("the runner of {gone_repo}, now public, goes on standby"),
+        60,
+        &mut || Ok(!running()?.contains(&gone)),
+    )?;
+    let said = must("journalctl -u runyard-master.service -o cat --no-pager")?;
+    if sh(&format!("test -e {gone_home}/.cache"))?.0
+        || !said.contains(&format!(
+            "{gone} goes on standby, its home and work area emptied"
+        ))
+    {
+        return Err(format!(
+            "a runner of a repository made public kept its files, or the journal does not say so:\n{}",
+            said.lines().rev().take(10).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    if !must("runyard status")?.contains("an idle one is stopped and its files are emptied") {
+        return Err("status does not say what happens to a public repository's runners".into());
+    }
+    if let Ok(mut m) = mock.lock() {
+        m.public.clear();
+    }
+    c.ok("a repository made public: its idle runner goes on standby at once, root empties its home and work area, and status says so");
     if let Ok(mut m) = mock.lock() {
         m.queued.clear();
     }
@@ -1576,6 +1636,44 @@ fn direct(c: &mut Check) -> R<()> {
             Ok(procs("job")?.trim().is_empty() && !procs("listener")?.contains("Runner.Worker"))
         })?;
     }
+    // what a job may leave for the next one when the job-completed hook does not run (a job can
+    // stop it): files in the tool cache and the home, a changed shell init file, a process that
+    // got out of the unit. Root takes them away before the runner starts again.
+    must(&format!("systemctl stop {unit}"))?;
+    must(&format!(
+        "sudo -u {user} bash -c 'mkdir -p {home}/work/_tool/planted {home}/.cache/planted && echo evil > {home}/.bashrc' && systemd-run --quiet --uid={user} --unit=escaped sleep 600"
+    ))?;
+    must(&format!("systemctl start {unit}"))?;
+    wait_for("the runner's leftovers are gone", 20, &mut || {
+        Ok(!sh("systemctl is-active --quiet escaped")?.0
+            && !sh(&format!("test -e {home}/work/_tool/planted"))?.0)
+    })?;
+    if sh(&format!("test -e {home}/.cache"))?.0
+        || !sh(&format!("cmp -s /etc/skel/.bashrc {home}/.bashrc"))?.0
+        || sh(&format!("test \"$(stat -c %U {home}/.bashrc)\" = {user}")).map(|(ok, _)| !ok)?
+    {
+        return Err(format!(
+            "the runner started with what the last job left:\n{}",
+            must(&format!("ls -la {home} {home}/work"))?
+        ));
+    }
+    let said = must(&format!(
+        "journalctl -q -u {unit} --since=-2min -o cat | grep 'removed what the last job left' || true"
+    ))?;
+    if !said.contains("~/.cache")
+        || !said.contains("~/work/_tool")
+        || !said.contains("killed processes")
+    {
+        return Err(format!(
+            "the runner's journal does not say what root took away: {said}"
+        ));
+    }
+    // the start above started the stand-in's job again: end it, so that the runner is idle
+    must(&format!("/root/runyard host stop-job {unit}"))?;
+    wait_for("the job's processes end", 10, &mut || {
+        Ok(procs("job")?.trim().is_empty() && !procs("listener")?.contains("Runner.Worker"))
+    })?;
+    c.ok("before each start, root puts the runner back to a clean state: what the last job left in its home and tool cache, a changed shell init file and a process that got out of the unit are gone, and the journal names them");
     // what doctor sees on the host: a runner user's process outside the runners' units fails;
     // a service nobody declared is unknown until it is declared with a reason
     must(&format!(

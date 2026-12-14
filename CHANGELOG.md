@@ -15,6 +15,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- When a served repository becomes public, its idle runners are stopped at once (also on a host without a limit on concurrent jobs) and their home and work area are emptied; `status` and `doctor` say so. `runyard sync` removes the runners.
+- Before each start of a runner, root puts it back to a clean state: its home keeps only the runner and an emptied work area, the shell init files come again from /etc/skel, and processes of its user outside the runner's unit are killed. The job-completed hook still cleans up after each job; a runner that cannot be cleaned does not start, and its journal says why.
 - runyard-scout runs as a user systemd makes for it (`DynamicUser=`), not root: it gets the read tokens as credentials, writes only `/run/runyard-scout` (where its answers and the tokens' expiry now are) and has no capabilities. The network check moved to a process of its own, runyard-probe (a timer, as root). `runyard token set` and `token remove` restart runyard-scout so that it sees the change.
 - CI checks the dependencies for known vulnerabilities, yanked versions, licenses and sources (`cargo deny`, `deny.toml`), on each change of them and weekly.
 - Jobs no longer see the system bus or Avahi's socket; they need neither.

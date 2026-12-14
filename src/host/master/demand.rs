@@ -1176,6 +1176,13 @@ pub fn look_unserved(
 /// How often the served repositories' visibility is asked (one request per repository).
 pub const PUBLIC_SECS: i64 = 300;
 
+/// PUBLIC_SECS, or RUNYARD_PUBLIC_POLL in tests.
+pub fn public_secs() -> i64 {
+    crate::host::test_env("RUNYARD_PUBLIC_POLL")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PUBLIC_SECS)
+}
+
 /// Is the repository public? GitHub's answer for owner/repo, with the owner's read token.
 pub fn is_public(api: &dyn Api, owner: &str, repo: &str) -> Result<bool, ApiError> {
     let v = api.get(owner, &format!("/repos/{owner}/{repo}"))?;
@@ -1221,7 +1228,7 @@ pub fn public_summary(st: Option<&State>) -> Option<String> {
     names.dedup();
     let verb = if names.len() == 1 { "is" } else { "are" };
     Some(format!(
-        "{} {verb} public: their runners get no seat, and the job hook refuses their jobs. Run `runyard sync` on your machine to remove them",
+        "{} {verb} public: their runners get no seat, an idle one is stopped and its files are emptied, and the job hook refuses their jobs. Run `runyard sync` on your machine to remove them",
         names.join(", ")
     ))
 }
