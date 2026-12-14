@@ -1378,7 +1378,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {rd}/_diag {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > .env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt t x t.tgz\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -1504,6 +1504,15 @@ fn direct(c: &mut Check) -> R<()> {
         ));
     }
     c.ok("a job cannot change its runner's directory (read-only to the unit but for _diag): nothing it leaves there reaches the next job");
+    if sh("test -S /run/dbus/system_bus_socket")?.0 {
+        let bus = must(&format!("cat {rd}/_diag/bus.txt"))?;
+        if bus.trim() != "hidden" {
+            return Err(format!("a job can reach the system bus: {bus}"));
+        }
+        c.ok("a job cannot reach the system bus (nor Avahi's socket): no daemon browses or announces on the LAN for it");
+    } else {
+        c.not_here("a job cannot reach the system bus: this container runs no system bus");
+    }
     if c.enforced && !seen.contains("192.168.77.1: denied")
         || !seen.contains("198.51.100.1: allowed")
         || !seen.contains("127.0.0.1: allowed")
@@ -1546,6 +1555,20 @@ fn direct(c: &mut Check) -> R<()> {
         c.ok(
             "an exception with its reason (allow-networks CIDR:reason) opens that address to jobs",
         );
+        must(
+            "runyard config set deny-networks 198.51.100.0/24:test-campus >/dev/null && /root/runyard host network-check >/dev/null",
+        )?;
+        must(&format!(
+            "rm -f {rd}/_diag/probe.txt && systemctl restart {unit}"
+        ))?;
+        let seen = probe("the job's network probe with a range declared to deny")?;
+        if !seen.contains("198.51.100.1: DENIED") {
+            return Err(format!("deny-networks did not close 198.51.100.1:\n{seen}"));
+        }
+        must(
+            "runyard config set deny-networks none >/dev/null && /root/runyard host network-check >/dev/null",
+        )?;
+        c.ok("a range declared to deny (deny-networks CIDR:reason) keeps jobs off it, past the private ones");
         // the restart above started the stand-in's job again: end it, so that the runner is idle
         must(&format!("/root/runyard host stop-job {unit}"))?;
         wait_for("the job's processes end", 10, &mut || {

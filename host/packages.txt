@@ -24,6 +24,8 @@ tzdata
 unattended-upgrades
 # Needed by Node.js 25+ that setup-node etc. put in the tool cache (per a note in actions/runner's installdependencies.sh)
 libatomic1
+# runyard: tracepath names the first addresses past the router that jobs reach (doctor, sync)
+iputils-tracepath
 # Admin only (not used by jobs): mDNS so the Mac can reach <hostname>.local
 avahi-daemon
 # Admin only (not used by jobs): resource monitor
