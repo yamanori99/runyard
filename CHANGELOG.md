@@ -8,6 +8,9 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- `sync` manages hosts from 0.20.0, the oldest a new version takes over (before: 0.8.0); an older host is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 are gone.
+- A release is named X.Y.Z everywhere: `update --release 0.21.1` (`v0.21.1` is still taken), and a declaration's `version = "v0.21.1"` is taken with a note to write `"0.21.1"`. `version = "dev@<commit>"` takes the commit's first 12 digits or more, as `update --dev <commit>` does.
+- The help names the exit codes (0 done, 1 found wrong, 2 could not run, 3 not now), and says what `--host` means for `sync`.
 - Breaking: the declaration is `runyard.toml` (was `fleet.toml`) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`); the old names are read until 0.23, with a note. `sync --follow` is `sync --watch`, and `sync --apply` is gone (`sync` asks after the plan; `--yes` does not ask).
 - A new resident process, runyard-scout, asks GitHub and checks the network; runyard-master no longer reads a token and uses scout's answers only while they are fresh (demand 90 s, network 15 minutes), else seats by turns and runners offline.
 - A new resident process, runyard-observe, looks at the runners' jobs, memory, CPU and disk and keeps what each job used; runyard-master gives a seat only on a look at most 10 s old (else none, and status says why), and no longer reads the jobs itself to decide.
@@ -24,7 +27,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
-- The notes of a release begin with the command that installs it (`runyard update --release vX.Y.Z`), and those of a development build with the one that installs that build: `runyard update --dev <commit>` (new: its first 12 digits or more). The 3 newest development builds are kept (before, only the newest).
+- The notes of a release begin with the command that installs it (`runyard update --release X.Y.Z`), and those of a development build with the one that installs that build: `runyard update --dev <commit>` (new: its first 12 digits or more). The 3 newest development builds are kept (before, only the newest).
 - `sync` does all of it: when the configuration repository is only behind origin (nothing of its own), sync brings it forward (fast-forward) and says so; a newer runyard for this machine (on the line it is on: release or development) is planned first, installed after a yes (or with `--yes`), and the sync goes on with it.
 - When the default branch has a commit whose development build is still being made, `sync` and `update --dev` wait for it (at most 15 minutes; Ctrl-C uses the newest published one) and say so, instead of installing the build before it.
 - `sync --verbose` and `update --verbose` show what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.

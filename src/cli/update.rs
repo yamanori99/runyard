@@ -102,7 +102,8 @@ pub fn release(want: Option<&str>, verbose: bool) -> Result<(i32, Option<PathBuf
     let mut rp = Report::stdout(verbose);
     rp.heading(&this_host(), Some("runyard update"));
     let tag = match want {
-        Some(t) => t.to_string(),
+        Some(t) => crate::builds::tag_of(t)
+            .ok_or_else(|| format!("--release {t}: name a release as X.Y.Z (0.21.1)"))?,
         None => crate::builds::latest_tag()?,
     };
     let me = env!("RUNYARD_VERSION_LONG");

@@ -467,6 +467,17 @@ pub fn own_build() -> Result<Build, String> {
 }
 
 /// Is `t` a tag vX.Y.Z?
+/// The tag of a release a person names: X.Y.Z, the way runyard writes it, or vX.Y.Z, its tag.
+pub fn tag_of(given: &str) -> Option<String> {
+    let t = given.trim();
+    let tag = if t.starts_with('v') {
+        t.to_string()
+    } else {
+        format!("v{t}")
+    };
+    valid_tag(&tag).then_some(tag)
+}
+
 pub fn valid_tag(t: &str) -> bool {
     let Some(v) = t.strip_prefix('v') else {
         return false;
@@ -496,7 +507,7 @@ pub fn latest_tag() -> Result<String, String> {
         Ok(t)
     } else {
         Err(format!(
-            "cannot tell the latest release of {} (got '{t}'); name one with --release vX.Y.Z",
+            "cannot tell the latest release of {} (got '{t}'); name one with --release X.Y.Z",
             repo()
         ))
     }
@@ -772,6 +783,14 @@ pub fn install_over(program: &Path, dest: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_is_named_with_or_without_its_v() {
+        assert_eq!(tag_of("0.21.1").as_deref(), Some("v0.21.1"));
+        assert_eq!(tag_of("v0.21.1").as_deref(), Some("v0.21.1"));
+        assert_eq!(tag_of("0.21"), None);
+        assert_eq!(tag_of("vv0.21.1"), None);
+    }
 
     #[test]
     fn a_build_of_the_default_branch_that_is_being_made_is_waited_for() {
