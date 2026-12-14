@@ -5,9 +5,10 @@
 //! branch does not have. A host must not be made to match a declaration that is out of date or
 //! that only one machine has.
 //!
-//! runyard only reads the repository and fetches it (which changes no file and no branch of the
-//! checkout): it never pulls, merges, commits or pushes. What to do about a stop is left to the
-//! person, and the message says how.
+//! runyard reads the repository and fetches it. When the checkout is only behind (on origin's
+//! default branch, which it follows, with nothing of its own: no commit and no change), sync
+//! brings it forward (a fast-forward, which loses nothing) and says so; it never merges, commits
+//! or pushes. What to do about a stop is left to the person, and the message says how.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,6 +34,62 @@ pub struct Facts {
     pub elsewhere: Vec<(String, u32)>,
     /// The fetch failed: why (the checks then use what was fetched before).
     pub fetch_failed: Option<String>,
+}
+
+impl Facts {
+    /// Only behind: on origin's default branch, which it follows, fetched, with nothing of its
+    /// own and nothing elsewhere. Then a fast-forward brings it up to date and loses nothing.
+    pub fn only_behind(&self) -> bool {
+        self.behind > 0
+            && self.ahead == 0
+            && self.dirty.is_empty()
+            && self.elsewhere.is_empty()
+            && self.fetch_failed.is_none()
+            && self.branch.is_some()
+            && self.default.is_some()
+            && self.upstream == self.default
+    }
+}
+
+/// Bring the checkout that holds `file` forward to `to` (origin/<default>), fast-forward only.
+/// What it did ("3 commits of origin/main: abc1234..def5678"), or why not.
+pub fn fast_forward(file: &Path, to: &str) -> Result<String, String> {
+    let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let dir = file
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let top =
+        PathBuf::from(git(&dir, &["rev-parse", "--show-toplevel"]).ok_or("not a git checkout")?);
+    let before = git(&top, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let n = count(&top, &format!("HEAD..{to}"), None);
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(&top)
+        .args(["merge", "--ff-only", "--quiet", to])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !o.status.success() {
+        let e = String::from_utf8_lossy(&o.stderr);
+        return Err(e
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("git merge --ff-only failed")
+            .trim()
+            .to_string());
+    }
+    let after = git(&top, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    Ok(format!(
+        "{} of {to}: {before}..{after}",
+        if n == 1 {
+            "1 commit".to_string()
+        } else {
+            format!("{n} commits")
+        }
+    ))
 }
 
 /// Why sync stops (empty: it may go on), and what it only notes.
@@ -246,6 +303,41 @@ mod tests {
         let (stop, note) = verdict(&Facts { ahead: 2, ..ok() });
         assert!(stop.is_empty());
         assert!(note[0].contains("2 commit(s)") && note[0].contains("not pushed"));
+    }
+
+    #[test]
+    fn only_a_checkout_with_nothing_of_its_own_is_brought_forward() {
+        assert!(Facts { behind: 2, ..ok() }.only_behind());
+        assert!(!ok().only_behind());
+        for f in [
+            Facts {
+                behind: 1,
+                ahead: 1,
+                ..ok()
+            },
+            Facts {
+                behind: 1,
+                dirty: vec!["runyard.toml".into()],
+                ..ok()
+            },
+            Facts {
+                behind: 1,
+                fetch_failed: Some("offline".into()),
+                ..ok()
+            },
+            Facts {
+                behind: 1,
+                upstream: Some("origin/config".into()),
+                ..ok()
+            },
+            Facts {
+                behind: 1,
+                elsewhere: vec![("origin/x".into(), 1)],
+                ..ok()
+            },
+        ] {
+            assert!(!f.only_behind(), "{f:?}");
+        }
     }
 
     #[test]

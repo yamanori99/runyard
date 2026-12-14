@@ -168,6 +168,192 @@ fn latest_dev() -> Result<(String, Option<String>), String> {
     })
 }
 
+/// GitHub's answer to `path` (gh when signed in, else curl).
+fn api_json(path: &str) -> Result<serde_json::Value, String> {
+    let body = match Captured::gh(&["api", path]).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => curl(&[
+            "-H",
+            "Accept: application/vnd.github+json",
+            &format!("https://api.github.com/{path}"),
+        ])?,
+    };
+    serde_json::from_slice(&body).map_err(|e| format!("GitHub's answer does not read: {e}"))
+}
+
+/// Whether the newest commit of the default branch has its development build.
+#[derive(Debug, PartialEq)]
+pub enum MainDev {
+    /// It has (or it cannot be told: then what is published is used).
+    Published,
+    /// Its checks or its build still run: its commit, and the seconds since they began.
+    Pending { commit: String, since: u64 },
+    /// They ended without one (a check failed): its commit.
+    NotMade { commit: String },
+}
+
+/// [`MainDev`] from the default branch's newest commit and the workflow runs of that commit
+/// (Lint, then Development build), given the newest published development build's tag.
+pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i64) -> MainDev {
+    if head.len() < 12 || dev_release_tag(head) == published {
+        return MainDev::Published;
+    }
+    let runs: Vec<&serde_json::Value> = runs
+        .get("workflow_runs")
+        .and_then(|r| r.as_array())
+        .map(|r| {
+            r.iter()
+                .filter(|x| {
+                    matches!(
+                        x.get("name").and_then(|n| n.as_str()),
+                        Some("Lint" | "Development build")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let commit = head.to_string();
+    let running = runs
+        .iter()
+        .filter(|r| r.get("status").and_then(|s| s.as_str()) != Some("completed"))
+        .filter_map(|r| r.get("created_at").and_then(|c| c.as_str()))
+        // 2026-12-14T05:45:24Z
+        .filter_map(|c| {
+            crate::host::master::demand::parse_expiry(&format!(
+                "{} UTC",
+                c.trim_end_matches('Z').replacen('T', " ", 1)
+            ))
+        })
+        .min();
+    match running {
+        Some(t) => MainDev::Pending {
+            commit,
+            since: (now - t).max(0) as u64,
+        },
+        // the build starts when Lint has passed: a moment when neither runs
+        None if runs.iter().any(|r| {
+            r.get("name").and_then(|n| n.as_str()) == Some("Lint")
+                && r.get("conclusion").and_then(|c| c.as_str()) == Some("success")
+        }) && !runs
+            .iter()
+            .any(|r| r.get("name").and_then(|n| n.as_str()) == Some("Development build")) =>
+        {
+            MainDev::Pending { commit, since: 0 }
+        }
+        None if runs.is_empty() => MainDev::Pending { commit, since: 0 },
+        None => MainDev::NotMade { commit },
+    }
+}
+
+fn main_dev(published: &str) -> MainDev {
+    let r = repo();
+    let Ok(head) = api_json(&format!("repos/{r}/commits/HEAD")) else {
+        return MainDev::Published;
+    };
+    let Some(sha) = head.get("sha").and_then(|s| s.as_str()) else {
+        return MainDev::Published;
+    };
+    let Ok(runs) = api_json(&format!(
+        "repos/{r}/actions/runs?head_sha={sha}&per_page=20"
+    )) else {
+        return MainDev::Published;
+    };
+    main_dev_of(sha, &runs, published, crate::host::unix_now())
+}
+
+/// When the default branch has a commit whose development build is still being made, wait for it
+/// (at most 15 minutes; Ctrl-C ends the wait), saying so: this machine and the hosts are then on
+/// what is on the default branch, not one build behind. A build that was not made is said, and
+/// the newest published one is used.
+pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) {
+    const MOST: u64 = 15 * 60;
+    if base().0.starts_with("file://") {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let mut said = false;
+    let _guard = CtrlC::catch();
+    loop {
+        // a build published meanwhile is the newest now
+        let Ok((published, _)) = latest_dev() else {
+            return;
+        };
+        let using = published
+            .trim_start_matches("dev-")
+            .get(..7)
+            .unwrap_or("")
+            .to_string();
+        match main_dev(&published) {
+            MainDev::Published => {
+                if said {
+                    say("its development build is published");
+                }
+                return;
+            }
+            MainDev::NotMade { commit } => {
+                say(&format!(
+                    "the default branch is at {}, which has no development build (its checks failed, or it needed none); using {using}",
+                    short(&commit)
+                ));
+                return;
+            }
+            MainDev::Pending { commit, since } => {
+                if !said {
+                    said = true;
+                    say(&format!(
+                        "the default branch is at {}, whose development build is being made (begun {} min ago); waiting for it, at most 15 min (Ctrl-C: use {using})",
+                        short(&commit),
+                        since / 60
+                    ));
+                }
+            }
+        }
+        if start.elapsed().as_secs() >= MOST {
+            say(&format!("not ready after 15 min; using {using}"));
+            return;
+        }
+        for _ in 0..150 {
+            if CtrlC::caught() {
+                say(&format!("not waiting any more; using {using}"));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+static CAUGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_ctrl_c(_: libc::c_int) {
+    CAUGHT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Ctrl-C ends a wait instead of the program, until this is dropped.
+struct CtrlC;
+
+impl CtrlC {
+    fn catch() -> CtrlC {
+        CAUGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the handler only stores into an atomic, which is async-signal-safe.
+        unsafe {
+            libc::signal(libc::SIGINT, on_ctrl_c as *const () as libc::sighandler_t);
+        }
+        CtrlC
+    }
+    fn caught() -> bool {
+        CAUGHT.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for CtrlC {
+    fn drop(&mut self) {
+        // SAFETY: back to the default action.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+        }
+    }
+}
+
 /// The first published pre-release named dev-<12 hex digits> in a list of releases: its tag,
 /// and its title when it is a version.
 pub fn newest_dev(list: &serde_json::Value) -> Option<(String, Option<String>)> {
@@ -566,6 +752,52 @@ pub fn install_over(program: &Path, dest: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_of_the_default_branch_that_is_being_made_is_waited_for() {
+        let head = "29925b571130aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let runs = |v: serde_json::Value| serde_json::json!({ "workflow_runs": v });
+        let now = 1_000_000;
+        // published already
+        assert_eq!(
+            main_dev_of(head, &runs(serde_json::json!([])), "dev-29925b571130", now),
+            MainDev::Published
+        );
+        // its Lint runs (begun 2 minutes ago)
+        let lint = serde_json::json!([{ "name": "Lint", "status": "in_progress", "created_at": "1970-01-12T13:44:40Z" }]);
+        assert_eq!(
+            main_dev_of(head, &runs(lint), "dev-3f547efa2b75", now),
+            MainDev::Pending {
+                commit: head.into(),
+                since: 120
+            }
+        );
+        // Lint passed, the build has not begun yet
+        let passed = serde_json::json!([{ "name": "Lint", "status": "completed", "conclusion": "success", "created_at": "1970-01-12T13:44:40Z" }]);
+        assert!(matches!(
+            main_dev_of(head, &runs(passed), "dev-3f547efa2b75", now),
+            MainDev::Pending { .. }
+        ));
+        // Lint failed: no build will come
+        let failed = serde_json::json!([{ "name": "Lint", "status": "completed", "conclusion": "failure", "created_at": "1970-01-12T13:44:40Z" }]);
+        assert_eq!(
+            main_dev_of(head, &runs(failed), "dev-3f547efa2b75", now),
+            MainDev::NotMade {
+                commit: head.into()
+            }
+        );
+        // the build ended without publishing
+        let built = serde_json::json!([
+            { "name": "Lint", "status": "completed", "conclusion": "success", "created_at": "1970-01-12T13:44:40Z" },
+            { "name": "Development build", "status": "completed", "conclusion": "failure", "created_at": "1970-01-12T13:44:40Z" }
+        ]);
+        assert_eq!(
+            main_dev_of(head, &runs(built), "dev-3f547efa2b75", now),
+            MainDev::NotMade {
+                commit: head.into()
+            }
+        );
+    }
 
     #[test]
     fn tags() {

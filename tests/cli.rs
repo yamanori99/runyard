@@ -1843,6 +1843,39 @@ exit 0"#,
 }
 
 #[test]
+fn sync_offers_a_newer_runyard_for_this_machine_first() {
+    let f = Fake::new("sync-newer-here");
+    fake_sync(&f, &sync_state());
+    // a newer development build than this one is published
+    let other = "1".repeat(40);
+    let tag = format!("dev-{}", &other[..12]);
+    let d = f.dir.join("rel/download").join(&tag);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(f.dir.join("rel/dev-latest"), format!("{tag}\n")).unwrap();
+    fs::write(
+        d.join("SHA256SUMS"),
+        format!(
+            "{}  runyard-dev-{other}-x86_64-unknown-linux-musl.tar.gz\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let file = f.root().join("runyard.toml");
+    // no terminal to ask: offered, kept, and the hosts planned with this one
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}{err}");
+    for want in [
+        "this machine",
+        "  update  ",
+        "-> dev build 1111111 (then this sync goes on with it)",
+        "this machine keeps its runyard; the hosts are planned with it",
+        "host-a",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+}
+
+#[test]
 fn sync_updates_a_host_before_host_install_the_way_it_was() {
     let f = Fake::new("sync-old-update");
     fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
@@ -2095,12 +2128,32 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
     );
     assert!(out.contains("add     acme/BetaRun-dev"), "{out}");
 
-    // another machine pushed a change to the default branch: fetched, and sync stops
+    // another machine pushed a change to the default branch: fetched and brought forward here
+    // (this checkout has nothing of its own), then the plan of what was pushed
     change_and_push(&other, "main");
+    let (code, out, _) = sync();
+    assert!(
+        code == 1
+            && out.contains("pulled 1 commit of origin/main: ")
+            && out.contains("add     acme/BetaRun-dev")
+            && out.contains("changes planned"),
+        "{out}"
+    );
+    assert!(
+        fs::read_to_string(&file).unwrap().contains("# changed"),
+        "the checkout was brought forward"
+    );
+
+    // behind, but with a change of its own: nothing is pulled over it, and sync stops
+    change_and_push(&other, "main");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{text}\n# mine\n")).unwrap();
     let (code, out, _) = sync();
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("1 commit(s) behind origin/main")
+        !out.contains("pulled")
+            && out.contains("1 commit(s) behind origin/main")
+            && out.contains("not committed (runyard.toml)")
             && out.contains("✗ nothing was changed: the declaration's checkout is not what was pushed. Next: fix it as said above, then runyard sync"),
         "{out}"
     );
@@ -2108,6 +2161,7 @@ fn sync_fetches_the_configuration_and_stops_when_the_checkout_is_not_what_origin
         !out.contains("add     acme/BetaRun-dev"),
         "no plan from an old declaration: {out}"
     );
+    fs::write(&file, &text).unwrap();
     git_in(&mine, &["pull", "-q", "--ff-only"]);
     // up to date again: the plan, not a stop (1: changes planned, no terminal to ask)
     let (code, out, _) = sync();
