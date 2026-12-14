@@ -380,7 +380,12 @@ enum HostCmd {
     },
     /// Write what jobs may reach on the network, try it out, and record the result (runners go
     /// online only after a check passed).
-    NetworkCheck,
+    NetworkCheck {
+        /// Only when due (runyard-netcheck.timer): after boot, 10 minutes after a check that
+        /// passed, at once after one that failed; not during an update or OS maintenance.
+        #[arg(long)]
+        when_due: bool,
+    },
     /// End the job a runner runs now, all of its processes, and keep the runner online (a
     /// runner unit of 0.18; the job is reported as failed on GitHub).
     StopJob { unit: String },
@@ -1081,17 +1086,22 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             (false, Some(v), Some(s)) => host::runner::listener::swap(&v, &s)?,
             _ => return Err("--version and --sha256, or --back".into()),
         },
-        HostCmd::NetworkCheck => match host::master::network::check(&p, &mut Stdout) {
-            host::master::network::State::Ok => {
-                crate::out::data("network: jobs reach the internet, not the LAN (checked)");
-                0
+        HostCmd::NetworkCheck { when_due: true } => {
+            host::master::network::when_due(&p, &mut Stdout)
+        }
+        HostCmd::NetworkCheck { when_due: false } => {
+            match host::master::network::check(&p, &mut Stdout) {
+                host::master::network::State::Ok => {
+                    crate::out::data("network: jobs reach the internet, not the LAN (checked)");
+                    0
+                }
+                host::master::network::State::Fail(e) => {
+                    crate::out::error(&format!("network: {e}"));
+                    1
+                }
+                host::master::network::State::Unknown => 1,
             }
-            host::master::network::State::Fail(e) => {
-                crate::out::error(&format!("network: {e}"));
-                1
-            }
-            host::master::network::State::Unknown => 1,
-        },
+        }
         HostCmd::Netns { action, key } => {
             if action == "up" {
                 host::netns::up(&p, &key)?;

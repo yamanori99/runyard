@@ -48,7 +48,9 @@ fn forget_ended(seen: &Observation) {
     };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if let Some(u) = name.strip_prefix("expect.")
+        if let Some(u) = name
+            .strip_prefix("expect.")
+            .or_else(|| name.strip_prefix("name."))
             && !seen.busy(u)
         {
             let _ = fs::remove_file(e.path());
@@ -63,7 +65,11 @@ fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, ou
         let current = s.working_set.unwrap_or(0);
         if s.busy {
             let r = t.running.entry(u.clone()).or_insert_with(|| {
-                let key = job_sizes::running_job(u).map(|j| job_sizes::key(u, &j));
+                let job = job_sizes::running_job(u);
+                if let Some(j) = &job {
+                    job_sizes::write_name(u, j);
+                }
+                let key = job.map(|j| job_sizes::key(u, &j));
                 let b = book.get_or_insert_with(|| job_sizes::load(&p.var_lib));
                 // what it is counted to need until it shows its size: its record, the same job
                 // under another name, its repository's most, or half the budget (job_sizes.rs)
@@ -114,6 +120,7 @@ fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, ou
         .collect();
     for u in ended {
         let _ = fs::remove_file(job_sizes::expect_file(&u));
+        let _ = fs::remove_file(job_sizes::name_file(&u));
         crate::host::clerk::job_link::forget(&u);
         if let Some(r) = t.running.remove(&u)
             && let Some(k) = r.key

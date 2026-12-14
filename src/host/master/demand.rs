@@ -4,7 +4,7 @@
 //! Every POLL seconds (15) runyard-scout asks GitHub, for each repository with runners here, for
 //! its queued and in-progress workflow runs and their queued jobs, and counts the jobs that this
 //! host's runners of that repository could take (their labels are all among the runners'). The
-//! answer goes to /run/runyard-seats/demand.json, which the seat queue and `status` read.
+//! answer goes to /run/runyard-scout/demand.json, which the seat queue and `status` read.
 //!
 //! GitHub needs a token to show a private repository's runs. Only a read token is kept on the
 //! host: a fine-grained personal access token with read access to Actions and Metadata of the
@@ -94,6 +94,27 @@ pub fn tokens_dir() -> PathBuf {
     )
 }
 
+/// The name of the credential that runyard-scout.service loads from tokens_dir()
+/// (`LoadCredential=tokens:/etc/runyard/tokens`): systemd names each file `tokens_<owner>`.
+pub const CREDENTIAL: &str = "tokens";
+
+/// Where the tokens are read here: the credentials systemd gave this process (runyard-scout,
+/// which runs as a user of its own and cannot read /etc/runyard/tokens), else tokens_dir().
+pub fn token_source() -> PathBuf {
+    credentials().unwrap_or_else(tokens_dir)
+}
+
+fn credentials() -> Option<PathBuf> {
+    std::env::var_os("CREDENTIALS_DIRECTORY")
+        .filter(|c| !c.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `dir` is the credentials directory: its files are `tokens_<owner>`, placed by systemd.
+fn is_credentials(dir: &Path) -> bool {
+    credentials().is_some_and(|c| c == dir)
+}
+
 /// An owner name as GitHub allows it (letters, digits, single dashes): safe as a file name.
 pub fn valid_owner(o: &str) -> bool {
     !o.is_empty()
@@ -109,7 +130,8 @@ pub fn looks_like_pat(t: &str) -> bool {
     (40..=255).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Read the owner's token: a regular root-owned file that no one else can read.
+/// Read the owner's token: a regular root-owned file that no one else can read (or the
+/// credential systemd placed for this process, readable by it alone).
 pub fn read_token(dir: &Path, owner: &str) -> Result<String, ApiError> {
     if !valid_owner(owner) {
         return Err(ApiError::BadTokenFile {
@@ -117,7 +139,12 @@ pub fn read_token(dir: &Path, owner: &str) -> Result<String, ApiError> {
             why: "not a GitHub owner name".into(),
         });
     }
-    let path = dir.join(owner);
+    let cred = is_credentials(dir);
+    let path = if cred {
+        dir.join(format!("{CREDENTIAL}_{owner}"))
+    } else {
+        dir.join(owner)
+    };
     let bad = |why: String| ApiError::BadTokenFile {
         owner: owner.into(),
         why,
@@ -134,10 +161,10 @@ pub fn read_token(dir: &Path, owner: &str) -> Result<String, ApiError> {
     if !m.file_type().is_file() {
         return Err(bad(format!("{} is not a regular file", path.display())));
     }
-    if !crate::host::testing() && m.uid() != 0 {
+    if !cred && !crate::host::testing() && m.uid() != 0 {
         return Err(bad(format!("{} is not owned by root", path.display())));
     }
-    if m.mode() & 0o077 != 0 {
+    if !cred && m.mode() & 0o077 != 0 {
         return Err(bad(format!(
             "{} can be read by others (mode {:o}); it must be 0600",
             path.display(),
@@ -230,7 +257,7 @@ const EXPIRY_MARK: &str = "runyard-token-expiry:";
 /// When each owner's read token expires, as GitHub says with every answer (unix seconds; the
 /// header is absent for a token without an expiry).
 pub fn expiry_dir() -> PathBuf {
-    crate::host::Paths::get().var_lib.join("token-expiry")
+    crate::host::scout::dir().join("token-expiry")
 }
 
 /// Keep what GitHub said of the owner's token: the time, or nothing for a token that does not
@@ -562,7 +589,7 @@ impl State {
 }
 
 pub fn state_path() -> PathBuf {
-    super::seats::dir().join("demand.json")
+    crate::host::scout::dir().join("demand.json")
 }
 
 pub fn load(path: &Path) -> Option<State> {
@@ -925,7 +952,7 @@ pub fn interval(poll: f64, repos: usize) -> f64 {
 /// Where runyard-scout writes the time (Unix seconds) it started: a look older than that is
 /// from before it, and is not a sign of a stuck runyard-scout while its first look runs.
 pub fn started_path() -> PathBuf {
-    super::seats::dir().join("scout.started")
+    crate::host::scout::dir().join("scout.started")
 }
 
 pub fn mark_started(path: &Path, epoch: i64) {
@@ -1037,10 +1064,20 @@ const REPO_PAGES: u32 = 10;
 
 /// The owners with a token file here (valid owner names only), sorted.
 pub fn token_owners(dir: &Path) -> Vec<String> {
+    let prefix = if is_credentials(dir) {
+        format!("{CREDENTIAL}_")
+    } else {
+        String::new()
+    };
     let mut v: Vec<String> = fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_prefix(prefix.as_str())
+                        .map(String::from)
+                })
                 .filter(|o| valid_owner(o))
                 .collect()
         })

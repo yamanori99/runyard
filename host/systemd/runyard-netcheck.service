@@ -1,0 +1,13 @@
+[Unit]
+Description=runyard-netcheck: write what jobs may reach on the network and try it out (runners go online only after it passed)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/opt/runyard/maintenance/runyard-netcheck.sh
+
+[Service]
+Slice=runyard-system.slice
+Type=oneshot
+# Due after boot, 10 minutes after one that passed, and at once after one that failed; the program
+# decides (host network-check --when-due). Each probe is bounded (25 s).
+ExecStart=/opt/runyard/maintenance/runyard-netcheck.sh
+TimeoutStartSec=2min

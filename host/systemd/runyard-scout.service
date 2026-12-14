@@ -1,5 +1,5 @@
 [Unit]
-Description=runyard-scout: ask GitHub for queued jobs and try what jobs may reach, for runyard-master
+Description=runyard-scout: ask GitHub for queued jobs and the jobs runners run, for runyard-master
 After=network-online.target runyard-clock.service
 ConditionPathExists=/opt/runyard/maintenance/runyard-scout.sh
 
@@ -7,15 +7,47 @@ ConditionPathExists=/opt/runyard/maintenance/runyard-scout.sh
 Slice=runyard-system.slice
 OOMScoreAdjust=-900
 # It says when it is ready and pings the watchdog after every stage; each stage is bounded (GitHub
-# 50 s, the network check 1 min). Stuck, systemd stops it and Restart= starts it again; meanwhile
-# runyard-master takes what it wrote last as too old: seats by turns, runners offline once the
-# network check is stale.
+# 50 s). Stuck, systemd stops it and Restart= starts it again; meanwhile runyard-master takes what
+# it wrote last as too old: seats by turns.
 Type=notify
 NotifyAccess=main
 WatchdogSec=3min
 ExecStart=/opt/runyard/maintenance/runyard-scout.sh
 Restart=always
 RestartSec=5
+# The one role that talks to the internet with a token holds nothing else (src/host/scout.rs): a
+# user of its own for as long as it runs, the read tokens as credentials only it can read, one
+# directory to write (/run/runyard-scout, readable by all; made anew at each start, since a
+# directory kept across restarts would sit under the root-only /run/private), no capabilities.
+DynamicUser=yes
+LoadCredential=tokens:/etc/runyard/tokens
+RuntimeDirectory=runyard-scout
+RuntimeDirectoryMode=0755
+UMask=0022
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target

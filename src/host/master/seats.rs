@@ -349,7 +349,7 @@ pub fn check(unit: &str) -> i32 {
         // fail-closed: a job must not run where it could reach the LAN (network.rs)
         (super::network::State::Fail(e), _) => Err(format!("network: {e}")),
         (super::network::State::Unknown, _) => Err(
-            "network: what jobs may reach has not been checked since boot; runyard-master checks it and starts the runners".into(),
+            "network: what jobs may reach has not been checked since boot; runyard-netcheck checks it within a minute, and runners start after it passed".into(),
         ),
         // also without a limit: a runner that ended after its job (run --once) and is started
         // again by systemd must not take another one while an update drains the runners

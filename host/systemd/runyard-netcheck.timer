@@ -1,0 +1,11 @@
+[Unit]
+Description=runyard-netcheck: what jobs may reach, after boot and every minute when due
+
+[Timer]
+OnBootSec=0
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

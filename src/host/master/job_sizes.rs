@@ -331,6 +331,22 @@ pub fn running_job(unit: &str) -> Option<String> {
     job_name(&o.stdout)
 }
 
+/// `<seat dir>/name.<unit>`: the name of the job running on `unit`, written by runyard-observe
+/// (which reads it from the journal as root) for runyard-scout, which may not read the journal.
+pub fn name_file(unit: &str) -> PathBuf {
+    super::seats::dir().join(format!("name.{unit}"))
+}
+
+pub fn write_name(unit: &str, name: &str) {
+    let _ = crate::host::write_atomic(&name_file(unit), format!("{name}\n").as_bytes(), 0o644);
+}
+
+pub fn read_name(unit: &str) -> Option<String> {
+    let t = crate::instance::read_untrusted(&name_file(unit), 4096).ok()?;
+    let t = t.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
 /// `<seat dir>/expect.<unit>`: what the job running on `unit` is expected to need (bytes).
 pub fn expect_file(unit: &str) -> PathBuf {
     super::seats::dir().join(format!("expect.{unit}"))
