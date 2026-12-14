@@ -39,7 +39,7 @@ pub fn set(owner: &str, token_file: Option<&Path>) -> Result<i32, String> {
     }
     require_root()?;
     let token = match token_file {
-        Some(f) => crate::token::read_private_file(f, "token file")?
+        Some(f) => crate::registration_token::read_private_file(f, "token file")?
             .trim()
             .to_string(),
         None => prompt(owner)?,

@@ -1,9 +1,9 @@
 //! `add` and `remove` on the runner host (root).
 
 use crate::instance::{self, Instance};
+use crate::registration_token::{self, Kind};
 use crate::sys::{self, Host};
 use crate::target::{self, Target};
-use crate::token::{self, Kind};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -107,7 +107,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             maint.text.as_deref().unwrap_or("state unknown")
         ));
     }
-    crate::clock::require_good_clock()?;
+    crate::host::clock::require_good_clock()?;
     let p = crate::host::Paths::get();
     // remembered before anything is registered: doctor warns if it ever becomes public
     if let target::Target::Repo { owner, repo } = &o.target {
@@ -211,7 +211,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
             if token.is_none() {
                 // One token for the whole group: a registration token can register several
                 // runners within its hour.
-                token = Some(token::obtain(
+                token = Some(registration_token::obtain(
                     &o.target,
                     Kind::Registration,
                     o.token_file.as_deref(),
@@ -257,7 +257,8 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         .filter(|m| target::member_number(&base, &m.name).is_some_and(|k| k > count))
         .collect();
     if !extra.is_empty() {
-        let removal = token::obtain(&o.target, Kind::Removal, o.removal_token_file.as_deref())?;
+        let removal =
+            registration_token::obtain(&o.target, Kind::Removal, o.removal_token_file.as_deref())?;
         for m in extra {
             println!();
             println!("==> removing {} (above --count {count})", m.name);
@@ -571,7 +572,7 @@ fn queued_jobs(unit: &str) -> Vec<String> {
 /// `runyard start [instance...]`: enable and start the named instances (all if none).
 pub fn start(host: &Host, names: &[String]) -> Result<i32, String> {
     require_admin(host)?;
-    crate::clock::require_good_clock()?;
+    crate::host::clock::require_good_clock()?;
     let chosen: Vec<Instance> = if names.is_empty() {
         instance::discover(host)?
             .into_iter()
@@ -813,7 +814,7 @@ pub fn remove(host: &Host, o: &RemoveOpts) -> Result<i32, String> {
         {
             let target = Target::from_url(&r.url)
                 .ok_or_else(|| format!("cannot parse the registered URL {}", r.url))?;
-            token = Some(token::obtain(
+            token = Some(registration_token::obtain(
                 &target,
                 Kind::Removal,
                 o.token_file.as_deref(),
