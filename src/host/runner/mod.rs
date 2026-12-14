@@ -2,4 +2,5 @@
 
 pub mod instances;
 pub mod listener;
+pub mod reset;
 pub mod slices;

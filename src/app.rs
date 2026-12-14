@@ -396,6 +396,9 @@ enum HostCmd {
         action: String,
         key: String,
     },
+    /// The runner unit's ExecStartPre (as root): put the runner KEY back to a clean state, its
+    /// user's stray processes killed, before it starts.
+    ResetRunner { key: String },
     /// In a unit with the access lists: A must be refused, B reachable.
     NetProbe {
         #[arg(long)]
@@ -1109,6 +1112,11 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
             } else {
                 host::netns::down(&key)?;
             }
+            0
+        }
+        HostCmd::ResetRunner { key } => {
+            let said = host::runner::reset::reset(&p, &key)?;
+            host::say(&format!("{key}: {said}"));
             0
         }
         HostCmd::NetProbe {
