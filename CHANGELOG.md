@@ -64,6 +64,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- A runner could lose a job it had just taken when runyard-master moved its seat to another repository: the listener acknowledges a job seconds before it says "Running job" and starts Runner.Worker, and the check before the stop looked only at those. The job ran no step, and GitHub ended it about 10 minutes later. A listener whose log acknowledged a job request in the last minute now counts as busy, and a job cut off by a stop is always recorded and warned of.
 - After a password typed for sudo on a host, `sync` went on one line down and to the right: `ssh -t` holds the terminal raw, so its lines now end in CR LF.
 - A development build of the default branch that was cancelled (a job that found no machine in time) was taken as one that will not come, and its message said its checks had failed. `sync` and `update --dev` now wait for it as for one being made, up to 15 minutes; when a host gets an older build instead, the plan's update line names the commit and why.
 - The newest development build was taken to be the first that GitHub lists, which is not always the newest (a build is made as a draft and published later); `update --dev`, `sync` and the hosts on `channel = "dev"` could take an older build, and dev.yml could delete the newest. The newest is now the highest version, and dev.yml keeps only the build it published.

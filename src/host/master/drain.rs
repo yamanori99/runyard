@@ -246,7 +246,51 @@ fn shown(units: &[String]) -> String {
 }
 
 fn busy(unit: &str, invocation: &str) -> bool {
-    worker_busy(unit) || open_job(unit, invocation).is_some()
+    worker_busy(unit) || open_job(unit, invocation).is_some() || acknowledged(unit)
+}
+
+/// The listener took a job just now: its log (the newest `_diag/Runner_*.log`) acknowledged a job
+/// request in the last [`ACK_SECS`] seconds. It does so seconds before it says "Running job" and
+/// starts Runner.Worker; a seat taken from it in between cut the job off unseen (2026-12-14, a job
+/// of zero steps that GitHub ended 10 minutes later). Only a recent line counts: a job can write
+/// to `_diag` too, and a line it leaves there must not hold the seat for long.
+fn acknowledged(unit: &str) -> bool {
+    let wd = show(unit, "WorkingDirectory");
+    !wd.is_empty()
+        && newest_runner_log(&Path::new(&wd).join("_diag"))
+            .is_some_and(|t| took_a_job(&t, super::demand::now_epoch()))
+}
+
+/// How long an acknowledged job request counts: by then Runner.Worker runs, or there is no job.
+const ACK_SECS: i64 = 60;
+
+/// The text of the newest Runner_*.log in `diag` (its last 256 KiB).
+fn newest_runner_log(diag: &Path) -> Option<String> {
+    let newest = fs::read_dir(diag)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("Runner_") && n.ends_with(".log")
+        })
+        .max_by_key(|e| e.file_name())?;
+    let t = fs::read(newest.path()).ok()?;
+    let from = t.len().saturating_sub(256 * 1024);
+    Some(String::from_utf8_lossy(t.get(from..).unwrap_or_default()).into_owned())
+}
+
+/// A listener's log says it took a job in the [`ACK_SECS`] seconds before `now` (a line dated
+/// later than now is not believed).
+fn took_a_job(log: &str, now: i64) -> bool {
+    log.lines()
+        .filter(|l| l.contains("Acknowledging runner request"))
+        // [2026-12-14 19:08:25Z INFO BrokerMessageListener] Acknowledging runner request '...'.
+        .filter_map(|l| {
+            let stamp = l.strip_prefix('[')?.get(..20)?.trim_end_matches('Z');
+            super::demand::parse_expiry(&format!("{stamp} UTC"))
+        })
+        .any(|t| t <= now + 5 && now - t <= ACK_SECS)
 }
 
 /// Is the runner of this unit running a job now?
@@ -497,7 +541,9 @@ fn stop_if_idle_as(
         }
     }
     for (u, i) in units.iter().zip(&inv) {
-        if let Some(job) = open_job(u, i) {
+        let job = open_job(u, i)
+            .or_else(|| acknowledged(u).then(|| "a job it had just taken".to_string()));
+        if let Some(job) = job {
             let line = format!("{} {u}: {job}", crate::host::now_utc("%Y-%m-%d %H:%M:%SZ"));
             crate::host::update::steps::append(&p.drain_dir.join("cancelled"), &line);
             out.line(&format!(
@@ -771,5 +817,43 @@ mod waiting_tests {
             super::waiting_line("runyard-runner@example.A.jl.2.service", None),
             "waiting for example/A.jl #2 to finish its job"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listener_that_acknowledged_a_job_request_is_busy() {
+        let d = std::env::temp_dir().join(format!("runyard-diag-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(newest_runner_log(&d), None);
+        let now = super::super::demand::parse_expiry("2026-12-14 19:08:28 UTC").unwrap();
+        let ack = |at: &str| {
+            format!(
+                "[2026-12-14 {at}Z INFO BrokerMessageListener] Acknowledging runner request '22e8786c'.\n"
+            )
+        };
+        let listening = "[2026-12-14 19:06:51Z INFO Terminal] WRITE LINE: 2026-12-14 19:06:51Z: Listening for Jobs\n";
+        // an earlier run took a job; this run only listens; a worker's log is not the listener's
+        fs::write(d.join("Runner_20261214-190600-utc.log"), ack("19:08:20")).unwrap();
+        fs::write(d.join("Runner_20261214-190647-utc.log"), listening).unwrap();
+        fs::write(d.join("Worker_20261214-190700-utc.log"), ack("19:08:25")).unwrap();
+        assert!(!took_a_job(&newest_runner_log(&d).unwrap(), now));
+        // it acknowledges one: busy, before "Running job" and Runner.Worker
+        fs::write(
+            d.join("Runner_20261214-190647-utc.log"),
+            format!("{listening}{}", ack("19:08:25")),
+        )
+        .unwrap();
+        assert!(took_a_job(&newest_runner_log(&d).unwrap(), now));
+        // a minute later it counts no more (Runner.Worker tells by then)
+        assert!(!took_a_job(&ack("19:08:25"), now + 61));
+        // a line dated later than now (one a job left) is not believed
+        assert!(!took_a_job(&ack("19:20:00"), now));
+        assert!(!took_a_job("[garbage] Acknowledging runner request\n", now));
+        let _ = fs::remove_dir_all(&d);
     }
 }
