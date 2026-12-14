@@ -2,7 +2,7 @@
 //! 26.04, systemd 259) in a Docker container with systemd as PID 1. Stand-in runner units
 //! (`sleep infinity` as their own users) take the place of GitHub's runner, and a stand-in GitHub
 //! API served from here answers runyard-scout. What this covers and what it does not is listed in
-//! docs/testing.md.
+//! docs/development.md.
 //!
 //! Needs Docker with privileged containers. The image is built from tests/systemd/Dockerfile.
 
