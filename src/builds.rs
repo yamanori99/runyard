@@ -1,6 +1,6 @@
 //! Builds of runyard on GitHub: a release (tag vX.Y.Z), or a development build of the default
 //! branch (a pre-release `dev-<commit, 12 digits>`, published by .github/workflows/dev.yml after
-//! each successful CI of `main`, which then deletes the older ones; GitHub's "latest release"
+//! each successful CI of `main`, which keeps the 3 newest; GitHub's "latest release"
 //! never names a pre-release). Find one, download a platform's archive
 //! with SHA256SUMS, and check it before anything uses it. An archive is accepted only if (1) its
 //! SHA-256 matches SHA256SUMS of the same release, (2) its build provenance verifies with
@@ -382,6 +382,26 @@ fn commit_of_dev(tag: &str, target: &str) -> Result<String, String> {
     dev_commit_in(&String::from_utf8_lossy(&sums), target)
         .filter(|c| dev_release_tag(c) == tag)
         .ok_or_else(|| format!("{url} lists no development build for {target} of its commit"))
+}
+
+/// The full commit of the development build that `given` names (its first 12 hexadecimal digits
+/// or more), from its pre-release: the build must still be published.
+pub fn dev_commit_of(given: &str, target: &str) -> Result<String, String> {
+    let c = given.to_ascii_lowercase();
+    if !(12..=40).contains(&c.len()) || !c.chars().all(|x| x.is_ascii_hexdigit()) {
+        return Err(format!(
+            "--dev {given}: name the build by its commit, 12 hexadecimal digits or more (as its pre-release dev-<commit> does)"
+        ));
+    }
+    let tag = dev_release_tag(&c);
+    let full = commit_of_dev(&tag, target).map_err(|e| {
+        format!("no development build {tag} is published ({e}); the newest: runyard update --dev")
+    })?;
+    if full.starts_with(&c) {
+        Ok(full)
+    } else {
+        Err(format!("{tag} is the build of {full}, not of {given}"))
+    }
 }
 
 /// The commit of the newest development build for `target`.
