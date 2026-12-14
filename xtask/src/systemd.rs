@@ -908,9 +908,35 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         .iter()
         .find(|(g, _, _)| !after.iter().any(|u| group_of(u) == *g))
         .ok_or("every repository has a runner online")?;
+    // a runner whose listener has just acknowledged a job (its log in _diag says so, seconds
+    // before Runner.Worker starts) keeps its seat although another repository's job is queued
+    let marks: Vec<String> = after
+        .iter()
+        .map(|u| {
+            let wd = must(&format!("systemctl show -p WorkingDirectory --value {u}"))?;
+            let wd = wd.trim();
+            if wd.is_empty() {
+                return Err(format!("{u} has no WorkingDirectory"));
+            }
+            let f = format!("{wd}/_diag/Runner_99991231-000000-utc.log");
+            must(&format!(
+                "mkdir -p {wd}/_diag && echo \"[$(date -u '+%Y-%m-%d %H:%M:%S')Z INFO BrokerMessageListener] Acknowledging runner request 'x'.\" > {f}"
+            ))?;
+            Ok(f)
+        })
+        .collect::<R<_>>()?;
     if let Ok(mut m) = mock.lock() {
         m.queued.insert(missing.1.to_string(), 1);
     }
+    std::thread::sleep(Duration::from_secs(15));
+    if running()? != after {
+        return Err(format!(
+            "a runner that had just taken a job gave its seat away: {after:?} -> {:?}",
+            running()?
+        ));
+    }
+    c.ok("a runner whose listener has just taken a job (its log says so, before Runner.Worker starts) keeps its seat");
+    must(&format!("rm -f {}", marks.join(" ")))?;
     wait_for(
         &format!("a runner of {} is online", missing.1),
         40,
