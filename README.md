@@ -10,7 +10,11 @@
 runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of **your private repositories** can run there with the workflows you already have for GitHub-hosted runners.
 
 > [!CAUTION]
-> Experimental, by one person for their own machines. It runs as root on its hosts, some failure modes are tested only in containers ([docs/design.md](docs/design.md#not-verified-on-a-real-host)), and 0.x versions may break compatibility. It is language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python and Lean: problems seen only with other toolchains may take longer to fix.
+> - Experimental, by one person for their own machines; 0.x versions may break compatibility.
+> - For research and development: the CI of your own private repositories, not production infrastructure. Public repositories and pull requests from forks never run on these runners.
+> - For hosts that someone keeps up to date, not for long unattended operation: a host left alone for weeks may need `runyard sync` to catch up.
+> - It runs as root on its hosts, and jobs run on the host itself in a systemd sandbox, not in a virtual machine. Some failure modes are tested only in containers ([docs/design.md](docs/design.md#not-verified-on-a-real-host)).
+> - Language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python and Lean: problems seen only with other toolchains may take longer to fix.
 
 <p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the steps 0 to 4 listed below; arrows point where things go"></a></p>
 
