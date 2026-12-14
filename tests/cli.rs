@@ -457,7 +457,10 @@ fn remote_add_falls_back_to_the_host_prompt_without_gh_token() {
     ]);
     assert_eq!(code, 0, "{err}");
     // a warning (said with the rest), and the host asks
-    assert!(out.contains("HTTP 403: Must have admin rights"), "{out}{err}");
+    assert!(
+        out.contains("HTTP 403: Must have admin rights"),
+        "{out}{err}"
+    );
     assert!(out.contains("the host will ask for it"), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert!(!calls.contains("--token-file"), "{calls}");
