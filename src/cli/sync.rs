@@ -691,6 +691,9 @@ pub struct HostState {
     /// The repositories whose jobs warn that their README lacks the keep-private badge; None:
     /// the host's runyard does not know this yet.
     pub unbadged: Option<BTreeSet<String>>,
+    /// The first addresses past its router that its jobs reach (network.rs): perhaps the site's
+    /// own network.
+    pub beyond: Vec<std::net::IpAddr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -744,6 +747,7 @@ if runyard host sync-follow --help 2>/dev/null | grep -q -- --events; then echo 
 if runyard host install --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-INSTALL-EVENTS; fi
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
+echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
 echo RUNYARD-CONF
 cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
@@ -786,6 +790,11 @@ pub fn parse_state(text: &str) -> HostState {
             st.served = t.split_whitespace().map(str::to_ascii_lowercase).collect();
         } else if let Some(t) = line.strip_prefix("RUNYARD-UNBADGED") {
             st.unbadged = Some(t.split_whitespace().map(str::to_ascii_lowercase).collect());
+        } else if let Some(t) = line.strip_prefix("RUNYARD-BEYOND") {
+            st.beyond = t
+                .split_whitespace()
+                .filter_map(|a| a.parse().ok())
+                .collect();
         } else if line == "RUNYARD-INSTALL" {
             st.can_install = true;
         } else if line == "RUNYARD-EVENTS" {
@@ -1774,6 +1783,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 }
                 let plan = plan_host(&fleet, h, &state, want.as_ref().ok());
                 print_host(&mut rp, h, &state, &plan);
+                past_the_router(&mut rp, h, &state);
                 live.push(Live {
                     spec: h,
                     state,
@@ -2468,6 +2478,53 @@ fn follow_sync(
     let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
     relay.end(rp);
     Ok(st)
+}
+
+/// Jobs on the host reach addresses past its router that `deny-networks` does not cover: who
+/// holds them (RDAP, asked from here) and the line that would keep jobs off them. Only a
+/// suggestion: the site's network may hold what jobs need, so a person decides.
+fn past_the_router(rp: &mut Report, h: &HostSpec, s: &HostState) {
+    let declared = h
+        .config
+        .iter()
+        .find(|(k, _)| k.name == "deny-networks")
+        .and_then(|(_, v)| crate::host::master::network::parse_deny(v).ok())
+        .unwrap_or_default();
+    let Some(first) = s
+        .beyond
+        .iter()
+        .find(|ip| !declared.iter().any(|d| d.net.contains(**ip)))
+    else {
+        return;
+    };
+    let file = format!("[hosts.{}.config] (or [defaults.config])", h.name);
+    match crate::cli::rdap::lookup(*first) {
+        Ok(b) => {
+            let nets: Vec<String> = b.nets.iter().map(|n| n.to_string()).collect();
+            let line = std::iter::once(String::new())
+                .chain(declared.iter().map(|d| format!("{}:{}", d.net, d.reason)))
+                .chain(nets.iter().map(|n| format!("{n}:site-network")))
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(",");
+            rp.note(
+                &h.name,
+                &format!(
+                    "its jobs reach {first} past its router, in {} held by {} (RDAP, through rdap.org). If that is your site's network, keep jobs off it with this line in {file}:",
+                    nets.join(" "),
+                    b.holder
+                ),
+                Some(&format!("deny-networks = \"{line}\"")),
+            );
+        }
+        Err(e) => rp.note(
+            &h.name,
+            &format!(
+                "its jobs reach {first} past its router; who holds it could not be looked up ({e}). If it is your site's network, declare its range with deny-networks in {file}"
+            ),
+            None,
+        ),
+    }
 }
 
 fn print_host(rp: &mut Report, h: &HostSpec, s: &HostState, p: &HostPlan) {

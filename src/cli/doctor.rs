@@ -765,11 +765,32 @@ fn check_job_network(conf: &sys::Conf) -> Check {
             )
         })
         .unwrap_or_default();
+    let more: String = crate::host::master::network::declared_deny(conf)
+        .iter()
+        .map(|x| format!(", nor {} ({})", x.net, x.reason))
+        .collect();
+    // the first addresses past the router (network.rs looks every 6 hours): the site's own
+    // network may be there, which no private range covers
+    let past = crate::host::master::network::read_beyond();
+    let declared = crate::host::master::network::declared_deny(conf);
+    let open: Vec<String> = past
+        .iter()
+        .filter(|ip| !declared.iter().any(|d| d.net.contains(**ip)))
+        .map(|ip| ip.to_string())
+        .collect();
+    let past_note = if open.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; past the router they reach {} too, which deny-networks does not cover (if it is your site's network, runyard sync suggests the range to declare)",
+            open.join(" ")
+        )
+    };
     match state() {
         State::Ok => c(
             Level::Ok,
             "job network",
-            format!("jobs reach the internet, not the LAN (tried out){except}"),
+            format!("jobs reach the internet, not the LAN{more} (tried out){except}{past_note}"),
         ),
         State::Fail(e) => c(Level::Fail, "job network", e),
         State::Unknown => c(
