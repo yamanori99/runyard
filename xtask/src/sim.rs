@@ -11,7 +11,7 @@ pub fn run(runs: u64) -> Result<i32, String> {
         ("demand, poll 60 s", Some(60)),
     ];
     println!(
-        "{runs} runs of 8 h each: 3 repositories x 3 runners, 3 seats (runyard-scheduler/src/sim.rs, lab_like)\n"
+        "{runs} runs of 8 h each: 3 repositories x 3 runners, 3 seats (scheduler/src/sim.rs, lab_like)\n"
     );
     println!(
         "{:<20} {:>6} {:>10} {:>9} {:>9} {:>8} {:>14}",

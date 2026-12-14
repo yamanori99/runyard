@@ -40,7 +40,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 - `src/host/clerk/`: the job hooks.
 - `src/host/runner/`: runner instances, units and slices.
 - `src/host/observe/`: runyard-observe (the look for runyard-master, each job's size and series) and the inventory.
-- `runyard-scheduler/`: the decisions as pure functions, with property tests and a simulator ([testing.md](testing.md)).
+- `scheduler/` (crate `runyard-scheduler`): the decisions as pure functions, with property tests and a simulator ([testing.md](testing.md)).
 
 ## Not verified on a real host
 

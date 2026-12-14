@@ -7,6 +7,6 @@ publish = false
 description = "Development tasks of runyard (cargo xtask): export and check the public tree"
 
 [dependencies]
-runyard-scheduler = { path = "../runyard-scheduler" }
+runyard-scheduler = { path = "../scheduler" }
 semver = "1"
 serde_json = "1"
