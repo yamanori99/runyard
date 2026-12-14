@@ -221,6 +221,49 @@ pub fn fresh(history: &str, release: Option<&str>, now: i64, max_secs: i64) -> R
     }
 }
 
+/// The oldest version that may take jobs while `latest` (a release tag) is the latest release:
+/// the minor before it (0.20.0 when 0.21.x is the latest), as far back as an update carries a
+/// host over (upgrade.rs). Older ones get fixes only by an update.
+pub fn floor_of(latest: &semver::Version) -> semver::Version {
+    semver::Version::new(latest.major, latest.minor.saturating_sub(1), 0)
+}
+
+/// Err when `cur` is below the floor of `latest` (a tag such as v0.22.0; anything else passes).
+pub fn above_floor(latest: &str, cur: &semver::Version) -> Result<(), String> {
+    let Some(l) = latest
+        .strip_prefix('v')
+        .and_then(|v| semver::Version::parse(v).ok())
+    else {
+        return Ok(());
+    };
+    let floor = floor_of(&l);
+    if *cur < floor {
+        return Err(format!(
+            "this host runs runyard {cur}, older than {floor} (the minor before the latest release {latest}); it takes no job until runyard sync on your machine brings it up to date"
+        ));
+    }
+    Ok(())
+}
+
+/// Keep the latest release's tag where fresh_in() reads it: the channel's answer when it follows
+/// releases, else one more question to GitHub (a dev build's channel answers with a commit).
+fn note_latest_release(p: &Paths, ch: Channel, offer: Option<&str>) {
+    let tag = match (ch, offer) {
+        (Channel::Release, Some(t)) => Some(t.to_string()),
+        (Channel::Dev, _) if !crate::host::testing() => builds::latest_tag().ok(),
+        _ => None,
+    };
+    if let Some(t) = tag.filter(|t| t.starts_with('v')) {
+        let d = dir(p);
+        let _ = crate::host::mkdir_mode(&d, 0o755);
+        let _ = crate::host::write_atomic(
+            &d.join("latest-release"),
+            format!("{t}\n").as_bytes(),
+            0o644,
+        );
+    }
+}
+
 /// fresh() for this host, by its settings (channel off: not checked).
 pub fn fresh_here(p: &Paths, conf: &sys::Conf) -> Result<(), String> {
     fresh_in(&dir(p).join("history"), &p.opt.join("current"), conf)
@@ -231,6 +274,12 @@ pub fn fresh_here(p: &Paths, conf: &sys::Conf) -> Result<(), String> {
 pub fn fresh_in(history: &Path, current: &Path, conf: &sys::Conf) -> Result<(), String> {
     if Channel::of(conf) == Channel::Off {
         return Ok(());
+    }
+    if let (Ok(latest), Some(cur)) = (
+        fs::read_to_string(history.with_file_name("latest-release")),
+        Current::this_program(),
+    ) {
+        above_floor(latest.trim(), &cur.version)?;
     }
     let hours: i64 = conf
         .values
@@ -412,6 +461,7 @@ pub fn run(
         return Outcome::Stay;
     };
     let offer = published(ch);
+    note_latest_release(p, ch, offer.as_deref().ok());
     let d = match decide(ch, &cur, offer.as_deref().map_err(String::as_str)) {
         Decision::Take(b) if super::supervise::bad(p).contains(&b.token()) => {
             Decision::Stay(format!(
@@ -742,6 +792,7 @@ pub fn install_main(o: InstallOpts) -> i32 {
         None => {
             let ch = Channel::of(&conf);
             let offer = published(ch);
+            note_latest_release(&p, ch, offer.as_deref().ok());
             match decide(ch, &cur, offer.as_deref().map_err(String::as_str)) {
                 Decision::Stay(why) => {
                     say(&why);
@@ -1267,5 +1318,23 @@ mod tests {
         assert_eq!(window_gap_days("wed"), 7);
         assert_eq!(window_gap_days("mon,thu"), 4);
         assert_eq!(window_gap_days("nonsense"), 1);
+    }
+
+    #[test]
+    fn the_floor_is_the_minor_before_the_latest_release() {
+        let v = |s: &str| semver::Version::parse(s).unwrap_or(semver::Version::new(9, 9, 9));
+        assert_eq!(floor_of(&v("0.22.0")), v("0.21.0"));
+        assert!(above_floor("v0.22.0", &v("0.21.3")).is_ok());
+        assert!(above_floor("v0.22.0", &v("0.23.0-DEV.4")).is_ok());
+        let e = above_floor("v0.22.0", &v("0.20.9"))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            e.contains("older than 0.21.0") && e.contains("runyard sync"),
+            "{e}"
+        );
+        // nothing to go by: no floor
+        assert!(above_floor("", &v("0.1.0")).is_ok());
+        assert_eq!(floor_of(&v("1.0.2")), v("1.0.0"));
     }
 }
