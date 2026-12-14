@@ -1,0 +1,15 @@
+# The network namespace of runner %i when the setting job-network is isolated (src/host/netns.rs):
+# made before the runner starts, which requires it (the template's drop-in isolated.conf), and
+# removed when the runner stops, so that each start of a runner gets a fresh one.
+[Unit]
+Description=Network of runner %i (runyard)
+After=network-online.target
+Wants=network-online.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Slice=runyard-system.slice
+ExecStart=/opt/runyard/current/bin/runyard host netns up %i
+ExecStop=/opt/runyard/current/bin/runyard host netns down %i

@@ -432,7 +432,7 @@ pub fn reach(ip: IpAddr) -> Reach {
 
 /// `host net-probe --denied A --allowed B`: in the unit under test, A must be refused by the
 /// access list (EPERM) and B must not be.
-pub fn probe(denied: &[IpAddr], allowed: &[IpAddr]) -> i32 {
+pub fn probe(denied: &[IpAddr], allowed: &[IpAddr], connect: &[String]) -> i32 {
     let mut ok = true;
     for ip in denied {
         let r = reach(*ip);
@@ -454,7 +454,34 @@ pub fn probe(denied: &[IpAddr], allowed: &[IpAddr]) -> i32 {
         }
         ok &= r != Reach::Refused;
     }
+    for target in connect {
+        match connect_to(target) {
+            Ok(()) => crate::out::data(&format!("{target}: reached")),
+            Err(e) => {
+                crate::out::data(&format!("{target}: NOT REACHED ({e})"));
+                ok = false;
+            }
+        }
+    }
     if ok { 0 } else { 1 }
+}
+
+/// A TCP connection to HOST:PORT (the name resolved as a job resolves it), within 10 seconds.
+fn connect_to(target: &str) -> Result<(), String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let addrs: Vec<_> = target
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve: {e}"))?
+        .filter(std::net::SocketAddr::is_ipv4)
+        .collect();
+    let mut last = String::from("no IPv4 address");
+    for a in addrs {
+        match TcpStream::connect_timeout(&a, std::time::Duration::from_secs(10)) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = format!("{a}: {e}"),
+        }
+    }
+    Err(last)
 }
 
 /// Run `runyard host net-probe ARGS` in a short unit of its own in runyard-system.slice (named,
@@ -521,7 +548,16 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let (subnets, more, allow, gw) = observe(&conf)?;
     look_beyond(&subnets);
-    let text = dropin(&subnets, &more, &allow);
+    let isolated = crate::host::netns::isolated(&conf);
+    let mut text = dropin(&subnets, &more, &allow);
+    if isolated {
+        // the runners' gateway, for DNS (the host's table lets nothing else in from the bridge)
+        text.push_str(&format!(
+            "# the runners' gateway (job-network isolated): DNS only\nIPAddressAllow={}/32\n",
+            crate::host::netns::GATEWAY
+        ));
+    }
+    let mut reload = crate::host::netns::place_dropin(p, isolated)?;
     let stale: Vec<PathBuf> = dropin_paths(p)
         .into_iter()
         .filter(|path| fs::read_to_string(path).ok().as_deref() != Some(text.as_str()))
@@ -533,10 +569,7 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
             }
             crate::host::write_atomic(path, text.as_bytes(), 0o644).map_err(|e| e.to_string())?;
         }
-        let o = sys::capture("systemctl", &["daemon-reload"]);
-        if !o.ok {
-            return Err(format!("systemctl daemon-reload: {}", o.stderr.trim()));
-        }
+        reload = true;
         out.line(&format!(
             "jobs may not reach: private ranges, link-local, multicast{}{}{}",
             if subnets.is_empty() {
@@ -567,6 +600,15 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
                 )
             }
         ));
+    }
+    if reload {
+        let o = sys::capture("systemctl", &["daemon-reload"]);
+        if !o.ok {
+            return Err(format!("systemctl daemon-reload: {}", o.stderr.trim()));
+        }
+    }
+    if !isolated {
+        crate::host::netns::host_down_if_unused()?;
     }
     // the LAN to try: the default gateway, else a private address; it must not be an exception
     let target = gw
@@ -604,17 +646,44 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
             said(&control)
         ));
     }
-    let o = probe_unit(
-        &bin,
-        "lists",
-        &[
-            format!("IPAddressDeny={deny}"),
-            format!("IPAddressAllow={allowed}"),
-        ],
-        &["--denied".into(), t, "--allowed".into(), "127.0.0.1".into()],
-    );
+    let mut props = vec![
+        format!("IPAddressDeny={deny}"),
+        format!("IPAddressAllow={allowed}"),
+    ];
+    if isolated {
+        // as a runner runs: in a namespace of its own, with its table
+        crate::host::netns::up(p, crate::host::netns::PROBE)?;
+        props.push(format!(
+            "NetworkNamespacePath=/run/netns/{}",
+            crate::host::netns::name(crate::host::netns::PROBE)
+        ));
+        props.push(format!(
+            "BindReadOnlyPaths={}:/etc/resolv.conf",
+            crate::host::netns::dir().join("resolv.conf").display()
+        ));
+    }
+    let mut args: Vec<String> = vec!["--denied".into(), t, "--allowed".into(), "127.0.0.1".into()];
+    if isolated {
+        // the way out through the bridge and NAT, and DNS through the gateway: a firewall that
+        // drops forwarded traffic (Docker's, ufw's) would leave every job without the internet
+        let target = crate::host::test_env("RUNYARD_NETCHECK_CONNECT")
+            .unwrap_or_else(|| "api.github.com:443".into());
+        if target != "none" {
+            args.push("--connect".into());
+            args.push(target);
+        }
+    }
+    let o = probe_unit(&bin, "lists", &props, &args);
+    if isolated {
+        let _ = crate::host::netns::down(crate::host::netns::PROBE);
+    }
     if o.ok {
         Ok(())
+    } else if o.stdout.contains("NOT REACHED") {
+        Err(format!(
+            "jobs in their own networks (job-network isolated) do not get out ({}): something on this host drops forwarded traffic (Docker's or ufw's forward policy?), so no runner goes online",
+            said(&o)
+        ))
     } else {
         Err(format!(
             "the access lists do not hold here ({}): jobs could reach the LAN, so no runner goes online",

@@ -242,6 +242,27 @@ jobs:
           FROM: ${{ matrix.from }}
         run: cargo xtask skew-test --from "${FROM}"
 
+  # A runner's own network (job-network = isolated) on a machine with a way out, which the systemd
+  # test's container lacks: DNS through the gateway, NAT, a large download, IPv6 and a denied
+  # address failing at once, a localhost of its own. Not a required check while the setting is
+  # experimental.
+  netns:
+    name: a runner's own network (netns-test)
+    needs: changes
+    if: needs.changes.outputs.program == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: netns-test
+        run: cargo xtask netns-test
+
   # the required check: the starting points side by side above, one result here
   skew:
     name: older hosts synced by this commit (skew-test)

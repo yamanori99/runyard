@@ -46,6 +46,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
+- `job-network = isolated` (experimental, off by default): each runner gets a network of its own, out to the internet through NAT only. A job's `localhost` is its own, so the host's local services are out of its reach; a connection to a denied address fails at once instead of timing out, and the job's log lists what was refused.
 - The notes of a release begin with the commands that install it (`runyard update`, then `runyard sync`), and those of a development build with `runyard update --dev`. `runyard update --dev <commit>` (its first 12 digits or more) installs the build only if it is that commit's; only the newest development build is kept.
 - `sync` does all of it: when the configuration repository is only behind origin (nothing of its own), sync brings it forward (fast-forward) and says so; a newer runyard for this machine (on the line it is on: release or development) is planned first, installed after a yes (or with `--yes`), and the sync goes on with it.
 - When the default branch has a commit whose development build is still being made, `sync` and `update --dev` wait for it (at most 15 minutes; Ctrl-C uses the newest published one) and say so, instead of installing the build before it.

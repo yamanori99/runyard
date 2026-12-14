@@ -69,6 +69,10 @@ pub const UNITS: &[(&str, &str)] = &[
         include_str!("../../host/systemd/runyard-runner-update.timer"),
     ),
     (
+        "runyard-netns@.service",
+        include_str!("../../host/systemd/runyard-netns@.service"),
+    ),
+    (
         "runyard-os-update.service",
         include_str!("../../host/systemd/runyard-os-update.service"),
     ),
