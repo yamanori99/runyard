@@ -483,10 +483,11 @@ struct UpdateArgs {
     #[arg(long, value_name = "vX.Y.Z", conflicts_with = "dev")]
     release: Option<String>,
     /// Install the development build of the default branch (built and checked like a release
-    /// after each successful CI of main) instead of the latest release; without --dev,
+    /// after each successful CI of main) instead of the latest release: the newest, or the one
+    /// of COMMIT (its first 12 digits or more, as its pre-release names it). Without --dev,
     /// `runyard update` goes back to the latest release.
-    #[arg(long)]
-    dev: bool,
+    #[arg(long, value_name = "COMMIT", num_args = 0..=1, default_missing_value = "")]
+    dev: Option<String>,
     /// Show each check of the build (its archive's SHA-256, its build provenance).
     #[arg(long, short = 'v')]
     verbose: bool,
@@ -1269,8 +1270,8 @@ fn prepare_opts<'a>(
 
 /// `runyard update`: this machine only (also on macOS).
 fn update_here(u: UpdateArgs) -> Result<i32, String> {
-    let (code, _) = if u.dev {
-        update::dev(u.verbose)?
+    let (code, _) = if let Some(c) = &u.dev {
+        update::dev((!c.is_empty()).then_some(c.as_str()), u.verbose)?
     } else {
         update::release(u.release.as_deref(), u.verbose)?
     };

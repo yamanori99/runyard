@@ -129,8 +129,22 @@ jobs:
         run: |
           set -euo pipefail
           # the section of this version, up to the next one
-          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md > "${RUNNER_TEMP}/notes.md"
-          [[ -s "${RUNNER_TEMP}/notes.md" ]] || { echo "::error::no notes for ${TAG} in CHANGELOG.md"; exit 1; }
+          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md > "${RUNNER_TEMP}/section.md"
+          [[ -s "${RUNNER_TEMP}/section.md" ]] || { echo "::error::no notes for ${TAG} in CHANGELOG.md"; exit 1; }
+          # how to install it, first
+          {
+            cat <<NOTES
+          Install this release on your machine, after checking it (SHA-256, build provenance):
+
+          \`\`\`sh
+          runyard update --release ${TAG}
+          \`\`\`
+
+          Then \`runyard sync\` installs on each host the build your \`runyard.toml\` names for it (the latest release with \`channel = "release"\`, the default). The first install of runyard: README, Getting started.
+
+          NOTES
+            cat "${RUNNER_TEMP}/section.md"
+          } > "${RUNNER_TEMP}/notes.md"
           cat "${RUNNER_TEMP}/notes.md"
 
       - uses: actions/download-artifact@v8

@@ -36,10 +36,11 @@ fn this_host() -> String {
         .unwrap_or_else(|| "this machine".into())
 }
 
-/// `runyard update --dev`: install the newest development build of the default branch (the pre-release
-/// `dev-<commit>`, crate::dist) over this program, after the same checks as a release. Returns the exit
-/// code and the program's path when it was replaced.
-pub fn dev(verbose: bool) -> Result<(i32, Option<PathBuf>), String> {
+/// `runyard update --dev [COMMIT]`: install the newest development build of the default branch
+/// (the pre-release `dev-<commit>`, crate::dist), or the one of `commit`, over this program, after
+/// the same checks as a release. Returns the exit code and the program's path when it was
+/// replaced.
+pub fn dev(commit: Option<&str>, verbose: bool) -> Result<(i32, Option<PathBuf>), String> {
     let mut rp = Report::stdout(verbose);
     rp.heading(&this_host(), Some("runyard update --dev"));
     let target = crate::builds::own_target().ok_or_else(|| {
@@ -49,15 +50,26 @@ pub fn dev(verbose: bool) -> Result<(i32, Option<PathBuf>), String> {
             std::env::consts::ARCH
         )
     })?;
-    crate::builds::wait_for_main_dev(&mut |s| {
-        rp.aside(s);
-        rp.flush();
-    });
-    let commit = crate::builds::dev_commit(target)?;
+    let pinned = commit.is_some();
+    let commit = match commit {
+        Some(c) => crate::builds::dev_commit_of(c, target)?,
+        None => {
+            crate::builds::wait_for_main_dev(&mut |s| {
+                rp.aside(s);
+                rp.flush();
+            });
+            crate::builds::dev_commit(target)?
+        }
+    };
     let me = env!("RUNYARD_VERSION_LONG");
     if !crate::builds::is_release_build() && BUILT_FROM == commit {
         rp.ok(&format!(
-            "runyard {me} is the development build published now (main at {})",
+            "runyard {me} is {} (main at {})",
+            if pinned {
+                "that development build"
+            } else {
+                "the development build published now"
+            },
             short(&commit)
         ));
         return Ok((0, None));

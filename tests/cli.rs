@@ -1031,6 +1031,23 @@ esac"#,
 }
 
 #[test]
+fn update_dev_names_a_build_by_its_commit() {
+    let f = Fake::new("update-dev-commit");
+    f.published_dev();
+    let (code, _, err) = f.run_dev(&["update", "--dev", "abc123"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("12 hexadecimal digits or more"), "{err}");
+    // a build that is not (or no longer) published: nothing is installed
+    let (code, _, err) = f.run_dev(&["update", "--dev", "0123456789abcdef"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("no development build dev-0123456789ab is published")
+            && err.contains("runyard update --dev"),
+        "{err}"
+    );
+}
+
+#[test]
 fn update_builds_nothing_here() {
     // runyard 0.20 built a development build from a checkout here (--dev --repo-dir)
     let f = Fake::new("update-nocheckout");
