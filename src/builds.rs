@@ -638,17 +638,9 @@ pub fn fetch_build_with(
         Build::Dev(c) => return Err(format!("'{c}' is not a commit")),
     };
     let (base, provenance) = base();
-    let dir = std::env::temp_dir().join(format!(
-        "runyard-release-{}-{}",
-        std::process::id(),
-        sha256_hex(format!("{tag}{target}{:?}", std::time::SystemTime::now()).as_bytes())
-            .get(..8)
-            .unwrap_or("0")
-    ));
-    fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let name = build.name(target);
-    let archive = format!("{name}.tar.gz");
-    let mut f = Fetched {
+    let dir = private_dir(tag, target)?;
+    let archive = format!("{}.tar.gz", build.name(target));
+    let f = Fetched {
         dir: dir.clone(),
         build: build.clone(),
         archive: archive.clone(),
@@ -667,17 +659,100 @@ pub fn fetch_build_with(
         Build::Release(_) => e,
     })?)
     .to_string();
-    let want = listed_sum(&sums, &archive)
-        .ok_or_else(|| format!("SHA256SUMS of {tag} lists no {archive}"))?;
     let bytes = get(&archive)?;
-    let got = sha256_hex(&bytes);
+    accept(f, &sums, &bytes, provenance, gh_token, say)
+}
+
+/// A build your machine delivered to directory `from` (the archive and SHA256SUMS, as
+/// downloaded), copied into a directory of this program's own before anything reads it, and
+/// checked as a download is: SHA-256, the build provenance where `gh_token` lets gh verify it
+/// (else it was verified on the machine that delivered it, and `say` tells so), unpacked.
+pub fn take_delivered(
+    from: &Path,
+    build: &Build,
+    target: &str,
+    gh_token: Option<&str>,
+    say: &dyn Fn(&str),
+) -> Result<Fetched, String> {
+    let dir = private_dir(&build.token(), target)?;
+    let archive = format!("{}.tar.gz", build.name(target));
+    let read = |n: &str| {
+        fs::read(from.join(n)).map_err(|e| format!("cannot read {}: {e}", from.join(n).display()))
+    };
+    let r = (|| {
+        let sums = String::from_utf8_lossy(&read("SHA256SUMS")?).to_string();
+        let bytes = read(&archive)?;
+        let f = Fetched {
+            dir: dir.clone(),
+            build: build.clone(),
+            archive: archive.clone(),
+            program: PathBuf::new(),
+            version: String::new(),
+        };
+        let (_, provenance) = base();
+        if provenance && gh_token.is_none() {
+            say(&format!(
+                "{archive}: build provenance verified on the machine that delivered it (this host has no read token for gh)"
+            ));
+        }
+        accept(
+            f,
+            &sums,
+            &bytes,
+            provenance && gh_token.is_some(),
+            gh_token,
+            say,
+        )
+    })();
+    if r.is_err() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    r
+}
+
+/// A new directory only this user can write to and read, for one build.
+fn private_dir(tag: &str, target: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!(
+        "runyard-release-{}-{}",
+        std::process::id(),
+        sha256_hex(format!("{tag}{target}{:?}", std::time::SystemTime::now()).as_bytes())
+            .get(..8)
+            .unwrap_or("0")
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Check `bytes` (the archive of `f`) against `sums`, its build provenance when `provenance`,
+/// and unpack it into `f.dir`.
+fn accept(
+    mut f: Fetched,
+    sums: &str,
+    bytes: &[u8],
+    provenance: bool,
+    gh_token: Option<&str>,
+    say: &dyn Fn(&str),
+) -> Result<Fetched, String> {
+    let dir = f.dir.clone();
+    let build = f.build.clone();
+    let build = &build;
+    let archive = f.archive.clone();
+    let tag = build.token();
+    let name = archive.trim_end_matches(".tar.gz").to_string();
+    let want = listed_sum(sums, &archive)
+        .ok_or_else(|| format!("SHA256SUMS of {tag} lists no {archive}"))?;
+    let got = sha256_hex(bytes);
     if got != want {
         return Err(format!(
             "SHA-256 of {archive} is {got}, SHA256SUMS says {want}"
         ));
     }
     let path = dir.join(&archive);
-    fs::write(&path, &bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     fs::write(dir.join("SHA256SUMS"), sums.as_bytes())
         .map_err(|e| format!("cannot write SHA256SUMS: {e}"))?;
     say(&format!("{archive}: SHA-256 matches SHA256SUMS"));
