@@ -479,13 +479,21 @@ fn releases_to_start(list: &serde_json::Value, this: &semver::Version) -> Vec<St
 /// The newest development build: its tag and commit.
 fn newest_dev() -> R<Option<(String, String)>> {
     let list = api("releases?per_page=30")?;
+    // the highest version in the title: GitHub's order of the list is not by age
     let tag = list.as_array().and_then(|a| {
-        a.iter().find_map(|r| {
-            let t = r.get("tag_name")?.as_str()?;
-            let pre = r.get("prerelease")?.as_bool()?;
-            let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
-            (pre && !draft && t.starts_with("dev-")).then(|| t.to_string())
-        })
+        a.iter()
+            .filter_map(|r| {
+                let t = r.get("tag_name")?.as_str()?;
+                let pre = r.get("prerelease")?.as_bool()?;
+                let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
+                let version = r
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .and_then(|n| semver::Version::parse(n).ok());
+                (pre && !draft && t.starts_with("dev-")).then(|| (version, t.to_string()))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, t)| t)
     });
     let Some(tag) = tag else { return Ok(None) };
     let sums = curl(

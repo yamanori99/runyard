@@ -485,9 +485,9 @@ struct UpdateArgs {
     /// Install this release instead of the latest, also an older one: X.Y.Z (0.21.1).
     #[arg(long, value_name = "X.Y.Z", conflicts_with = "dev")]
     release: Option<String>,
-    /// Install the development build of the default branch (built and checked like a release
-    /// after each successful CI of main) instead of the latest release: the newest, or the one
-    /// of COMMIT (its first 12 digits or more, as its pre-release names it). Without --dev,
+    /// Install the newest development build of the default branch (built and checked like a
+    /// release after each successful CI of main) instead of the latest release. Only the newest
+    /// is kept: COMMIT (its first 12 digits or more) makes sure it is that one. Without --dev,
     /// `runyard update` goes back to the latest release.
     #[arg(long, value_name = "COMMIT", num_args = 0..=1, default_missing_value = "")]
     dev: Option<String>,
@@ -596,7 +596,7 @@ struct DoctorArgs {
     /// "name", "detail"}], "counts"}.
     #[arg(long, conflicts_with_all = ["plain", "verbose"])]
     json: bool,
-    /// One line per check: what runyard-update of 0.21 and before reads after an update.
+    /// One line per check: what runyard-update reads after an update (also of older versions).
     #[arg(long, hide = true)]
     plain: bool,
     /// Show every check, also the ones folded into one line per runner.

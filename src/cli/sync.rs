@@ -2095,11 +2095,10 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         rp.heading(&l.spec.name, None);
         match start_host(&fleet, l, &forget, o.wait_timeout, &mut rp) {
             Ok(true) => started.push(l),
-            Ok(false) => results.push((
-                l.spec.name.clone(),
-                Outcome::Done,
-                made(l, l.plan.steps.len()),
-            )),
+            Ok(false) => {
+                let (how, text) = made(l, l.plan.steps.len());
+                results.push((l.spec.name.clone(), how, text));
+            }
             // said once, with the other hosts' results below
             Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
         }
@@ -2107,15 +2106,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     for l in &started {
         rp.flush();
         let s = follow_sync(&l.spec.name, &l.state, &mut rp)?;
-        let made = made(l, l.plan.steps.len());
+        let (how, made) = made(l, l.plan.steps.len());
         results.push(match s.code() {
-            Some(0) => (l.spec.name.clone(), Outcome::Done, made),
+            Some(0) => (l.spec.name.clone(), how, made),
             // the view was closed; the sync goes on
             Some(130) => (
                 l.spec.name.clone(),
                 Outcome::Running,
                 format!(
-                    "{made} under way on the host (runyard sync --host {} --watch)",
+                    "under way on the host (runyard sync --host {} --watch)",
                     l.spec.name
                 ),
             ),
@@ -2237,25 +2236,57 @@ const INSTALL_FAILED: i32 = 90;
 /// What a sync made on a host, for its last line: "0.21.0-DEV.42 (abc1234), as declared (3
 /// changes made)". The version is the one the host reports now (as planned when it cannot be
 /// read).
-fn made(l: &Live, n: usize) -> String {
-    let now = Captured::ssh(&l.spec.name, "runyard --version")
+/// What a sync made of a host: its version as it runs now, and whether that is the build the
+/// plan installs. A host still on its old build after an update step is not as declared,
+/// whatever the host said: a drain that ran past its wait, a stopped update, a step that failed.
+fn made(l: &Live, n: usize) -> (Outcome, String) {
+    let says = Captured::ssh(&l.spec.name, "runyard --version")
         .and_then(|c| c.output())
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|v| v.starts_with("runyard "))
-        .map(|v| crate::builds::version_name(&v))
-        .or_else(|| {
-            l.plan.steps.iter().find_map(|x| match x {
-                Step::Update { name, .. } => Some(name.clone()),
-                _ => None,
-            })
-        })
-        .or_else(|| l.state.version.as_deref().map(crate::builds::version_name));
+        .filter(|v| v.starts_with("runyard "));
     let n = count(n, "change", "changes");
-    match now {
-        Some(v) => format!("{v}, as declared ({n} made)"),
-        None => format!("as declared ({n} made)"),
+    let update = l.plan.steps.iter().find_map(|x| match x {
+        Step::Update { to, name, .. } => Some((to, name)),
+        _ => None,
+    });
+    match (update, says) {
+        (Some((to, name)), Some(v)) if !runs(&v, to) => (
+            Outcome::Failed,
+            format!(
+                "still {}: {name} was not switched in (runyard sync --host {} --watch says why)",
+                crate::builds::version_name(&v),
+                l.spec.name
+            ),
+        ),
+        (Some((_, name)), None) => (
+            Outcome::Failed,
+            format!(
+                "its version could not be read after the update to {name}; runyard doctor --host {}",
+                l.spec.name
+            ),
+        ),
+        (_, Some(v)) => (
+            Outcome::Done,
+            format!(
+                "{}, as declared ({n} made)",
+                crate::builds::version_name(&v)
+            ),
+        ),
+        (None, None) => (Outcome::Done, format!("as declared ({n} made)")),
+    }
+}
+
+/// Does `runyard --version` (as `says`) name the build `b`?
+fn runs(says: &str, b: &Build) -> bool {
+    match b {
+        Build::Release(t) => says
+            .trim()
+            .strip_prefix("runyard ")
+            .and_then(|r| r.split_whitespace().next())
+            .is_some_and(|v| v == t.trim_start_matches('v')),
+        Build::Dev(c) => crate::builds::is_dev_of(says, c),
     }
 }
 

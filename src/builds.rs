@@ -1,6 +1,6 @@
 //! Builds of runyard on GitHub: a release (tag vX.Y.Z), or a development build of the default
 //! branch (a pre-release `dev-<commit, 12 digits>`, published by .github/workflows/dev.yml after
-//! each successful CI of `main`, which keeps the 3 newest; GitHub's "latest release"
+//! each successful CI of `main`, which keeps only the newest; GitHub's "latest release"
 //! never names a pre-release). Find one, download a platform's archive
 //! with SHA256SUMS, and check it before anything uses it. An archive is accepted only if (1) its
 //! SHA-256 matches SHA256SUMS of the same release, (2) its build provenance verifies with
@@ -137,9 +137,9 @@ pub fn dev_commit_in(sums: &str, target: &str) -> Option<String> {
     })
 }
 
-/// The newest development build: the tag of the first pre-release named dev-<12 hex digits>
-/// that GitHub lists (newest first), and its title (its version, 0.22.0-DEV.10). A test points at
-/// a file `dev-latest` instead (no title).
+/// The newest development build: the tag of the pre-release named dev-<12 hex digits> with the
+/// highest version in its title (0.22.0-DEV.10), and that title. A test points at a file
+/// `dev-latest` instead (no title).
 fn latest_dev() -> Result<(String, Option<String>), String> {
     let (base, _) = base();
     if let Some(dir) = base.strip_prefix("file://") {
@@ -354,24 +354,40 @@ impl Drop for CtrlC {
     }
 }
 
-/// The first published pre-release named dev-<12 hex digits> in a list of releases: its tag,
-/// and its title when it is a version.
+/// The newest published pre-release named dev-<12 hex digits> in a list of releases: its tag,
+/// and its title when it is a version. Newest is the highest version in the title, then the
+/// latest publication; GitHub's order of the list is no order (a release made as a draft and
+/// published later is listed where its draft was).
 pub fn newest_dev(list: &serde_json::Value) -> Option<(String, Option<String>)> {
-    list.as_array()?.iter().find_map(|r| {
-        let t = r.get("tag_name")?.as_str()?;
-        let pre = r.get("prerelease")?.as_bool()?;
-        let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
-        let digits = t.strip_prefix("dev-")?;
-        let title = r
-            .get("name")
-            .and_then(|n| n.as_str())
-            .filter(|n| semver::Version::parse(n).is_ok())
-            .map(str::to_string);
-        (pre && !draft
-            && digits.len() == 12
-            && digits.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
-        .then(|| (t.to_string(), title))
-    })
+    list.as_array()?
+        .iter()
+        .filter_map(|r| {
+            let t = r.get("tag_name")?.as_str()?;
+            let pre = r.get("prerelease")?.as_bool()?;
+            let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
+            let digits = t.strip_prefix("dev-")?;
+            let title = r.get("name").and_then(|n| n.as_str());
+            let version = title.and_then(|n| semver::Version::parse(n).ok());
+            let published = r
+                .get("published_at")
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .to_string();
+            (pre && !draft
+                && digits.len() == 12
+                && digits.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
+            .then(|| {
+                (
+                    (version.clone(), published),
+                    (
+                        t.to_string(),
+                        version.map(|_| title.unwrap_or("").to_string()),
+                    ),
+                )
+            })
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, found)| found)
 }
 
 /// The commit of the development build `tag` for `target`, from its SHA256SUMS.
@@ -911,8 +927,8 @@ mod tests {
             {"tag_name": "dev-ffffffffffff", "prerelease": true, "draft": true},
             {"tag_name": "dev", "prerelease": true, "draft": false},
             {"tag_name": "v0.21.0", "prerelease": false, "draft": false},
-            {"tag_name": "dev-0123456789ab", "prerelease": true, "draft": false},
-            {"tag_name": "dev-aaaaaaaaaaaa", "prerelease": true, "draft": false}
+            {"tag_name": "dev-0123456789ab", "prerelease": true, "draft": false, "published_at": "2026-12-14T09:00:00Z"},
+            {"tag_name": "dev-aaaaaaaaaaaa", "prerelease": true, "draft": false, "published_at": "2026-12-14T08:00:00Z"}
         ]);
         assert_eq!(
             newest_dev(&list).map(|(t, _)| t).as_deref(),
@@ -925,6 +941,27 @@ mod tests {
         assert_eq!(
             newest_dev(&titled),
             Some(("dev-0123456789ab".into(), Some("0.22.0-DEV.10".into())))
+        );
+        // GitHub's list in the order it was seen: a draft published later stays where it was
+        // listed, so the newest is the highest version, wherever it is
+        let seen = serde_json::json!([
+            {"tag_name": "dev-cb49486ed7ce", "prerelease": true, "name": "0.22.0-DEV.32", "published_at": "2026-12-14T09:16:20Z"},
+            {"tag_name": "dev-b8808bc1b467", "prerelease": true, "name": "0.22.0-DEV.30", "published_at": "2026-12-14T08:23:35Z"},
+            {"tag_name": "dev-70827b12454a", "prerelease": true, "name": "0.22.0-DEV.33", "published_at": "2026-12-14T09:44:25Z"},
+            {"tag_name": "dev-961b2138386f", "prerelease": true, "name": "0.22.0-DEV.9", "published_at": "2026-12-14T09:50:00Z"}
+        ]);
+        assert_eq!(
+            newest_dev(&seen),
+            Some(("dev-70827b12454a".into(), Some("0.22.0-DEV.33".into())))
+        );
+        // a new minor's first builds are newer than the old minor's last
+        let next = serde_json::json!([
+            {"tag_name": "dev-aaaaaaaaaaaa", "prerelease": true, "name": "0.22.0-DEV.99"},
+            {"tag_name": "dev-bbbbbbbbbbbb", "prerelease": true, "name": "0.23.0-DEV.1"}
+        ]);
+        assert_eq!(
+            newest_dev(&next).map(|(t, _)| t).as_deref(),
+            Some("dev-bbbbbbbbbbbb")
         );
     }
 
