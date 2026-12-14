@@ -40,65 +40,42 @@ pub const DENY: &[&str] = &[
     "255.255.255.255/32",
 ];
 
-/// An address range.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Net {
-    pub addr: IpAddr,
-    pub prefix: u8,
-}
+/// An address range (ipnet's, reduced to its network).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Net(ipnet::IpNet);
 
 impl Net {
     /// "192.0.2.0/24", "2001:db8::/32" or a bare address (one host); the address is reduced to
     /// its network.
     pub fn parse(s: &str) -> Option<Net> {
-        let (a, p) = match s.split_once('/') {
-            Some((a, p)) => (a, Some(p)),
-            None => (s, None),
-        };
-        let addr: IpAddr = a.trim().parse().ok()?;
-        let max = if addr.is_ipv4() { 32 } else { 128 };
-        let prefix = match p {
-            Some(p) => p.trim().parse::<u8>().ok().filter(|n| *n <= max)?,
-            None => max,
-        };
-        Some(Net::new(addr, prefix))
+        let s = s.trim();
+        if let Ok(n) = s.parse::<ipnet::IpNet>() {
+            return Some(Net(n.trunc()));
+        }
+        s.parse::<IpAddr>().ok().map(|a| Net(ipnet::IpNet::from(a)))
     }
 
+    /// The range of `prefix` bits around `addr` (a prefix past the address's length is cut to it).
     pub fn new(addr: IpAddr, prefix: u8) -> Net {
-        let addr = match addr {
-            IpAddr::V4(a) => {
-                let m = if prefix == 0 {
-                    0
-                } else {
-                    u32::MAX << (32 - u32::from(prefix.min(32)))
-                };
-                IpAddr::V4((u32::from(a) & m).into())
-            }
-            IpAddr::V6(a) => {
-                let m = if prefix == 0 {
-                    0
-                } else {
-                    u128::MAX << (128 - u32::from(prefix.min(128)))
-                };
-                IpAddr::V6((u128::from(a) & m).into())
-            }
-        };
-        Net { addr, prefix }
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        match ipnet::IpNet::new(addr, prefix.min(max)) {
+            Ok(n) => Net(n.trunc()),
+            Err(_) => Net(ipnet::IpNet::from(addr)),
+        }
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
-        match (self.addr, ip) {
-            (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {
-                Net::new(ip, self.prefix).addr == self.addr
-            }
-            _ => false,
-        }
+        self.0.contains(&ip)
+    }
+
+    pub fn prefix(&self) -> u8 {
+        self.0.prefix_len()
     }
 }
 
 impl std::fmt::Display for Net {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.addr, self.prefix)
+        self.0.fmt(f)
     }
 }
 
@@ -143,7 +120,7 @@ fn parse_ranges(v: &str, all: &str) -> Result<Vec<Allow>, String> {
                     "the reason for {net} must be at least 3 characters of [A-Za-z0-9_.-], not '{reason}'"
                 ));
             }
-            if net.prefix == 0 {
+            if net.prefix() == 0 {
                 return Err(format!("{net} {all}"));
             }
             Ok(Allow {
