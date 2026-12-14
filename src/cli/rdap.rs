@@ -14,45 +14,22 @@ pub struct Block {
     pub holder: String,
 }
 
-/// The smallest list of ranges that covers start..=end exactly.
+/// The smallest list of ranges that covers start..=end exactly (at most 16).
 pub fn ranges(start: IpAddr, end: IpAddr) -> Vec<Net> {
-    let (bits, a, b) = match (start, end) {
-        (IpAddr::V4(s), IpAddr::V4(e)) => {
-            (32u32, u128::from(u32::from(s)), u128::from(u32::from(e)))
-        }
-        (IpAddr::V6(s), IpAddr::V6(e)) => (128u32, u128::from(s), u128::from(e)),
-        _ => return vec![],
+    let nets: Vec<ipnet::IpNet> = match (start, end) {
+        (IpAddr::V4(s), IpAddr::V4(e)) if s <= e => ipnet::Ipv4Subnets::new(s, e, 0)
+            .map(ipnet::IpNet::V4)
+            .take(16)
+            .collect(),
+        (IpAddr::V6(s), IpAddr::V6(e)) if s <= e => ipnet::Ipv6Subnets::new(s, e, 0)
+            .map(ipnet::IpNet::V6)
+            .take(16)
+            .collect(),
+        _ => vec![],
     };
-    let mut out = vec![];
-    let mut cur = a;
-    while cur <= b && out.len() < 16 {
-        // the largest aligned block at cur that ends within b
-        let mut size = if cur == 0 {
-            bits
-        } else {
-            cur.trailing_zeros().min(bits)
-        };
-        while size > 0
-            && (size >= 128
-                || cur
-                    .checked_add((1u128 << size) - 1)
-                    .is_none_or(|last| last > b))
-        {
-            size -= 1;
-        }
-        let prefix = u8::try_from(bits - size).unwrap_or(0);
-        let addr = if bits == 32 {
-            IpAddr::V4(std::net::Ipv4Addr::from(u32::try_from(cur).unwrap_or(0)))
-        } else {
-            IpAddr::V6(std::net::Ipv6Addr::from(cur))
-        };
-        out.push(Net::new(addr, prefix));
-        let Some(next) = cur.checked_add(1u128 << size) else {
-            break;
-        };
-        cur = next;
-    }
-    out
+    nets.into_iter()
+        .map(|n| Net::new(n.addr(), n.prefix_len()))
+        .collect()
 }
 
 /// A registry's answer for an IP network object.

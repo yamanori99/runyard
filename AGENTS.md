@@ -6,6 +6,7 @@ For coding agents and people changing runyard. Short on purpose: the design is i
 
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
 - `cargo xtask check-public --worktree`: Gitleaks, the denylist (`RUNYARD_DENYLIST`) and the Rust rules.
+- If the change touches the dependencies, also `cargo deny check` (deny.toml).
 - If the change touches what runs on a host (`src/host/`, `host/`, the hooks), also `cargo xtask systemd-test` (Docker, privileged).
 - Say what you did not check. A check printed as `NOT VERIFIED HERE` has not passed, and anything that only a real host can show has not been shown.
 
