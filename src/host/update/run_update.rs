@@ -117,9 +117,30 @@ const SETTLE: Duration = Duration::from_secs(10);
 
 /// Show `out` from byte `from` on while `unit` runs; on a signal print `closed` and return
 /// Err(130) (the unit goes on).
-pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Result<(), i32> {
-    crate::host::guard_signals();
+pub fn follow_unit(unit: &str, out: &Path, from: u64, closed: &str) -> Result<(), i32> {
     let mut view = View::new(std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    let r = follow_unit_with(unit, out, from, &mut |b| {
+        let shown = view.feed(b);
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(shown.as_bytes());
+        let _ = o.flush();
+    });
+    print!("{}", view.end());
+    if r.is_err() {
+        say("");
+        say(closed);
+    }
+    r
+}
+
+/// [`follow_unit`], each new piece of the file to `shown`.
+pub fn follow_unit_with(
+    unit: &str,
+    out: &Path,
+    mut from: u64,
+    shown: &mut dyn FnMut(&[u8]),
+) -> Result<(), i32> {
+    crate::host::guard_signals();
     let mut gone_since: Option<Instant> = None;
     loop {
         let alive = unit_running(unit);
@@ -132,16 +153,10 @@ pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Resul
             let mut buf = vec![];
             if f.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 from += buf.len() as u64;
-                let shown = view.feed(&buf);
-                let mut o = std::io::stdout().lock();
-                let _ = o.write_all(shown.as_bytes());
-                let _ = o.flush();
+                shown(&buf);
             }
         }
         if crate::host::interrupted().is_some() {
-            print!("{}", view.end());
-            say("");
-            say(closed);
             return Err(130);
         }
         // While systemd re-executes itself (a package's postinst during apt), it can say for a
@@ -149,7 +164,6 @@ pub fn follow_unit(unit: &str, out: &Path, mut from: u64, closed: &str) -> Resul
         if alive {
             gone_since = None;
         } else if gone_since.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
-            print!("{}", view.end());
             return Ok(());
         }
         crate::host::nap(0.3);

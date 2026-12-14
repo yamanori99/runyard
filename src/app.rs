@@ -300,7 +300,11 @@ enum HostCmd {
     /// The unit of sync-start.
     SyncRun { file: PathBuf },
     /// Show the running sync, or how the last one ended.
-    SyncFollow,
+    SyncFollow {
+        /// Its events as they are (JSON lines), for the machine that runs sync to lay out.
+        #[arg(long)]
+        events: bool,
+    },
     /// runyard-update.service when the host updates itself (follow): run as a copy of the
     /// version in use, it runs the new program's bootstrap, checks the host after the switch, and
     /// goes back to the previous release if it does not work.
@@ -977,7 +981,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         HostCmd::SyncStart { file, no_follow } => host::sync_job::start(&file, !no_follow),
         HostCmd::SeatCheck { unit } => host::master::seats::check(&unit),
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
-        HostCmd::SyncFollow => host::sync_job::follow(),
+        HostCmd::SyncFollow { events } => host::sync_job::follow(events),
         HostCmd::Install {
             build,
             from,

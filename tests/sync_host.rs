@@ -347,3 +347,68 @@ fn a_bad_job_changes_nothing() {
         r.out
     );
 }
+
+#[test]
+fn a_job_for_a_machine_that_lays_out_events_writes_events() {
+    let mut h = H::new("events");
+    h.s.set(
+        "records/o.olda.1.json",
+        r#"{"url":"https://github.com/o/old"}"#,
+    );
+    h.s.set("busy-o.olda.1", "1");
+    h.s.set("fail-add", "o/bad");
+    let a = h.tok("ea", "REGTOKENAAAAAAAAAAAAAAAA");
+    let b = h.tok("eb", "RMTOKENBBBBBBBBBBBBBBBBBB");
+    let job = h.tok(
+        "ejob",
+        &format!(
+            r#"{{"steps":[{{"do":"config","key":"max-concurrent-jobs","value":"3"}},{{"do":"add","repo":"o/bad","instance":"o.bad","count":2,"labels":null,"token":"{a}","removal-token":"{b}"}},{{"do":"remove","instance":"o.olda.1","token":null}}],"wait_timeout":60,"events":true}}"#
+        ),
+    );
+    h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    h.wait_unit();
+    assert_eq!(h.result_rc(), "1");
+    let out = h.s.get("log/sync.out");
+    // every line is an event; a step's own lines are its output
+    for l in out.lines() {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v["event"].is_string()),
+            "not an event: {l:?} in\n{out}"
+        );
+    }
+    assert!(
+        out.contains(r#"{"event":"output","text":"step: add o/bad"}"#),
+        "{out}"
+    );
+    // with --events the lines go as they are, for the machine that lays them out
+    let r = h.host(&["host", "sync-follow", "--events"], &[]);
+    assert!(r.out.starts_with(&out), "{}", r.out);
+    // without, they are laid out here: what was done, what failed (with its program's lines),
+    // and a runner that waits for its job, said while it waits
+    // (the marks follow the locale: the same on every machine)
+    let r = h.host(&["host", "sync-follow"], &[("LC_ALL", "C")]);
+    for want in [
+        "  ok config set max-concurrent-jobs 3\n",
+        "  XX add o/bad",
+        "      step: add o/bad\n",
+        "  o.olda.1 is running a job; it is removed when the job has ended",
+        "  ok remove ",
+    ] {
+        assert!(r.out.contains(want), "missing {want:?} in:\n{}", r.out);
+    }
+    assert!(
+        !r.out.contains("step: config"),
+        "a step that worked keeps its lines to itself:\n{}",
+        r.out
+    );
+    assert!(!r.out.contains("{\"event\""), "{}", r.out);
+    // under the step they belong to
+    let fail = r.out.find("  XX add o/bad").unwrap_or(usize::MAX);
+    assert!(
+        r.out
+            .find("      step: add o/bad")
+            .is_some_and(|i| i > fail),
+        "{}",
+        r.out
+    );
+}
