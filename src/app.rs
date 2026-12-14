@@ -581,6 +581,9 @@ struct StatusArgs {
     /// One line per runner instead of one per repository.
     #[arg(long, short)]
     verbose: bool,
+    /// What it shows as JSON lines, for the machine that runs status over SSH to lay out.
+    #[arg(long, hide = true, conflicts_with = "json")]
+    events: bool,
 }
 
 #[derive(Args)]
@@ -594,6 +597,9 @@ struct DoctorArgs {
     /// Skip the network checks.
     #[arg(long)]
     offline: bool,
+    /// The checks as JSON lines, for the machine that runs doctor over SSH to lay out.
+    #[arg(long, hide = true, conflicts_with = "plain")]
+    events: bool,
     /// The Ubuntu release runyard supports.
     #[arg(long, default_value = "26.04", hide = true)]
     expected_os: String,
@@ -758,7 +764,15 @@ fn run(cli: Cli) -> Result<i32, String> {
                 from_sync: a.from_sync,
             },
         ),
-        Cmd::Status(s) => status::run(&host, s.json, s.jobs, s.verbose),
+        Cmd::Status(s) => status::run(
+            &host,
+            &status::Options {
+                json: s.json,
+                events: s.events,
+                jobs: s.jobs,
+                verbose: s.verbose,
+            },
+        ),
         Cmd::Init(_) | Cmd::Update(_) | Cmd::Sync(_) | Cmd::Hook { .. } | Cmd::Host { .. } => {
             Err("internal error: this command is dispatched before the host is opened".into())
         }
@@ -797,6 +811,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             &doctor::Options {
                 plain: d.plain,
                 verbose: d.verbose,
+                events: d.events,
                 offline: d.offline,
                 expected_os: d.expected_os,
             },
@@ -1191,33 +1206,27 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
         }
         Cmd::Status(s) => {
             let mut args = vec!["status".to_string()];
-            if s.json {
-                args.push("--json".into());
-            }
             if s.jobs > 0 {
                 args.extend(["--jobs".into(), s.jobs.to_string()]);
             }
             if s.verbose {
                 args.push("--verbose".into());
             }
-            if !s.json {
-                // beside the host's own `runyard:` line, so that a difference shows at a glance
-                println!("this machine: runyard {}", env!("RUNYARD_VERSION_LONG"));
+            if s.json {
+                args.push("--json".into());
+                return remote::passthrough(host, args);
             }
-            remote::passthrough(host, args)
+            remote::status(host, &args, s.verbose)
         }
         Cmd::Doctor(d) => {
-            let mut args = vec!["doctor".to_string()];
-            for (on, flag) in [
-                (d.offline, "--offline"),
-                (d.plain, "--plain"),
-                (d.verbose, "--verbose"),
-            ] {
-                if on {
-                    args.push(flag.into());
+            if d.plain {
+                let mut args = vec!["doctor".to_string(), "--plain".to_string()];
+                if d.offline {
+                    args.push("--offline".into());
                 }
+                return remote::passthrough(host, args);
             }
-            remote::passthrough(host, args)
+            remote::doctor(host, d.offline, d.verbose)
         }
         Cmd::Remove(r) => remote::remove(
             host,

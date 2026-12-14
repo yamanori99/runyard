@@ -1,6 +1,7 @@
 //! `runyard status`: every instance on this host, its service and its recent jobs.
 
 use crate::instance::{self, Instance, Job};
+use crate::report::{Event, Report};
 use crate::sys::{self, Host};
 
 pub struct Row {
@@ -115,6 +116,20 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
 /// One entry per runner with a job: who, the job's name and since when, then its address on
 /// GitHub (the job's page; the run's, said so, while the job is not confirmed). Idle runners have
 /// none.
+/// A line of what status shows.
+fn fact(rp: &mut Report, text: &str) {
+    rp.emit(Event::Fact { text: text.into() });
+}
+
+/// A line that is a warning when `problem`.
+fn said(rp: &mut Report, problem: bool, text: &str) {
+    if problem {
+        rp.warn(text);
+    } else {
+        fact(rp, text);
+    }
+}
+
 pub fn running_jobs(rows: &[Row]) -> Vec<String> {
     let mut out = vec![];
     for r in rows.iter().filter(|r| r.state.starts_with("busy: ")) {
@@ -259,7 +274,16 @@ pub fn summarize(jobs: &[Job], err: Option<&str>, journal_lines: usize) -> (Stri
     (state, last)
 }
 
-pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i32, String> {
+pub struct Options {
+    pub json: bool,
+    /// What it shows as events (JSON lines), for the machine that asked over SSH to lay out.
+    pub events: bool,
+    pub jobs: usize,
+    pub verbose: bool,
+}
+
+pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
+    let (json, show_jobs, verbose) = (o.json, o.jobs, o.verbose);
     let conf = host.conf()?;
     let instances = instance::discover(host)?;
     let mut rows: Vec<Row> = instances.iter().map(|i| describe(i, 2000)).collect();
@@ -352,69 +376,84 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
         return Ok(0);
     }
 
-    let st = crate::ui::Style::detect();
-    println!("host: {}", hostname(host));
-    println!(
-        "runyard: {}{}",
-        env!("RUNYARD_VERSION_LONG"),
-        if crate::builds::is_release_build() {
-            ""
-        } else {
-            " (not a release)"
-        }
+    let mut rp = if o.events {
+        Report::json_stdout()
+    } else {
+        Report::stdout(verbose)
+    };
+    let rp = &mut rp;
+    rp.heading(
+        &hostname(host),
+        Some(&format!(
+            "runyard {}{}",
+            env!("RUNYARD_VERSION_LONG"),
+            if crate::builds::is_release_build() {
+                ""
+            } else {
+                " (not a release)"
+            }
+        )),
     );
     if maint.leftover() {
-        println!(
-            "{}",
-            st.red(&format!(
-                "INTERRUPTED UPDATE: an update ({}) ended without starting its runners again. {}",
-                maint.text.as_deref().unwrap_or("state unknown"),
-                recovery_hint()
-            ))
-        );
+        rp.fail(&format!(
+            "INTERRUPTED UPDATE: an update ({}) ended without starting its runners again. {}",
+            maint.text.as_deref().unwrap_or("state unknown"),
+            recovery_hint()
+        ));
     } else if let Some(m) = &maint.text {
-        println!(
-            "{}",
-            st.yellow(&format!(
-                "maintenance: {m} (an update is running; new jobs wait on GitHub; runners come back when it ends)"
-            ))
-        );
+        rp.warn(&format!(
+            "maintenance: {m} (an update is running; new jobs wait on GitHub; runners come back when it ends)"
+        ));
     }
     match space {
-        Some((free, total)) => println!(
-            "disk: {:.1} GiB free of {:.1} GiB under {} (jobs refuse to start below {} GiB)",
-            sys::gib(free),
-            sys::gib(total),
-            conf.runner_root(),
-            conf.min_free_gib()
+        Some((free, total)) => fact(
+            rp,
+            &format!(
+                "disk: {:.1} GiB free of {:.1} GiB under {} (jobs refuse to start below {} GiB)",
+                sys::gib(free),
+                sys::gib(total),
+                conf.runner_root(),
+                conf.min_free_gib()
+            ),
         ),
-        None => println!(
-            "disk: could not determine free space under {}",
-            conf.runner_root()
+        None => fact(
+            rp,
+            &format!(
+                "disk: could not determine free space under {}",
+                conf.runner_root()
+            ),
         ),
     }
     match mem {
-        Some((avail, total)) => println!(
-            "memory: {:.1} GiB available of {:.1} GiB",
-            sys::gib(avail),
-            sys::gib(total)
+        Some((avail, total)) => fact(
+            rp,
+            &format!(
+                "memory: {:.1} GiB available of {:.1} GiB",
+                sys::gib(avail),
+                sys::gib(total)
+            ),
         ),
-        None => println!("memory: could not determine"),
+        None => fact(rp, "memory: could not determine"),
     }
-    println!(
-        "settings: {}",
-        match crate::config::changed(&conf) {
-            v if v.is_empty() => "all runyard's defaults".to_string(),
-            v => format!("differ from the defaults: {}", v.join(", ")),
-        }
+    fact(
+        rp,
+        &format!(
+            "settings: {}",
+            match crate::config::changed(&conf) {
+                v if v.is_empty() => "all runyard's defaults".to_string(),
+                v => format!("differ from the defaults: {}", v.join(", ")),
+            }
+        ),
     );
-    println!(
-        "seats held: {}",
-        crate::seat_limit::doctor(host, &conf).detail
+    fact(
+        rp,
+        &format!(
+            "seats held: {}",
+            crate::seat_limit::doctor(host, &conf).detail
+        ),
     );
     let (warn, share) = crate::host::master::share::report(&conf);
-    let line = format!("per job: {share}");
-    println!("{}", if warn { st.yellow(&line) } else { line });
+    said(rp, warn, &format!("per job: {share}"));
     if crate::host::master::enabled(&conf).is_some() {
         let d = crate::host::master::demand::load(&host.p("/run/runyard-seats/demand.json"));
         let (line, problem) = crate::host::master::demand::summary(
@@ -422,63 +461,55 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             crate::host::master::demand::now_epoch(),
             crate::host::master::demand::load_started(&host.p("/run/runyard-seats/scout.started")),
         );
-        let line = format!("seats: {line}");
-        println!("{}", if problem { st.yellow(&line) } else { line });
+        said(rp, problem, &format!("seats: {line}"));
         if let Some(u) = crate::host::master::demand::unserved_summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
         ) {
-            println!(
-                "{}",
-                st.yellow(&format!("repositories without runners: {u}"))
-            );
+            rp.warn(&format!("repositories without runners: {u}"));
         }
         if let Some(o) = crate::host::master::demand::org_summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
         ) {
-            println!("{}", st.red(&format!("organization runners: {o}")));
+            rp.fail(&format!("organization runners: {o}"));
         }
         if let Some(o) = crate::host::master::demand::public_summary(d.as_ref()) {
-            println!("{}", st.red(&o));
+            rp.fail(&o);
         }
         let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-seats/stuck"));
         if let Some(s) = crate::host::master::stuck::summary(&stuck) {
-            println!("{}", st.yellow(&s));
+            rp.warn(&s);
         }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
             &host.p("/var/lib/runyard/token-expiry"),
             crate::host::master::demand::now_epoch(),
         ) {
-            println!("{}", st.yellow(&e));
+            rp.warn(&e);
         }
     }
     if let Some(line) = os_update_line(host, &conf) {
-        println!("OS maintenance: {line}");
+        fact(rp, &format!("OS maintenance: {line}"));
     }
     if !host.is_fake() {
         let (line, problem) =
             crate::host::update::channel::summary(&crate::host::Paths::get(), &conf);
-        let line = format!("channel: {line}");
-        println!("{}", if problem { st.yellow(&line) } else { line });
+        said(rp, problem, &format!("channel: {line}"));
     }
     if !host.is_fake() {
         if let Some(line) = crate::host::sync_job::summary() {
-            println!("{line}");
+            fact(rp, &line);
         }
         let pending = crate::host::sync_job::deregister_pending();
         if !pending.is_empty() {
-            println!(
-                "{}",
-                st.yellow(&format!(
-                    "removed here, still registered on GitHub: {} (the next `runyard sync` deletes them; GitHub drops them by itself after 14 days offline)",
-                    pending
-                        .iter()
-                        .map(|(i, _, _)| crate::instance::display_of(i))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            );
+            rp.warn(&format!(
+                "removed here, still registered on GitHub: {} (the next `runyard sync` deletes them; GitHub drops them by itself after 14 days offline)",
+                pending
+                    .iter()
+                    .map(|(i, _, _)| crate::instance::display_of(i))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
     let p = crate::host::Paths::get();
@@ -489,25 +520,23 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
     };
     if !cancelled.is_empty() {
         let skip = cancelled.len().saturating_sub(3);
-        println!(
-            "{}",
-            st.yellow("jobs cancelled because a runner was stopped as it took them (re-run them on GitHub):")
+        rp.warn(
+            "jobs cancelled because a runner was stopped as it took them (re-run them on GitHub):",
         );
         for c in cancelled.iter().skip(skip) {
-            println!("  {c}");
+            fact(rp, &format!("  {c}"));
         }
     }
-    println!();
     if rows.is_empty() {
-        println!(
+        rp.aside(&format!(
             "no runners under {} (declare repositories in runyard.toml, then runyard sync)",
             conf.runner_root()
-        );
+        ));
         return Ok(0);
     }
     let mut prev_repo = String::new();
-    let table: Vec<[String; 5]> = if !verbose {
-        group_rows(&rows)
+    let table: Vec<Vec<String>> = if !verbose {
+        group_rows(&rows).into_iter().map(|r| r.to_vec()).collect()
     } else {
         rows.iter()
             .map(|r| {
@@ -518,7 +547,7 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
                     repo.clone()
                 };
                 prev_repo = repo;
-                [
+                vec![
                     shown,
                     r.inst.display_name(),
                     r.service.clone(),
@@ -528,46 +557,51 @@ pub fn run(host: &Host, json: bool, show_jobs: usize, verbose: bool) -> Result<i
             })
             .collect()
     };
-    let paint = |col: usize, text: &str| -> String { paint_cell(st, col, text) };
-    print_table_styled(
-        &[
+    rp.emit(Event::Table {
+        head: [
             "REPOSITORY",
             if verbose { "RUNNER" } else { "RUNNERS" },
             "SERVICE",
             "STATE",
             "LAST FINISHED JOB",
-        ],
-        &table,
-        st,
-        Some(&paint),
-    );
+        ]
+        .map(String::from)
+        .to_vec(),
+        rows: table,
+    });
     let running = running_jobs(&rows);
     if !running.is_empty() {
-        println!();
-        println!("running jobs:");
+        fact(rp, "");
+        fact(rp, "running jobs:");
         for l in running {
-            println!("{l}");
+            fact(rp, &l);
         }
     }
     if show_jobs > 0 {
         for r in &rows {
-            println!();
-            println!("recent jobs of {} (newest last):", r.inst.display_name());
+            fact(rp, "");
+            fact(
+                rp,
+                &format!("recent jobs of {} (newest last):", r.inst.display_name()),
+            );
             if r.jobs.is_empty() {
-                println!("  none found in the runner log");
+                fact(rp, "  none found in the runner log");
             }
             let skip = r.jobs.len().saturating_sub(show_jobs);
             for j in r.jobs.iter().skip(skip) {
-                match (&j.result, &j.finished) {
-                    (Some(res), Some(f)) => println!(
-                        "  {} | started {} | finished {} | {}",
-                        j.name, j.started, f, res
-                    ),
-                    _ => println!(
-                        "  {} | started {} | still running (or its end was not logged)",
-                        j.name, j.started
-                    ),
-                }
+                fact(
+                    rp,
+                    &match (&j.result, &j.finished) {
+                        (Some(res), Some(f)) => format!(
+                            "  {} | started {} | finished {} | {}",
+                            j.name, j.started, f, res
+                        ),
+                        _ => format!(
+                            "  {} | started {} | still running (or its end was not logged)",
+                            j.name, j.started
+                        ),
+                    },
+                );
             }
         }
     }
@@ -827,27 +861,29 @@ pub fn tone_of(col: usize, part: &str) -> crate::ui::Tone {
     }
 }
 
-pub type Paint<'a> = &'a dyn Fn(usize, &str) -> String;
-
-/// Print an aligned table; `paint` may color a cell (column, text) after padding.
-pub fn print_table_styled<const N: usize>(
-    head: &[&str; N],
-    rows: &[[String; N]],
+/// The runners' table, aligned and coloured by what each part of a cell means; at `width` (0: no
+/// limit) the last column wraps within what the others leave of it.
+pub fn table_lines(
+    head: &[String],
+    rows: &[Vec<String>],
     st: crate::ui::Style,
-    paint: Option<Paint>,
-) {
-    let w: [usize; N] = std::array::from_fn(|i| {
-        let col = |r: &[String; N]| r.get(i).map_or(0, |c| c.chars().count());
-        let h = head.get(i).map_or(0, |h| h.len());
-        rows.iter().map(col).fold(h, usize::max)
-    });
-    // On a terminal the last column wraps within what the others leave of its width.
-    let start: usize = w.iter().take(N.saturating_sub(1)).map(|x| x + 2).sum();
-    let room = std::io::IsTerminal::is_terminal(&std::io::stdout())
-        .then(|| crate::ui::columns().saturating_sub(start))
+    width: usize,
+) -> Vec<String> {
+    let n = head.len();
+    let w: Vec<usize> = (0..n)
+        .map(|i| {
+            let col = |r: &Vec<String>| r.get(i).map_or(0, |c| c.chars().count());
+            let h = head.get(i).map_or(0, |h| h.len());
+            rows.iter().map(col).fold(h, usize::max)
+        })
+        .collect();
+    let start: usize = w.iter().take(n.saturating_sub(1)).map(|x| x + 2).sum();
+    let room = (width > 0)
+        .then(|| width.saturating_sub(start))
         .filter(|r| *r >= 24);
-    let line = |cells: Vec<String>, header: bool| {
-        let mut cells = cells;
+    let mut out = vec![];
+    let mut line = |cells: &[String], header: bool| {
+        let mut cells = cells.to_vec();
         let mut more: Vec<String> = vec![];
         if let (Some(room), false, Some(last)) = (room, header, cells.last_mut())
             && last.chars().count() > room
@@ -858,34 +894,28 @@ pub fn print_table_styled<const N: usize>(
         }
         let mut s = String::new();
         for (i, c) in cells.iter().enumerate() {
-            let padded = if i + 1 == N {
+            let padded = if i + 1 == n {
                 c.clone()
             } else {
                 format!("{:<width$}  ", c, width = w.get(i).copied().unwrap_or(0))
             };
-            let shown = if header {
+            s.push_str(&if header {
                 st.bold(&padded)
             } else {
-                match paint {
-                    Some(p) => p(i, &padded),
-                    None => padded,
-                }
-            };
-            s.push_str(&shown);
+                paint_cell(st, i, &padded)
+            });
         }
-        println!("{}", s.trim_end());
+        out.push(s.trim_end().to_string());
         for m in more {
-            let shown = match paint {
-                Some(p) if !header => p(N - 1, &m),
-                _ => m,
-            };
-            println!("{}{shown}", " ".repeat(start));
+            let shown = if header { m } else { paint_cell(st, n - 1, &m) };
+            out.push(format!("{}{shown}", " ".repeat(start)));
         }
     };
-    line(head.iter().map(|s| s.to_string()).collect(), true);
+    line(head, true);
     for r in rows {
-        line(r.to_vec(), false);
+        line(r, false);
     }
+    out
 }
 
 /// One line on OS maintenance: the plan and the last result, and a pending reboot.

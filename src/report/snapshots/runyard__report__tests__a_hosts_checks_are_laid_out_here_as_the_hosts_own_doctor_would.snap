@@ -1,0 +1,23 @@
+---
+source: src/report/mod.rs
+assertion_line: 813
+expression: here
+---
+host-a · runyard doctor
+
+System
+  ✓ os      Ubuntu 26.04.1 LTS
+  ! link    Wi-Fi (wlan0)
+            a wired link is recommended
+
+Resources
+  ✓ disk    9.6 GiB free
+
+Time
+  ✗ time    clock not synchronized
+            the network may block NTP
+
+Runners
+  ✓ o/r #1  on GitHub as host-a-1 · service active (running)
+
+✗ 4 ok, 1 warning, 1 failure

@@ -9,33 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Level {
-    Ok,
-    Skip,
-    Unknown,
-    Warn,
-    Fail,
-}
-
-impl Level {
-    fn tag(self) -> &'static str {
-        match self {
-            Level::Ok => "OK",
-            Level::Skip => "SKIP",
-            Level::Unknown => "UNKNOWN",
-            Level::Warn => "WARN",
-            Level::Fail => "FAIL",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Check {
-    pub level: Level,
-    pub name: String,
-    pub detail: String,
-}
+pub use crate::report::{Check, Level};
 
 fn c(level: Level, name: &str, detail: impl Into<String>) -> Check {
     Check {
@@ -48,6 +22,8 @@ fn c(level: Level, name: &str, detail: impl Into<String>) -> Check {
 pub struct Options {
     pub plain: bool,
     pub verbose: bool,
+    /// The checks as events (JSON lines), for the machine that asked over SSH to lay out.
+    pub events: bool,
     pub offline: bool,
     pub expected_os: String,
 }
@@ -57,13 +33,28 @@ pub fn run(host: &Host, opts: &Options) -> Result<i32, String> {
     if opts.plain {
         print_plain(&checks);
     } else {
-        print_pretty(host, &checks, crate::ui::Style::detect(), opts.verbose);
+        let mut rp = if opts.events {
+            crate::report::Report::json_stdout()
+        } else {
+            crate::report::Report::stdout(opts.verbose)
+        };
+        report(&mut rp, &crate::cli::status::hostname(host), &checks);
     }
     Ok(if checks.iter().any(|x| x.level == Level::Fail) {
         1
     } else {
         0
     })
+}
+
+/// The checks, said: a heading, each check, the counts as the last line.
+pub fn report(rp: &mut crate::report::Report, host_name: &str, checks: &[Check]) {
+    rp.heading(host_name, Some("runyard doctor"));
+    for x in checks {
+        rp.emit(crate::report::Event::Check(x.clone()));
+    }
+    let ok = !checks.iter().any(|x| x.level == Level::Fail);
+    rp.verdict(ok, &crate::report::counts(checks), None);
 }
 
 /// One line per check in a fixed format, for scripts and logs.
@@ -88,233 +79,6 @@ pub fn print_plain(checks: &[Check]) {
         count(Level::Unknown),
         count(Level::Skip)
     );
-}
-
-fn section_of(name: &str) -> (&'static str, String) {
-    if let Some(i) = name.strip_prefix("runner ") {
-        return ("Runners", i.to_string());
-    }
-    if let Some(h) = name.strip_prefix("network ") {
-        return ("Network", h.to_string());
-    }
-    match name {
-        "time" | "hardware clock" | "clock vs GitHub" | "clock timer" => ("Time", name.to_string()),
-        "disk" | "memory" | "temperature" | "scratch" => ("Resources", name.to_string()),
-        n if n.starts_with("admin home") => ("Resources", n.to_string()),
-        "network" => ("Network", "network".to_string()),
-        "package" | "seats held" | "seats" | "instances" | "maintenance" => {
-            ("Runners", name.to_string())
-        }
-        n => ("System", n.to_string()),
-    }
-}
-
-fn mark(st: crate::ui::Style, l: Level) -> String {
-    let (u, a) = match l {
-        Level::Ok => ("✓", "ok"),
-        Level::Warn => ("!", "!!"),
-        Level::Fail => ("✗", "XX"),
-        Level::Unknown => ("?", "??"),
-        Level::Skip => ("-", "--"),
-    };
-    let m = if st.unicode { u } else { a };
-    match l {
-        Level::Ok => st.green(m),
-        Level::Warn | Level::Unknown => st.yellow(m),
-        Level::Fail => st.red(m),
-        Level::Skip => st.dim(m),
-    }
-}
-
-/// Split at the first "; " that is not inside parentheses: a detail's parts go on lines of their
-/// own, a parenthesized remark stays whole.
-fn top_level_split(s: &str) -> Option<(&str, &str)> {
-    let mut depth = 0i32;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ';' if depth <= 0 && s[i..].starts_with("; ") => {
-                return Some((&s[..i], &s[i + 2..]));
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// One line for a runner whose checks all passed: its name on GitHub, whether its repository is
-/// private, and what its service is doing.
-fn runner_summary(label: &str, group: &[Check], st: crate::ui::Style) -> String {
-    let mut parts = vec![];
-    // the repository the runner is registered to
-    if let Some(to) = group
-        .iter()
-        .find_map(|c| c.detail.strip_prefix("registered to "))
-        .and_then(|d| d.split_once(" as "))
-        .map(|(to, _)| to)
-        && !label.starts_with(to)
-    {
-        parts.push(to.to_string());
-    }
-    if let Some(as_name) = group
-        .iter()
-        .find_map(|c| c.detail.strip_prefix("registered to "))
-        .and_then(|d| d.split_once(" as "))
-        .map(|(_, n)| n)
-    {
-        parts.push(format!("on GitHub as {as_name}"));
-    }
-    if group.iter().any(|c| c.detail.ends_with(" is not public")) {
-        parts.push("private".to_string());
-    }
-    let svc = group.iter().find_map(|c| {
-        if c.detail.contains("waiting for one of this host's seats") {
-            Some("waiting for a seat (offline on purpose)".to_string())
-        } else {
-            c.detail
-                .split_once(" active (")
-                .map(|(_, after)| format!("service active ({after}"))
-        }
-    });
-    parts.push(svc.unwrap_or_else(|| "ok".to_string()));
-    parts.join(st.sep())
-}
-
-/// (section, label, level, detail) per line of the pretty output.
-fn rows_of(
-    checks: &[Check],
-    st: crate::ui::Style,
-    verbose: bool,
-) -> Vec<(&'static str, String, Level, String)> {
-    let mut rows: Vec<(&'static str, String, Level, String)> = vec![];
-    let mut rest = checks;
-    while let Some(first) = rest.first() {
-        let (sec, label) = section_of(&first.name);
-        // A runner's checks share one name: all well, they collapse to one line.
-        // (the checks about all runners, "runner version" and the like, keep their own detail)
-        if first.name.starts_with("runner ")
-            && !["runner version", "runner update timer"].contains(&first.name.as_str())
-            && !verbose
-        {
-            let n = rest.iter().take_while(|c| c.name == first.name).count();
-            let (group, tail) = rest.split_at(n);
-            rest = tail;
-            if group.iter().all(|c| c.level == Level::Ok) {
-                let line = runner_summary(&label, group, st);
-                rows.push((sec, label, Level::Ok, line));
-            } else {
-                for c in group.iter().filter(|c| c.level != Level::Ok) {
-                    rows.push((sec, label.clone(), c.level, c.detail.clone()));
-                }
-            }
-            continue;
-        }
-        rows.push((sec, label, first.level, first.detail.clone()));
-        rest = rest.get(1..).unwrap_or_default();
-    }
-    rows
-}
-
-/// Grouped by section, one line per check (instances collapsed to one line when all is well),
-/// with guidance on an indented second line.
-pub fn print_pretty(host: &Host, checks: &[Check], st: crate::ui::Style, verbose: bool) {
-    let host_name = crate::cli::status::hostname(host);
-    println!(
-        "{}",
-        st.bold(&format!("{host_name}{}runyard doctor", st.sep()))
-    );
-    let rows = rows_of(checks, st, verbose);
-    let width = rows
-        .iter()
-        .map(|r| r.1.chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(26);
-    for sec in ["System", "Resources", "Network", "Time", "Runners"] {
-        let in_sec: Vec<_> = rows.iter().filter(|r| r.0 == sec).collect();
-        if in_sec.is_empty() {
-            continue;
-        }
-        println!();
-        println!("{}", st.bold(sec));
-        for (_, label, level, detail) in in_sec {
-            let (first, rest) = if *level == Level::Ok {
-                (detail.as_str(), None)
-            } else {
-                match top_level_split(detail) {
-                    Some((a, b)) => (a, Some(b)),
-                    None => (detail.as_str(), None),
-                }
-            };
-            let indent = 2 + if st.unicode { 1 } else { 2 } + 1 + width + 2;
-            let room = crate::ui::columns().saturating_sub(indent);
-            let paint = |t: &str| {
-                if *level == Level::Ok {
-                    st.dim(t)
-                } else {
-                    t.to_string()
-                }
-            };
-            let mut lines = crate::ui::wrap(first, room).into_iter();
-            if label.chars().count() > width {
-                // a name longer than the column: the text starts on the next line
-                println!("  {} {}", mark(st, *level), label);
-            } else {
-                let head = lines.next().unwrap_or_default();
-                println!(
-                    "  {} {:<width$}  {}",
-                    mark(st, *level),
-                    label,
-                    paint(&head),
-                    width = width
-                );
-            }
-            for l in lines {
-                println!("{:indent$}{}", "", paint(&l), indent = indent);
-            }
-            if let Some(rest) = rest {
-                let mut rest = rest;
-                loop {
-                    let (part, more) = match top_level_split(rest) {
-                        Some((a, b)) => (a, Some(b)),
-                        None => (rest, None),
-                    };
-                    for l in crate::ui::wrap(part, room) {
-                        println!("{:indent$}{}", "", st.dim(&l), indent = indent);
-                    }
-                    match more {
-                        Some(m) => rest = m,
-                        None => break,
-                    }
-                }
-            }
-        }
-    }
-    let count = |l: Level| checks.iter().filter(|x| x.level == l).count();
-    let (ok, warn, fail, unk) = (
-        count(Level::Ok),
-        count(Level::Warn),
-        count(Level::Fail),
-        count(Level::Unknown),
-    );
-    let plural = |n: usize, w: &str| {
-        if n == 1 {
-            format!("{n} {w}")
-        } else {
-            format!("{n} {w}s")
-        }
-    };
-    let mut parts = vec![st.green(&format!("{ok} ok"))];
-    let w = plural(warn, "warning");
-    parts.push(if warn > 0 { st.yellow(&w) } else { w });
-    let f = plural(fail, "failure");
-    parts.push(if fail > 0 { st.red(&f) } else { f });
-    if unk > 0 {
-        parts.push(st.yellow(&format!("{unk} undetermined")));
-    }
-    println!();
-    println!("{}", parts.join(st.sep()));
 }
 
 pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
@@ -1859,55 +1623,6 @@ mod tests {
         assert!(matches!(o.level, super::Level::Ok), "{}", o.detail);
         let n = super::link_verdict("[]", |_| false);
         assert!(matches!(n.level, super::Level::Warn));
-    }
-
-    #[test]
-    fn a_healthy_runner_is_one_line_with_its_github_name_visibility_and_service() {
-        let st = crate::ui::Style {
-            color: false,
-            unicode: false,
-        };
-        let n = "runner o/r #1";
-        let checks = vec![
-            super::c(super::Level::Ok, "package", "x.tar.gz in /opt/runyard/dist"),
-            super::c(super::Level::Ok, n, "registered to o/r as h-1"),
-            super::c(
-                super::Level::Ok,
-                n,
-                "service runyard-runner@o.r.1.service active (running)",
-            ),
-            super::c(super::Level::Ok, n, "o/r is not public"),
-            super::c(super::Level::Ok, n, "cleanup hooks configured in .env"),
-            super::c(
-                super::Level::Ok,
-                "runner o/r #2",
-                "registered to o/r as h-2",
-            ),
-            super::c(
-                super::Level::Ok,
-                "runner o/r #2",
-                "service u is inactive (dead): on standby, offline on purpose, waiting for one of this host's seats (...)",
-            ),
-        ];
-        let rows = super::rows_of(&checks, st, false);
-        let lines: Vec<String> = rows.iter().map(|r| format!("{}: {}", r.1, r.3)).collect();
-        assert_eq!(
-            lines,
-            [
-                "package: x.tar.gz in /opt/runyard/dist",
-                "o/r #1: on GitHub as h-1 | private | service active (running)",
-                "o/r #2: on GitHub as h-2 | waiting for a seat (offline on purpose)",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_remark_in_parentheses_is_not_split_into_lines() {
-        assert_eq!(
-            super::top_level_split("a (b; c); d; e"),
-            Some(("a (b; c)", "d; e"))
-        );
-        assert_eq!(super::top_level_split("a (b; c)"), None);
     }
 
     use super::*;

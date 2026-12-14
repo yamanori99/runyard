@@ -884,7 +884,8 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         40,
         &mut || {
             Ok(must("runyard status")?.lines().any(|l| {
-                l.starts_with("repositories without runners:")
+                l.trim_start_matches([' ', '!'])
+                    .starts_with("repositories without runners:")
                     && l.contains(&format!("{UNSERVED} 2 queued"))
             }))
         },
@@ -1597,7 +1598,9 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
     }
     wait_for("status names the open runner group", 40, &mut || {
         Ok(must("runyard status")?.lines().any(|l| {
-            l.starts_with("organization runners:") && l.contains("open to all repositories")
+            l.trim_start_matches([' ', 'X', '✗'])
+                .starts_with("organization runners:")
+                && l.contains("open to all repositories")
         }))
     })?;
     let (_, doctor) = sh("runyard doctor --plain --offline")?;
