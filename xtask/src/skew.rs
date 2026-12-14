@@ -13,7 +13,7 @@
 //! on disk as GitHub publishes one (RUNYARD_DOWNLOAD_BASE). The host must end on this commit's
 //! build with runyard-master running, and a second sync must find everything as declared.
 //!
-//! ssh is a stand-in that runs the command in the container as the operator `ops`, whose sudo
+//! ssh is a stand-in that runs the command in the container as the operator `hostadmin`, whose sudo
 //! asks no password there (never on a real host). The host fetches its source from GitHub, so the
 //! commit must have been pushed; needs Docker with privileged containers, network access to
 //! GitHub, and gh with a token (GH_TOKEN) for the provenance checks.
@@ -208,15 +208,15 @@ fn scenario(
 ) -> R<()> {
     start_container(root)?;
     must(
-        "useradd -m -s /bin/bash ops && echo 'ops ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ops \
-         && chmod 0440 /etc/sudoers.d/ops",
+        "useradd -m -s /bin/bash hostadmin && echo 'hostadmin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/hostadmin \
+         && chmod 0440 /etc/sudoers.d/hostadmin",
     )?;
     // GitHub's SSH host keys, asked here with gh's token: without them the host asks
     // api.github.com/meta without one, which GitHub refuses (403) when the CI runners' shared
     // address has used up its limit. A host set up before has them too.
     if let Some(keys) = github_ssh_keys() {
         must(&format!(
-            "install -d -m 700 -o ops -g ops ~ops/.ssh && printf '%b' '{keys}' > ~ops/.ssh/known_hosts && chown ops:ops ~ops/.ssh/known_hosts"
+            "install -d -m 700 -o hostadmin -g hostadmin ~hostadmin/.ssh && printf '%b' '{keys}' > ~hostadmin/.ssh/known_hosts && chown hostadmin:hostadmin ~hostadmin/.ssh/known_hosts"
         ))?;
     }
 
@@ -316,7 +316,7 @@ fn master_runs() -> R<()> {
     }
 }
 
-/// ssh to the host: the command runs in the container as `ops`.
+/// ssh to the host: the command runs in the container as `hostadmin`.
 fn stand_in_ssh(work: &Path) -> R<()> {
     let ssh = work.join("bin/ssh");
     let body = format!(
@@ -332,7 +332,7 @@ while [ $# -gt 0 ]; do
 done
 shift
 # (docker sets HOME from the user's entry; ssh starts in it)
-exec docker exec -i -u ops {NAME} bash -c "cd && $*"
+exec docker exec -i -u hostadmin {NAME} bash -c "cd && $*"
 "#
     );
     fs::write(&ssh, body).map_err(|e| format!("{}: {e}", ssh.display()))?;

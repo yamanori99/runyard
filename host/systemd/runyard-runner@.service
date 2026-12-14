@@ -37,8 +37,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-# The system bus and Avahi's socket: through them a job could have daemons outside its unit browse
-# or announce on the LAN, past the IP access lists. Jobs need neither (no .local names for them).
+# The system bus and Avahi's socket stay out of sight: jobs need neither (no .local names for them).
 InaccessiblePaths=-/run/dbus/system_bus_socket -/run/avahi-daemon/socket
 # Not RestrictSUIDSGID: systemd refuses openat2 with it (ENOSYS), and GNU tar of Ubuntu 26.04 makes
 # nested directories with openat2 and does not fall back, so actions/checkout and others failed

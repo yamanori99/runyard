@@ -1984,7 +1984,7 @@ case "$*" in
   *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
   *"cat > "*) cat > /dev/null ;;
   *"host install"*)
-    printf '[sudo] password for ops: '
+    printf '[sudo] password for hostadmin: '
     printf '\r\n{"event":"output","text":"install-cli: checked against SHA256SUMS"}\r\n'
     printf '{"event":"ok","text":"installed; it works here after the switch"}\r\n' ;;
   *"sync-follow --events"*)
@@ -2019,7 +2019,7 @@ exit 0"#,
     assert!(calls.contains("host sync-follow --events"), "{calls}");
     // the prompt as it came; each step one line; the programs' own lines kept back
     for want in [
-        "[sudo] password for ops: \n",
+        "[sudo] password for hostadmin: \n",
         "  ok installed; it works here after the switch\n",
         "  ok config set max-concurrent-jobs 2\n",
     ] {
