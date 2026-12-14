@@ -1,6 +1,6 @@
 # Checks: shellcheck, actionlint, the program (fmt, clippy, and the tests, which also drive the
-# built program against stand-ins of systemd, apt, ssh and gh), hosts that the latest release and
-# the newest development build set up, synced by this commit (cargo xtask skew-test), and the check before publishing
+# built program against stand-ins of systemd, apt, ssh and gh), hosts that the latest release, the
+# oldest release taken over and the newest development build set up, synced by this commit (cargo xtask skew-test), and the check before publishing
 # (cargo xtask check-public: Gitleaks with the site-specific rules, the operator's denylist, the
 # Rust rules). Tools come from PyPI, the Go module proxy and rustup at pinned versions; the same
 # steps work on self-hosted and GitHub-hosted runners.
@@ -207,13 +207,19 @@ jobs:
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:badges
 
   skew-from:
-    name: older hosts synced by this commit (from the latest ${{ matrix.from }})
+    name: older hosts synced by this commit (from the ${{ matrix.what }})
     needs: changes
     if: needs.changes.outputs.program == 'true'
     strategy:
       fail-fast: false
       matrix:
-        from: [release, dev]
+        include:
+          - from: release
+            what: latest release
+          - from: oldest
+            what: oldest release taken over
+          - from: dev
+            what: latest dev
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -236,7 +242,7 @@ jobs:
           FROM: ${{ matrix.from }}
         run: cargo xtask skew-test --from "${FROM}"
 
-  # the required check: both starting points side by side above, one result here
+  # the required check: the starting points side by side above, one result here
   skew:
     name: older hosts synced by this commit (skew-test)
     needs: [changes, skew-from]
@@ -244,11 +250,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: both starting points passed
+      - name: every starting point passed
         env:
           RESULT: ${{ needs.skew-from.result }}
         run: |
-          echo "skew-test from the latest release and the newest development build: ${RESULT}"
+          echo "skew-test from the latest release, the oldest release taken over and the newest development build: ${RESULT}"
           [[ "${RESULT}" == success ]]
 
   public:

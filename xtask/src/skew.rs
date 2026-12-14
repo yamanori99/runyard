@@ -4,7 +4,8 @@
 //! its commands, its settings and its units.
 //!
 //! For each older build (a host never goes back): the newest release older than this commit, for
-//! a patch also the first release of its line (X.Y.0), and the newest development build unless it
+//! a patch also the first release of its line (X.Y.0), the oldest release a new version takes
+//! over (`OLDEST_FROM` in src/host/update/upgrade.rs), and the newest development build unless it
 //! is newer (on a release branch, main's builds are): a fresh container (the image of
 //! systemd-test, systemd as PID 1) is set up as a host by that build's own `runyard init --host`,
 //! which downloads it from GitHub and verifies it as on a real host. Then this checkout's runyard
@@ -34,12 +35,14 @@ struct Old {
     dev: Option<String>,
 }
 
-/// Which older builds to start from: both (the default), or one, so that CI can run them side by
-/// side.
+/// Which older builds to start from: all (the default), or one kind, so that CI can run them side
+/// by side: the newest release (and a patch's X.Y.0), the oldest release taken over, the newest
+/// development build.
 #[derive(Clone, Copy, PartialEq)]
 pub enum From {
-    Both,
+    All,
     Release,
+    Oldest,
     Dev,
 }
 
@@ -47,9 +50,36 @@ impl From {
     pub fn parse(s: &str) -> Result<From, String> {
         match s {
             "release" => Ok(From::Release),
+            "oldest" => Ok(From::Oldest),
             "dev" => Ok(From::Dev),
-            _ => Err(format!("skew-test: --from {s}: release or dev")),
+            _ => Err(format!("skew-test: --from {s}: release, oldest or dev")),
         }
+    }
+}
+
+/// The oldest release a new version takes over, as src/host/update/upgrade.rs declares it
+/// (`pub const OLDEST_FROM: (u64, u64, u64) = (0, 20, 0);`).
+fn oldest_from(root: &Path) -> R<semver::Version> {
+    let f = root.join("src/host/update/upgrade.rs");
+    let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("pub const OLDEST_FROM"))
+        .ok_or_else(|| format!("{}: no OLDEST_FROM", f.display()))?;
+    let nums: Vec<u64> = line
+        .split_once('=')
+        .map(|(_, v)| v)
+        .unwrap_or("")
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty())
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    match nums.as_slice() {
+        [a, b, c] => Ok(semver::Version::new(*a, *b, *c)),
+        _ => Err(format!(
+            "{}: OLDEST_FROM does not read: {line}",
+            f.display()
+        )),
     }
 }
 
@@ -71,7 +101,21 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
     // A host never goes back to an older build, so an older build here is one older than this
     // commit: the newest release, and on a release branch (a patch) also the line's X.Y.0;
     // main's development builds are newer there and skipped.
-    if from != From::Dev {
+    if from == From::All || from == From::Oldest {
+        let oldest = oldest_from(root)?;
+        let tag = format!("v{oldest}");
+        let newest = releases_to_start(&api("releases?per_page=100")?, &this);
+        if oldest >= this {
+            println!(
+                "skew-test: the oldest release taken over ({tag}) is not older than this commit; skipped"
+            );
+        } else if from == From::All && newest.contains(&tag) {
+            println!("skew-test: the oldest release taken over ({tag}) is the newest; tried once");
+        } else {
+            olds.push(download(&work, &tag, &format!("runyard-{tag}-{TARGET}"))?);
+        }
+    }
+    if from == From::All || from == From::Release {
         let releases = releases_to_start(&api("releases?per_page=100")?, &this);
         if releases.is_empty() {
             println!("skew-test: no release is older than this commit; skipped");
@@ -84,10 +128,10 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
             )?);
         }
     }
-    let dev = if from == From::Release {
-        None
-    } else {
+    let dev = if from == From::All || from == From::Dev {
         newest_dev()?
+    } else {
+        None
     };
     match dev {
         Some((tag, c)) if c != commit => {
@@ -100,7 +144,7 @@ pub fn run(root: &Path, keep: bool, from: From) -> R<i32> {
             }
         }
         Some(_) => println!("skew-test: the newest development build is this commit; skipped"),
-        None if from == From::Release => {}
+        None if from != From::All && from != From::Dev => {}
         None => println!("skew-test: no development build is published; skipped"),
     }
 
@@ -563,6 +607,13 @@ fn version_name(says: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_oldest_release_taken_over_is_read_from_the_program() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let v = oldest_from(&root).unwrap();
+        assert!(v.major == 0 && v.minor >= 20, "{v}");
+    }
 
     #[test]
     fn a_version_is_named_as_sync_names_it() {
