@@ -78,6 +78,15 @@ pub const KEYS: &[Key] = &[
         about: "address ranges on the LAN that jobs may reach, each with a reason: CIDR:reason,... (none: the internet only)",
     },
     Key {
+        name: "deny-networks",
+        var: "RUNYARD_DENY_NETWORKS",
+        default: "none",
+        min: 0,
+        max: 0,
+        kind: Kind::Networks,
+        about: "address ranges jobs may not reach besides the private ones and this host's subnets (the site's own network beyond its router), each with a reason: CIDR:reason,...",
+    },
+    Key {
         name: "expected-services",
         var: "RUNYARD_EXPECTED_SERVICES",
         default: "none",
@@ -298,7 +307,11 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                 }
             })
             .map_err(|e| format!("{}: {e}", k.name)),
-        Kind::Networks => crate::host::master::network::parse_allow(v)
+        Kind::Networks => if k.name == "deny-networks" {
+            crate::host::master::network::parse_deny(v)
+        } else {
+            crate::host::master::network::parse_allow(v)
+        }
             .map(|a| {
                 if a.is_empty() {
                     "none".to_string()

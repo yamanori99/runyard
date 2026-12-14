@@ -775,7 +775,7 @@ mod tests {
             let mut relay = Relay::default();
             // a prompt (no newline yet), then events in pieces, as over ssh -t (CR LF)
             for piece in [
-                "[sudo] password for ops: ".as_bytes(),
+                "[sudo] password for hostadmin: ".as_bytes(),
                 b"\r\nsync started on host-a (2 steps)\r\n{\"event\":\"step\",\"te",
                 b"xt\":\"[1/2] config set a 1\"}\r\n{\"event\":\"output\",\"text\":\"set\"}\r\n",
                 b"{\"event\":\"ok\",\"text\":\"config set a 1\"}\r\n",
@@ -789,7 +789,7 @@ mod tests {
         }
         assert_eq!(
             String::from_utf8(buf).unwrap(),
-            "[sudo] password for ops: \nsync started on host-a (2 steps)\n  ✓ config set a 1\n  ✗ add o/r\n      cannot register\n"
+            "[sudo] password for hostadmin: \nsync started on host-a (2 steps)\n  ✓ config set a 1\n  ✗ add o/r\n      cannot register\n"
         );
     }
 

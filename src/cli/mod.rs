@@ -4,6 +4,7 @@ pub mod admin;
 pub mod confrepo;
 pub mod discover;
 pub mod doctor;
+pub mod rdap;
 pub mod remote;
 pub mod scratch;
 pub mod status;

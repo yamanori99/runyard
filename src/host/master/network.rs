@@ -3,8 +3,10 @@
 //! The runner units carry systemd's IP access lists (eBPF on the unit's cgroup), from a drop-in
 //! of the template written here: every private range, link-local and multicast, and each subnet
 //! this host is directly on (a university may use public addresses on its LAN), are denied;
-//! localhost is allowed (tests' own servers, the DNS stub of systemd-resolved). Exceptions are
-//! the setting `allow-networks`, each with its reason. Name resolution, the clock, Wi-Fi and
+//! localhost is allowed (tests' own servers, the DNS stub of systemd-resolved). A network beyond
+//! the router that is still the site's own (a campus range) is denied with the setting
+//! `deny-networks`; exceptions are the setting `allow-networks` (an exception wins over a denied
+//! range, as in systemd). Each range has its reason. Name resolution, the clock, Wi-Fi and
 //! runyard itself run outside the runners' cgroups and are not affected.
 //!
 //! systemd applies the lists silently only where the kernel supports them, so they are tried
@@ -14,6 +16,8 @@
 //!
 //!   /etc/systemd/system/runyard-runner@.service.d/network.conf   the lists
 //!   /run/runyard-seats/network                                   the last check: ok | fail ...
+//!   /run/runyard-seats/beyond                                    the first addresses past the
+//!                                                                router that jobs reach
 
 use crate::host::Paths;
 use crate::sys;
@@ -98,7 +102,7 @@ impl std::fmt::Display for Net {
     }
 }
 
-/// An exception: a range jobs may reach, and why.
+/// A declared range (an exception, or one more range to deny), and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Allow {
     pub net: Net,
@@ -108,6 +112,16 @@ pub struct Allow {
 /// The setting `allow-networks`: `none`, or `CIDR:reason,CIDR:reason` with a reason of at least
 /// 3 characters of [A-Za-z0-9_.-] (it is shown wherever the exception is).
 pub fn parse_allow(v: &str) -> Result<Vec<Allow>, String> {
+    parse_ranges(v, "would open every network")
+}
+
+/// The setting `deny-networks`: ranges jobs may not reach besides the private ones and this
+/// host's subnets, in the form of `allow-networks`.
+pub fn parse_deny(v: &str) -> Result<Vec<Allow>, String> {
+    parse_ranges(v, "would keep jobs off the internet")
+}
+
+fn parse_ranges(v: &str, all: &str) -> Result<Vec<Allow>, String> {
     let v = v.trim();
     if v.is_empty() || v == "none" {
         return Ok(vec![]);
@@ -130,7 +144,7 @@ pub fn parse_allow(v: &str) -> Result<Vec<Allow>, String> {
                 ));
             }
             if net.prefix == 0 {
-                return Err(format!("{net} would open every network"));
+                return Err(format!("{net} {all}"));
             }
             Ok(Allow {
                 net,
@@ -188,7 +202,7 @@ pub fn gateways(route_json: &str) -> Vec<IpAddr> {
 }
 
 /// The drop-in of the runners' template: the lists.
-pub fn dropin(subnets: &[Net], allow: &[Allow]) -> String {
+pub fn dropin(subnets: &[Net], more: &[Allow], allow: &[Allow]) -> String {
     let mut deny: Vec<String> = DENY.iter().map(|s| s.to_string()).collect();
     for n in subnets {
         let s = n.to_string();
@@ -197,9 +211,15 @@ pub fn dropin(subnets: &[Net], allow: &[Allow]) -> String {
         }
     }
     let mut text = String::from(
-        "# runyard: what jobs may reach (src/host/network.rs). Written by runyard; changes are\n# replaced. Exceptions: runyard config set allow-networks CIDR:reason,...\n[Service]\nIPAddressDeny=\n",
+        "# runyard: what jobs may reach (src/host/network.rs). Written by runyard; changes are\n# replaced. More to deny: runyard config set deny-networks CIDR:reason,...\n# Exceptions: runyard config set allow-networks CIDR:reason,...\n[Service]\nIPAddressDeny=\n",
     );
     text.push_str(&format!("IPAddressDeny={}\n", deny.join(" ")));
+    for d in more {
+        text.push_str(&format!(
+            "# {}: {}\nIPAddressDeny={}\n",
+            d.net, d.reason, d.net
+        ));
+    }
     text.push_str("IPAddressAllow=\nIPAddressAllow=127.0.0.0/8 ::1/128\n");
     for a in allow {
         text.push_str(&format!(
@@ -208,6 +228,87 @@ pub fn dropin(subnets: &[Net], allow: &[Allow]) -> String {
         ));
     }
     text
+}
+
+/// The hops `tracepath -n` names, in order ("2:  192.0.2.1  4.1ms"); "no reply" and the
+/// local lines are left out.
+pub fn parse_tracepath(text: &str) -> Vec<IpAddr> {
+    let mut out = vec![];
+    for l in text.lines() {
+        let Some((n, rest)) = l.trim().split_once(':') else {
+            continue;
+        };
+        if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Some(ip) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|a| a.parse::<IpAddr>().ok())
+            && !out.contains(&ip)
+        {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+/// The hops jobs reach although they are not the internet at large, perhaps: the first ones
+/// past the router that are in no denied range (private, this host's subnets), at most 3.
+pub fn beyond(hops: &[IpAddr], subnets: &[Net]) -> Vec<IpAddr> {
+    let denied: Vec<Net> = DENY.iter().filter_map(|d| Net::parse(d)).collect();
+    hops.iter()
+        .copied()
+        .filter(|ip| {
+            !ip.is_loopback()
+                && !denied.iter().any(|n| n.contains(*ip))
+                && !subnets.iter().any(|n| n.contains(*ip))
+        })
+        .take(3)
+        .collect()
+}
+
+pub fn beyond_file() -> PathBuf {
+    super::seats::dir().join("beyond")
+}
+
+/// What the last look past the router found (beyond_file): empty if none was made.
+pub fn read_beyond() -> Vec<IpAddr> {
+    fs::read_to_string(beyond_file())
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|a| a.parse().ok())
+        .collect()
+}
+
+/// Look past the router at most every 6 hours: `tracepath` towards GitHub names the hops, and
+/// those past the router that no list denies are kept for doctor and `sync` (which looks up who
+/// holds them and suggests `deny-networks`). Nothing is asked of anyone but the hops.
+fn look_beyond(subnets: &[Net]) {
+    let f = beyond_file();
+    let age = fs::metadata(&f)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| d.as_secs_f64());
+    if age.is_some_and(|a| a < crate::host::secs_or("RUNYARD_BEYOND_POLL", 6.0 * 3600.0))
+        || !sys::have("tracepath")
+    {
+        return;
+    }
+    let o = sys::capture_for(
+        "tracepath",
+        &["-n", "-m", "6", "api.github.com"],
+        std::time::Duration::from_secs(20),
+    );
+    let found = beyond(&parse_tracepath(&o.stdout), subnets);
+    let text = found
+        .iter()
+        .map(IpAddr::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let _ = crate::host::mkdir_mode(&super::seats::dir(), 0o755);
+    let _ = crate::host::write_atomic(&f, format!("{text}\n").as_bytes(), 0o644);
 }
 
 /// What a check found, for seat-check, status and doctor.
@@ -269,17 +370,18 @@ fn dropin_paths(p: &Paths) -> Vec<PathBuf> {
     ]
 }
 
-fn setting(conf: &sys::Conf) -> Result<Vec<Allow>, String> {
-    parse_allow(
-        conf.values
-            .get("RUNYARD_ALLOW_NETWORKS")
-            .map(String::as_str)
-            .unwrap_or("none"),
-    )
+fn setting<'a>(conf: &'a sys::Conf, var: &str) -> &'a str {
+    conf.values.get(var).map(String::as_str).unwrap_or("none")
 }
 
-/// What the lists are made of now: this host's subnets, the exceptions, the default gateways.
-type Seen = (Vec<Net>, Vec<Allow>, Vec<IpAddr>);
+/// The ranges `deny-networks` declares (none if it does not parse).
+pub fn declared_deny(conf: &sys::Conf) -> Vec<Allow> {
+    parse_deny(setting(conf, "RUNYARD_DENY_NETWORKS")).unwrap_or_default()
+}
+
+/// What the lists are made of now: this host's subnets, the ranges declared to deny, the
+/// exceptions, the default gateways.
+type Seen = (Vec<Net>, Vec<Allow>, Vec<Allow>, Vec<IpAddr>);
 
 fn observe(conf: &sys::Conf) -> Result<Seen, String> {
     let a = sys::capture("ip", &["-j", "addr", "show"]);
@@ -290,7 +392,12 @@ fn observe(conf: &sys::Conf) -> Result<Seen, String> {
     gw.extend(gateways(
         &sys::capture("ip", &["-j", "-6", "route", "show", "default"]).stdout,
     ));
-    Ok((subnets(&a.stdout), setting(conf)?, gw))
+    Ok((
+        subnets(&a.stdout),
+        parse_deny(setting(conf, "RUNYARD_DENY_NETWORKS"))?,
+        parse_allow(setting(conf, "RUNYARD_ALLOW_NETWORKS"))?,
+        gw,
+    ))
 }
 
 /// What one datagram to an address met: refused by the access lists (EPERM, at once), or not.
@@ -412,8 +519,9 @@ pub fn check(p: &Paths, out: &mut dyn crate::host::Out) -> State {
 
 fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
-    let (subnets, allow, gw) = observe(&conf)?;
-    let text = dropin(&subnets, &allow);
+    let (subnets, more, allow, gw) = observe(&conf)?;
+    look_beyond(&subnets);
+    let text = dropin(&subnets, &more, &allow);
     let stale: Vec<PathBuf> = dropin_paths(p)
         .into_iter()
         .filter(|path| fs::read_to_string(path).ok().as_deref() != Some(text.as_str()))
@@ -430,7 +538,7 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
             return Err(format!("systemctl daemon-reload: {}", o.stderr.trim()));
         }
         out.line(&format!(
-            "jobs may not reach: private ranges, link-local, multicast{}{}",
+            "jobs may not reach: private ranges, link-local, multicast{}{}{}",
             if subnets.is_empty() {
                 String::new()
             } else {
@@ -443,6 +551,9 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
                         .join(" ")
                 )
             },
+            more.iter()
+                .map(|d| format!(", {} ({})", d.net, d.reason))
+                .collect::<String>(),
             if allow.is_empty() {
                 String::new()
             } else {
@@ -545,6 +656,14 @@ mod tests {
         assert!(parse_allow("192.0.2.10/32:x").is_err());
         assert!(parse_allow("192.0.2.10/32:has space").is_err());
         assert!(parse_allow("0.0.0.0/0:everything").is_err());
+        assert_eq!(
+            parse_deny("198.51.100.0/24:campus").unwrap()[0]
+                .net
+                .to_string(),
+            "198.51.100.0/24"
+        );
+        assert!(parse_deny("198.51.100.0/24").is_err());
+        assert!(parse_deny("0.0.0.0/0:everything").is_err());
     }
 
     const ADDR: &str = r#"[{"ifindex":1,"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8,"scope":"host"},{"family":"inet","local":"198.51.100.1","prefixlen":32,"scope":"global"}]},
@@ -565,13 +684,27 @@ mod tests {
     fn the_lists() {
         let d = dropin(
             &subnets(ADDR),
+            &parse_deny("198.51.100.0/24:campus").unwrap(),
             &parse_allow("192.0.2.10/32:test-printer").unwrap(),
         );
         assert!(d.contains("IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 ff00::/8 255.255.255.255/32 192.0.2.0/24 2001:db8:1::/64\n"));
         assert!(d.contains("IPAddressAllow=127.0.0.0/8 ::1/128\n"));
         assert!(d.contains("# 192.0.2.10/32: test-printer\nIPAddressAllow=192.0.2.10/32\n"));
+        assert!(d.contains("# 198.51.100.0/24: campus\nIPAddressDeny=198.51.100.0/24\n"));
         // the lists are reset first, so that nothing from elsewhere adds to them
         assert!(d.contains("IPAddressDeny=\n") && d.contains("IPAddressAllow=\n"));
+    }
+
+    #[test]
+    fn past_the_router() {
+        let t = " 1?: [LOCALHOST]                      pmtu 1500\n 1:  192.0.2.1                                             3.384ms \n 1:  192.0.2.1                                             3.164ms \n 2:  100.64.0.1                                           3.9ms \n 3:  198.51.100.254                                        4.1ms \n 4:  no reply\n 5:  203.0.113.9                                           9.2ms \n     Too many hops: pmtu 1500\n     Resume: pmtu 1500 \n";
+        let hops = parse_tracepath(t);
+        assert_eq!(hops.len(), 4);
+        let b: Vec<String> = beyond(&hops, &[Net::parse("192.0.2.0/24").unwrap()])
+            .iter()
+            .map(IpAddr::to_string)
+            .collect();
+        assert_eq!(b, ["198.51.100.254", "203.0.113.9"]);
     }
 
     #[test]
