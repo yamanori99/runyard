@@ -2,10 +2,10 @@
 //! its OS maintenance window, before the OS updates: so that a host keeps up between two runs of
 //! `runyard sync`, which installs the build the declaration names at once.
 //!
-//! Both install with `runyard host install`: the archive is
-//! downloaded and checked (SHA-256 and build provenance, crate::dist), the checkout
-//! (/opt/runyard/src) is put at the build's commit, host/install-cli.sh checks the archive again
-//! and stages the program, and that program runs the update (`runyard host update --detach`: the
+//! Both install with `runyard host install`: the archive is downloaded (or taken from where your
+//! machine delivered it, copied out first) and checked by root in a directory of its own
+//! (SHA-256, build provenance, the version the program says; crate::builds), the program is
+//! staged in /opt/runyard/build, which only root can write to, and that program runs the update (`runyard host update --detach`: the
 //! transient unit runyard-update, which drains the runners, switches the release and starts them
 //! again, or goes back to the previous release when the new one does not start). It is never an
 //! older version than the host runs: a host on a development build of 0.21.0 that follows
@@ -19,9 +19,6 @@ use crate::host::Paths;
 use crate::sys;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// The checkout the host's files come from (as in remote.rs).
-const SRC: &str = "/opt/runyard/src";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
@@ -226,60 +223,33 @@ fn published(ch: Channel) -> Result<String, String> {
     }
 }
 
-/// The user that owns the checkout, and their home: git runs as them, so that root creates no
-/// file of theirs.
-fn owner_of(src: &Path) -> Result<(String, String), String> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = fs::metadata(src)
-        .map_err(|e| format!("{}: {e}", src.display()))?
-        .uid();
-    let o = sys::capture("getent", &["passwd", &uid.to_string()]);
-    let f: Vec<&str> = o.stdout.trim().split(':').collect();
-    match (f.first(), f.get(5)) {
-        (Some(n), Some(h)) if o.ok && !n.is_empty() => Ok((n.to_string(), h.to_string())),
-        _ => Err(format!("no user owns {} (uid {uid})", src.display())),
-    }
-}
-
-fn git_as(user: &str, home: &str, args: &[&str]) -> Result<(), String> {
-    let home = format!("HOME={home}");
-    let mut a = vec!["-u", user, "--", "env", home.as_str(), "git", "-C", SRC];
-    a.extend_from_slice(args);
-    let o = sys::capture("runuser", &a);
-    if o.ok {
-        Ok(())
-    } else {
-        Err(format!("git {}: {}", args.join(" "), o.stderr.trim()))
-    }
-}
-
-/// Put the checkout at the build's commit, as init does.
-fn checkout(build: &Build) -> Result<(), String> {
-    let (user, home) = owner_of(Path::new(SRC))?;
-    match build {
-        Build::Release(t) => {
-            git_as(
-                &user,
-                &home,
-                &["fetch", "-q", "--prune", "--tags", "origin"],
-            )?;
-            git_as(
-                &user,
-                &home,
-                &[
-                    "checkout",
-                    "-q",
-                    "-f",
-                    "--detach",
-                    &format!("refs/tags/{t}"),
-                ],
-            )
+/// Put the checked program where the update runs it from: /opt/runyard/build/runyard, in a
+/// directory root owns and only root can write to (one left otherwise by an older version is
+/// replaced). Its path.
+fn stage_program(p: &Paths, program: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = p.opt.join("build");
+    let ours = |m: &fs::Metadata| {
+        m.is_dir() && (crate::host::testing() || m.uid() == 0) && m.mode() & 0o022 == 0
+    };
+    match fs::symlink_metadata(&dir) {
+        Ok(m) if ours(&m) => {}
+        Ok(_) => {
+            let away = p.opt.join(format!(".build.old.{}", std::process::id()));
+            fs::rename(&dir, &away)
+                .map_err(|e| format!("cannot move {} away: {e}", dir.display()))?;
+            let _ = fs::remove_dir_all(&away).or_else(|_| fs::remove_file(&away));
         }
-        Build::Dev(c) => {
-            git_as(&user, &home, &["fetch", "-q", "--prune", "origin"])?;
-            git_as(&user, &home, &["checkout", "-q", "-f", "--detach", c])
-        }
+        Err(_) => {}
     }
+    if fs::symlink_metadata(&dir).is_err() {
+        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dest = dir.join("runyard");
+    builds::install_over(program, &dest)?;
+    Ok(dest)
 }
 
 pub enum Outcome {
@@ -429,7 +399,8 @@ pub enum Source {
     /// GitHub, checked here with the host's read token (SHA-256 and build provenance).
     Fetch,
     /// A directory your machine put it in after checking it there (the archive, SHA256SUMS and
-    /// a file `tag` naming the build); install-cli.sh checks the SHA-256 again.
+    /// a file `tag` naming the build); checked here again, the provenance too where this host
+    /// has a read token.
     Delivered(PathBuf),
 }
 
@@ -442,34 +413,18 @@ fn install(
     allow_older: bool,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), Stop> {
-    // What install-cli.sh takes (and deletes): the archive, SHA256SUMS and the build's name.
-    let inbox = match source {
+    // the build, downloaded or delivered, checked in a directory of root's own; nothing of
+    // another user's is run (a delivered build is copied out of the admin user's home first)
+    let token = match source {
+        Source::Fetch => Some(gh_token()?),
+        Source::Delivered(_) => gh_token().ok(),
+    };
+    let lines = std::cell::RefCell::new(Vec::<String>::new());
+    let fetched = match source {
         Source::Fetch => {
-            let token = gh_token()?;
-            let lines = std::cell::RefCell::new(Vec::<String>::new());
-            let fetched =
-                builds::fetch_build_with(build, builds::HOST_TARGET, Some(&token), &|s| {
-                    lines.borrow_mut().push(s.to_string())
-                });
-            for l in lines.take() {
-                say(&format!("  {l}"));
-            }
-            let mut f = fetched?;
-            builds::check_runs(&mut f)?;
-            if !allow_older {
-                not_older(&f.version, cur)?;
-            }
-            let inbox = dir(p).join(format!("incoming-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&inbox);
-            crate::host::mkdir_mode(&inbox, 0o700)
-                .map_err(|e| format!("{}: {e}", inbox.display()))?;
-            for n in [f.archive.as_str(), "SHA256SUMS"] {
-                fs::copy(f.dir.join(n), inbox.join(n))
-                    .map_err(|e| format!("cannot copy {n}: {e}"))?;
-            }
-            fs::write(inbox.join("tag"), format!("{}\n", build.token()))
-                .map_err(|e| format!("cannot write the tag file: {e}"))?;
-            inbox
+            builds::fetch_build_with(build, builds::HOST_TARGET, token.as_deref(), &|s| {
+                lines.borrow_mut().push(s.to_string())
+            })
         }
         Source::Delivered(d) => {
             let said = fs::read_to_string(d.join("tag")).unwrap_or_default();
@@ -481,50 +436,31 @@ fn install(
                     build.token()
                 )));
             }
-            d.clone()
+            let r = builds::take_delivered(d, build, builds::HOST_TARGET, token.as_deref(), &|s| {
+                lines.borrow_mut().push(s.to_string())
+            });
+            // what was delivered is used up either way
+            let _ = fs::remove_dir_all(d);
+            r
         }
     };
+    for l in lines.take() {
+        say(&format!("  {l}"));
+    }
+    let mut f = fetched?;
     let staged = (|| {
-        checkout(build)?;
-        let o = sys::capture(
-            "bash",
-            &[
-                &format!("{SRC}/host/install-cli.sh"),
-                "--prebuilt",
-                &inbox.to_string_lossy(),
-            ],
-        );
-        let program = o.stdout.lines().last().unwrap_or("").trim().to_string();
-        // what it checked is said only when it refuses (the checks were said before)
-        if !o.ok || program.is_empty() {
-            for l in o.stderr.lines() {
-                say(&format!("  {l}"));
-            }
-            return Err("install-cli.sh refused the build".to_string());
+        builds::check_runs(&mut f)?;
+        if !allow_older {
+            not_older(&f.version, cur)?;
         }
-        Ok(program)
+        stage_program(p, &f.program)
     })();
-    let _ = fs::remove_dir_all(&inbox);
+    let _ = fs::remove_dir_all(&f.dir);
     let program = staged?;
-    // a delivered build says its version only once it is staged
-    if matches!(source, Source::Delivered(_)) && !allow_older {
-        let v = sys::capture(&program, &["--version"]);
-        if let Err(e) = not_older(&v.stdout, cur) {
-            let _ = checkout(&Build::Dev(cur.commit.clone()));
-            return Err(Stop::Failed(e));
-        }
-    }
-    // the new version decides whether it can take this host over; if not, the checkout goes
-    // back to what runs, and nothing else was changed
-    if let Err(e) = check_upgrade(&program, cur) {
-        if let Err(b) = checkout(&Build::Dev(cur.commit.clone())) {
-            say(&format!(
-                "  could not put the checkout back at {}: {b}",
-                builds::short(&cur.commit)
-            ));
-        }
-        return Err(e);
-    }
+    let program = program.to_string_lossy().to_string();
+    // the new version decides whether it can take this host over; if not, nothing else was
+    // changed
+    check_upgrade(&program, cur)?;
     let wait = job_wait.map(|s| s.to_string());
     // the version in use watches the new one (runyard-update, host/supervise.rs)
     let me = super::supervise::install_self(p)?;
@@ -983,6 +919,31 @@ mod tests {
             version: semver::Version::parse(v).unwrap_or_else(|_| semver::Version::new(0, 0, 0)),
             commit: "a".repeat(40),
         }
+    }
+
+    #[test]
+    fn the_program_is_staged_in_a_directory_others_cannot_write_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("runyard-stage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut p = Paths::get();
+        p.opt = root.join("opt");
+        let build = p.opt.join("build");
+        fs::create_dir_all(&build).unwrap_or_default();
+        // left writable for others, with a file in it: replaced, not used
+        fs::set_permissions(&build, fs::Permissions::from_mode(0o777)).unwrap_or_default();
+        fs::write(build.join("planted"), "x").unwrap_or_default();
+        let prog = root.join("prog");
+        fs::write(&prog, "#!/bin/sh\n").unwrap_or_default();
+        let dest = stage_program(&p, &prog).unwrap_or_default();
+        assert_eq!(dest, build.join("runyard"));
+        assert!(!build.join("planted").exists());
+        let mode = fs::metadata(&build)
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or(0);
+        assert_eq!(mode, 0o755);
+        assert_eq!(fs::read(&dest).unwrap_or_default(), b"#!/bin/sh\n");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
