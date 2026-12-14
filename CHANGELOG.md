@@ -17,6 +17,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - CI reports how much of the program the tests run (coverage, in the run's summary).
 - `sync` and `update` say what they do in fewer lines: a build is named by its version and commit (`0.22.0-DEV.10 (e574e50)`), the checks of a build are one line, settings that differ from the defaults are one line, repositories alike are said once, a line to paste is shown once for all the READMEs that need it, and with one host the last line is its result.
 - `sync` shows what it does on a host as it shows its own plan: each step is one line that says how it ended, a step's own output is shown only when it failed (or with `--verbose`), and a runner that waits for its job says so while it waits. A host of this version writes its sync as events for the machine that runs `sync` to lay out (`host sync-follow --events`); a host of before is shown as before.
+- `sync` shows the install of a build on a host in one line (`✓ installed; it works here after the switch`), with the install's and the update's own output only when it failed (or with `--verbose`); a host of this version says them as events (`host install --detach --events`).
 - Breaking: `runyard add` is what sync runs on a host; a person adds a repository to `serve` in `runyard.toml` and runs `runyard sync` (`add --reregister` stays, to register a runner again after GitHub deleted it).
 
 ### Added

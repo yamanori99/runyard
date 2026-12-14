@@ -372,8 +372,9 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         eprintln!("runyard: could not start {UNIT} with systemd-run; nothing was changed");
         return 1;
     }
-    // an empty job (after an install) says nothing: the sync's last line says how it ended
-    if !job.steps.is_empty() {
+    // an empty job (after an install) says nothing: the sync's last line says how it ended;
+    // for a machine that lays out events, the view of the sync says it
+    if !job.steps.is_empty() && !job.events {
         say(&format!(
             "sync started on {host} ({} {}); it goes on if this connection ends.",
             job.steps.len(),

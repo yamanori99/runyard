@@ -642,6 +642,9 @@ pub struct InstallOpts {
     pub job_wait: Option<u64>,
     /// Run as the unit runyard-install and show its output: a lost connection ends only the view.
     pub detach: bool,
+    /// With detach: say it as events (each line of the install and the update as output, then
+    /// how it ended), for the machine that runs sync to lay out.
+    pub events: bool,
 }
 
 const INSTALL_UNIT: &str = "runyard-install.service";
@@ -809,16 +812,24 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
     }
     let closed =
         "view closed; the install goes on on this host (its output: /var/log/runyard/install.out)";
+    let closed_update =
+        "view closed; the update goes on on this host (its output: /var/log/runyard/update.out)";
+    if o.events {
+        return detach_events(p, &out, closed, closed_update);
+    }
     if let Err(c) = super::run_update::follow_unit(INSTALL_UNIT, &out, 0, closed) {
         return c;
     }
     match last(p) {
         Some((_, r, _)) if r == "started" => {
-            let closed = "view closed; the update goes on on this host (its output: /var/log/runyard/update.out)";
             // the install started this update, which emptied the file first: all of it is its
             // own (following from the old length showed only the end of a line, or nothing)
-            match super::run_update::follow_unit("runyard-update.service", &p.update_out, 0, closed)
-            {
+            match super::run_update::follow_unit(
+                "runyard-update.service",
+                &p.update_out,
+                0,
+                closed_update,
+            ) {
                 Ok(()) => match last(p) {
                     Some((_, r, _)) if r == "rolled-back" => 1,
                     _ => 0,
@@ -828,6 +839,90 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
         }
         Some((_, r, _)) if r == "ok" => 0,
         _ => 1,
+    }
+}
+
+/// [`detach`] as events: every line of the install and of the update it starts is output (shown
+/// there when it failed, or with --verbose), then one line says how it ended.
+fn detach_events(p: &Paths, out: &Path, closed: &str, closed_update: &str) -> i32 {
+    use crate::report::Event;
+    let tell = crate::host::tell;
+    crate::host::write_events();
+    let mut lines = Lines::default();
+    let mut follow = |unit: &str, file: &Path, closed: &str| -> Result<(), i32> {
+        let r = super::run_update::follow_unit_with(unit, file, 0, &mut |b| lines.feed(b));
+        lines.end();
+        if r.is_err() {
+            tell(Event::Warn {
+                text: closed.into(),
+            });
+        }
+        r
+    };
+    if let Err(c) = follow(INSTALL_UNIT, out, closed) {
+        return c;
+    }
+    let (what, detail) = last(p).map(|(_, r, d)| (r, d)).unwrap_or_default();
+    match what.as_str() {
+        "started" => {}
+        // the build that runs is the one asked for
+        "ok" => {
+            tell(Event::Ok { text: detail });
+            return 0;
+        }
+        _ => {
+            tell(Event::Fail {
+                text: format!("not installed: {detail}"),
+            });
+            return 1;
+        }
+    }
+    if let Err(c) = follow("runyard-update.service", &p.update_out, closed_update) {
+        return c;
+    }
+    match last(p) {
+        Some((_, r, d)) if r == "rolled-back" => {
+            tell(Event::Fail {
+                text: format!("installed, but taken back: {d}"),
+            });
+            1
+        }
+        _ => {
+            tell(Event::Ok {
+                text: "installed; it works here after the switch".into(),
+            });
+            0
+        }
+    }
+}
+
+/// Text as it comes, a line at a time: an event as it is, any other line as output.
+#[derive(Default)]
+struct Lines {
+    rest: Vec<u8>,
+}
+
+impl Lines {
+    fn feed(&mut self, bytes: &[u8]) {
+        self.rest.extend_from_slice(bytes);
+        while let Some(i) = self.rest.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.rest.drain(..=i).collect();
+            Lines::one(&line);
+        }
+    }
+    fn end(&mut self) {
+        let rest = std::mem::take(&mut self.rest);
+        if !rest.is_empty() {
+            Lines::one(&rest);
+        }
+    }
+    fn one(line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        let text = text.trim_end();
+        match serde_json::from_str::<crate::report::Event>(text) {
+            Ok(e) => crate::host::tell(e),
+            Err(_) => crate::host::say(text),
+        }
     }
 }
 
@@ -986,6 +1081,7 @@ mod tests {
             allow_older: true,
             job_wait: None,
             detach: true,
+            events: true,
         };
         assert_eq!(
             install_args("/usr/local/bin/runyard", &o),

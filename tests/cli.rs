@@ -1782,6 +1782,67 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
 }
 
 #[test]
+fn a_hosts_install_and_sync_said_as_events_are_laid_out_here() {
+    let f = Fake::new("sync-events");
+    fake_sync(
+        &f,
+        &SYNC_STATE
+            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.24")
+            .replace(
+                "RUNYARD-CONF",
+                "RUNYARD-INSTALL\nRUNYARD-EVENTS\nRUNYARD-INSTALL-EVENTS\nRUNYARD-CONF",
+            ),
+    );
+    // the host: a sudo prompt, the install's own lines and how it ended, then the sync's steps
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
+  *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
+  *"cat > "*) cat > /dev/null ;;
+  *"host install"*)
+    printf '[sudo] password for ops: '
+    printf '\r\n{"event":"output","text":"install-cli: checked against SHA256SUMS"}\r\n'
+    printf '{"event":"ok","text":"installed; it works here after the switch"}\r\n' ;;
+  *"sync-follow --events"*)
+    printf '{"event":"step","text":"[1/1] config set max-concurrent-jobs 2"}\r\n'
+    printf '{"event":"output","text":"runyard: max-concurrent-jobs 3 -> 2"}\r\n'
+    printf '{"event":"ok","text":"config set max-concurrent-jobs 2"}\r\n' ;;
+esac
+exit 0"#,
+    );
+    f.published_dev();
+    let c = head();
+    f.write(
+        "runyard.toml",
+        &format!(
+            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
+        ),
+    );
+    let file = f.root().join("runyard.toml");
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("--detach --events || exit 90; runyard host sync-start "),
+        "{calls}"
+    );
+    assert!(calls.contains("host sync-follow --events"), "{calls}");
+    // the prompt as it came; each step one line; the programs' own lines kept back
+    for want in [
+        "[sudo] password for ops: \n",
+        "  ok installed; it works here after the switch\n",
+        "  ok config set max-concurrent-jobs 2\n",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+    for not in ["install-cli", "3 -> 2", "\"event\""] {
+        assert!(!out.contains(not), "{not:?} in:\n{out}");
+    }
+}
+
+#[test]
 fn sync_updates_a_host_before_host_install_the_way_it_was() {
     let f = Fake::new("sync-old-update");
     fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
