@@ -390,6 +390,30 @@ pub fn newest_dev(list: &serde_json::Value) -> Option<(String, Option<String>)> 
         .map(|(_, found)| found)
 }
 
+/// What the build provenance of `build` must say beyond the repository: the workflow that signed
+/// it, from which ref (and for a development build, which commit), on a runner GitHub hosts. A
+/// release: release.yml at its tag; a development build: dev.yml on the default branch.
+pub fn signed_by(repo: &str, build: &Build) -> Vec<String> {
+    let mut a: Vec<String> = match build {
+        Build::Release(tag) => vec![
+            "--signer-workflow".into(),
+            format!("{repo}/.github/workflows/release.yml"),
+            "--source-ref".into(),
+            format!("refs/tags/{tag}"),
+        ],
+        Build::Dev(c) => vec![
+            "--signer-workflow".into(),
+            format!("{repo}/.github/workflows/dev.yml"),
+            "--source-ref".into(),
+            "refs/heads/main".into(),
+            "--source-digest".into(),
+            c.clone(),
+        ],
+    };
+    a.push("--deny-self-hosted-runners".into());
+    a
+}
+
 /// The commit of the development build `tag` for `target`, from its SHA256SUMS.
 fn commit_of_dev(tag: &str, target: &str) -> Result<String, String> {
     let (base, _) = base();
@@ -739,17 +763,7 @@ fn accept(
             .iter()
             .map(|x| x.to_string())
             .collect();
-        if let Build::Dev(c) = build {
-            // built by dev.yml from the default branch, at the commit its name gives
-            args.extend([
-                "--signer-workflow".to_string(),
-                format!("{r}/.github/workflows/dev.yml"),
-                "--source-ref".to_string(),
-                "refs/heads/main".to_string(),
-                "--source-digest".to_string(),
-                c.clone(),
-            ]);
-        }
+        args.extend(signed_by(&r, build));
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut gh = Captured::gh(&a);
         if let Some(t) = gh_token {
@@ -874,6 +888,23 @@ pub fn install_over(program: &Path, dest: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_provenance_names_the_workflow_and_the_ref_of_the_build() {
+        let a = signed_by("o/r", &Build::Release("v1.2.3".into())).join(" ");
+        assert_eq!(
+            a,
+            "--signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/v1.2.3 --deny-self-hosted-runners"
+        );
+        let c = "0123456789abcdef0123456789abcdef01234567";
+        let a = signed_by("o/r", &Build::Dev(c.into())).join(" ");
+        assert_eq!(
+            a,
+            format!(
+                "--signer-workflow o/r/.github/workflows/dev.yml --source-ref refs/heads/main --source-digest {c} --deny-self-hosted-runners"
+            )
+        );
+    }
 
     #[test]
     fn a_release_is_named_with_or_without_its_v() {
