@@ -123,6 +123,11 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
             .map(|s| s.public.keys().cloned().collect())
             .unwrap_or_default();
         if self::network::state() == self::network::State::Ok {
+            for (u, _) in seats::holders(&d, &states) {
+                if public.contains(&seats::group(&u)) {
+                    retire_public(p, &d, &u, out);
+                }
+            }
             for (u, _) in seats::waiters(&d, &states) {
                 if public.contains(&seats::group(&u)) {
                     continue;
@@ -176,12 +181,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         .iter()
         .filter(|(u, _)| public.contains(&seats::group(u)))
     {
-        if drain::stop_idle_single(p, u, &mut Quiet) {
-            seats::release(&d, u);
-            seats::standby(&d, u);
-            out.line(&format!("{u} goes on standby: its repository is public"));
-            stopped = true;
-        }
+        stopped |= retire_public(p, &d, u, out);
     }
     if stopped {
         // look again with what is online now
@@ -589,6 +589,30 @@ pub fn main(once: bool) -> i32 {
         }
     }
     0
+}
+
+/// A runner of a repository that is public now, if idle: it goes on standby (no seat, so it does
+/// not start again) and root empties its home and work area at once, so that nothing of the
+/// repository's private past stays on the host. A runner with a job keeps it (a running job is
+/// never cut; the job hook refuses the next). Whether it stopped.
+fn retire_public(p: &Paths, d: &std::path::Path, u: &str, out: &mut dyn Out) -> bool {
+    if !drain::stop_idle_single(p, u, &mut Quiet) {
+        return false;
+    }
+    seats::release(d, u);
+    seats::standby(d, u);
+    let key = u
+        .strip_prefix(crate::runner_names::UNIT_PREFIX)
+        .and_then(|r| r.strip_suffix(".service"))
+        .unwrap_or_default();
+    let wiped = match crate::host::runner::reset::reset(p, key) {
+        Ok(_) => "its home and work area emptied".to_string(),
+        Err(e) => format!("its files could not be emptied: {e}"),
+    };
+    out.line(&format!(
+        "{u} goes on standby, {wiped}: its repository is public (runyard sync on your machine removes its runners)"
+    ));
+    true
 }
 
 /// Tell systemd's watchdog that the loop goes on.

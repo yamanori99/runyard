@@ -54,6 +54,10 @@ RestartSec=60s
 # Online only with a free job slot: without a seat the start is skipped (not a failure) and the
 # runner stays on standby; runyard-master starts it when a slot is for it (src/host/seats.rs).
 ExecCondition=+/opt/runyard/current/bin/runyard host seat-check %n
+# Before each start, root puts the runner back to a clean state (src/host/runner/reset.rs): the
+# job-completed hook runs as the job's user and a job can keep it from running. A runner that
+# cannot be cleaned does not start.
+ExecStartPre=+/opt/runyard/current/bin/runyard host reset-runner %i
 # The default thread count of a job's tools (JULIA_NUM_THREADS, OMP_NUM_THREADS, ...), written by
 # seat-check for the jobs expected to run beside this one; a workflow's env: overrides it.
 EnvironmentFile=-/run/runyard-seats/env.%n

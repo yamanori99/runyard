@@ -180,7 +180,7 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     // repositories made public after their runners were registered: no seat for them
     let prev_public = t.demand.as_ref().map(|d| (d.public.clone(), d.public_at));
     match prev_public {
-        Some((p, at)) if limited || (epoch - at < demand::PUBLIC_SECS && epoch >= at) => {
+        Some((p, at)) if limited || (epoch - at < demand::public_secs() && epoch >= at) => {
             st.public = p;
             st.public_at = at;
         }
