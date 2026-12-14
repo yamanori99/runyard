@@ -15,6 +15,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- A release is installed only if its build provenance says it was built by `release.yml` of runyard's repository, from the release's tag, on a runner GitHub hosts (before: by any workflow of the repository); a development build, by `dev.yml` from `main` at its commit, as before, and now also on a runner GitHub hosts. `install.sh` verifies the provenance by default and needs `gh` for it (`RUNYARD_VERIFY_PROVENANCE=0` skips it, not recommended).
+- The release workflow publishes only a tag whose commit is on `main` or on its `release-X.Y` branch. The workflows pin each action to a commit, and the token that pushes and opens the release pull requests is never in a job that runs cargo.
 - `doctor` checks that runyard-master, runyard-observe and runyard-scout run and that runyard-observe's look is fresh (a failure each); after an update, the host waits for all of them before it checks it, and takes the update back when one does not come up (before: runyard-master only).
 
 - Breaking: hosts on releases before 0.21.0 are no longer taken over: a version takes over hosts from the minor release before it (`cargo xtask release next-dev minor` raises it with each minor, and a test holds it there). `sync` and the update stop for an older host (before: `sync` from 0.8.0); it is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 and the units kept for a rollback to 0.20 are gone.

@@ -2,9 +2,9 @@
 # any of them without a toolchain) and for macOS on Apple silicon (aarch64), and publish them on
 # GitHub Releases with SHA256SUMS and a signed build provenance (artifact attestation).
 # Runs on a tag vX.Y.Z, which release-pr.yml creates when a release pull request is merged (never on a -DEV version, which main carries between
-# releases: the release pull request drops it); the tag must equal the version in Cargo.toml, CHANGELOG.md
-# must have its section (the release notes), and each binary must be a release build of the
-# tagged commit. Run by hand (workflow_dispatch) it is a dry run: the same builds and checks, as
+# releases: the release pull request drops it); the tag must equal the version in Cargo.toml, its
+# commit must be on main or on release-X.Y, CHANGELOG.md must have its section (the release
+# notes), and each binary must be a release build of the tagged commit. Run by hand (workflow_dispatch) it is a dry run: the same builds and checks, as
 # development builds, and nothing is published. Meant for the public repository, whose
 # GitHub-hosted runners are free (a private repository would spend minutes, and its assets would
 # need credentials to download).
@@ -32,7 +32,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0   # with the tags: build.rs tells a release build by the tag of its commit
@@ -62,6 +62,14 @@ jobs:
           fi
           if ! grep -q "^## \[${version}\]" CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no section '## [${version}]' (the release notes); nothing is released"
+            exit 1
+          fi
+          # a release is made only of a commit merged into main or into its release branch
+          branch="release-${version%.*}"
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main \
+            && ! { git rev-parse -q --verify "origin/${branch}" > /dev/null \
+                   && git merge-base --is-ancestor "${GITHUB_SHA}" "origin/${branch}"; }; then
+            echo "::error::tag ${REF} names a commit that is on neither main nor ${branch}; nothing is released"
             exit 1
           fi
           echo "TAG=${REF}" >> "${GITHUB_ENV}"
@@ -101,7 +109,7 @@ jobs:
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           ls -l "dist/${name}.tar.gz"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runyard-${{ matrix.target }}
           path: dist/*.tar.gz
@@ -117,7 +125,7 @@ jobs:
       id-token: write        # sign the build provenance
       attestations: write    # store it
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: CHANGELOG.md
@@ -148,7 +156,7 @@ jobs:
           } > "${RUNNER_TEMP}/notes.md"
           cat "${RUNNER_TEMP}/notes.md"
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
@@ -160,7 +168,7 @@ jobs:
           sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
 

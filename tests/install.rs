@@ -78,9 +78,48 @@ impl T {
         fs::write(self.rel().join("SHA256SUMS"), sums.stdout).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// Run install.sh; (success, output).
+    /// A stand-in gh on PATH: it records its arguments and answers `attestation verify` with
+    /// `rc`.
+    fn gh(&self, rc: i32) -> PathBuf {
+        let d = self.dir.join("gh-bin");
+        fs::create_dir_all(&d).unwrap_or_else(|e| panic!("{e}"));
+        let f = d.join("gh");
+        fs::write(
+            &f,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit {rc}\n",
+                self.dir.join("gh.log").display()
+            ),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("{e}"));
+        d
+    }
+
+    fn gh_log(&self) -> String {
+        fs::read_to_string(self.dir.join("gh.log")).unwrap_or_default()
+    }
+
+    /// Run install.sh with a stand-in gh whose provenance check passes; (success, output).
     fn install(&self, repo: Option<&str>) -> (bool, String) {
+        let gh = self.gh(0);
+        let path = format!(
+            "{}:{}",
+            gh.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        self.install_with(repo, &path, None)
+    }
+
+    /// Run install.sh with this PATH and RUNYARD_VERIFY_PROVENANCE; (success, output).
+    fn install_with(&self, repo: Option<&str>, path: &str, verify: Option<&str>) -> (bool, String) {
         let mut c = Command::new("sh");
+        c.env("PATH", path);
+        match verify {
+            Some(v) => c.env("RUNYARD_VERIFY_PROVENANCE", v),
+            None => c.env_remove("RUNYARD_VERIFY_PROVENANCE"),
+        };
         c.arg(Path::new(ROOT).join("install.sh"))
             .env("RUNYARD_VERSION", &self.tag)
             .env(
@@ -165,4 +204,79 @@ fn without_runyard_repo_it_says_what_to_set() {
     let (ok, out) = t.install(None);
     assert!(!ok, "{out}");
     assert!(out.contains("set RUNYARD_REPO"), "{out}");
+}
+
+#[test]
+fn the_provenance_must_name_the_release_workflow_and_the_tag() {
+    let Some(t) = T::new("provenance") else {
+        return;
+    };
+    t.release(Path::new(BIN));
+    let (ok, out) = t.install(Some("example/runyard"));
+    assert!(ok, "{out}");
+    let log = t.gh_log();
+    for want in [
+        "attestation verify",
+        "--repo example/runyard",
+        "--signer-workflow example/runyard/.github/workflows/release.yml",
+        &format!("--source-ref refs/tags/{}", t.tag),
+        "--deny-self-hosted-runners",
+    ] {
+        assert!(log.contains(want), "gh was not asked for {want}: {log}");
+    }
+    // a provenance that does not verify: nothing installed
+    let _ = fs::remove_file(t.installed());
+    let gh = t.gh(1);
+    let path = format!(
+        "{}:{}",
+        gh.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (ok, out) = t.install_with(Some("example/runyard"), &path, None);
+    assert!(!ok && out.contains("does not verify"), "{out}");
+    assert!(!t.installed().exists());
+}
+
+#[test]
+fn without_gh_nothing_is_installed_unless_the_check_is_turned_off() {
+    let Some(t) = T::new("nogh") else { return };
+    t.release(Path::new(BIN));
+    // a PATH with the tools install.sh uses, and no gh
+    let tools = t.dir.join("tools");
+    fs::create_dir_all(&tools).unwrap_or_else(|e| panic!("{e}"));
+    for tool in [
+        "sh",
+        "curl",
+        "tar",
+        "gzip",
+        "awk",
+        "sha256sum",
+        "cut",
+        "mktemp",
+        "mkdir",
+        "cp",
+        "mv",
+        "chmod",
+        "rm",
+        "sed",
+        "head",
+        "uname",
+        "cat",
+    ] {
+        // the system's own tools, not wrappers a shell may put first on PATH
+        let at = ["/usr/bin", "/bin"]
+            .iter()
+            .map(|d| Path::new(d).join(tool))
+            .find(|p| p.is_file());
+        if let Some(at) = at {
+            let _ = std::os::unix::fs::symlink(at, tools.join(tool));
+        }
+    }
+    let path = tools.display().to_string();
+    let (ok, out) = t.install_with(Some("example/runyard"), &path, None);
+    assert!(!ok && out.contains("gh is needed"), "{out}");
+    assert!(!t.installed().exists());
+    let (ok, out) = t.install_with(Some("example/runyard"), &path, Some("0"));
+    assert!(ok && out.contains("NOT verified"), "{out}");
+    assert!(t.installed().exists());
 }

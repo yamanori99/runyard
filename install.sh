@@ -7,8 +7,10 @@
 #   RUNYARD_REPO     <owner>/<repository> to install from (required)
 #   RUNYARD_VERSION  vX.Y.Z (default: the latest release)
 #   RUNYARD_BIN_DIR  where to put runyard (default: ~/.local/bin)
-# With gh installed and RUNYARD_VERIFY_PROVENANCE=1, the build provenance is verified as well
-# (gh attestation verify), which shows that the release workflow of that repository built it.
+#   RUNYARD_VERIFY_PROVENANCE=0  skip the provenance check below (not recommended)
+# The build provenance is verified too (gh attestation verify, so gh is needed): the archive was
+# built by the release workflow of that repository, from the release's tag, on a runner GitHub
+# hosts.
 set -eu
 
 say() { printf 'install: %s\n' "$*"; }
@@ -61,11 +63,15 @@ fi
 [ "${got}" = "${want}" ] || die "SHA-256 of ${name}.tar.gz is ${got}, SHA256SUMS says ${want}; nothing was installed"
 say "SHA-256 matches SHA256SUMS"
 
-if [ "${RUNYARD_VERIFY_PROVENANCE:-}" = 1 ]; then
-  have gh || die "RUNYARD_VERIFY_PROVENANCE=1 needs gh"
-  gh attestation verify "${tmp}/${name}.tar.gz" --repo "${repo}" > /dev/null \
-    || die "the build provenance of ${name}.tar.gz does not verify; nothing was installed"
-  say "build provenance verified (built by the release workflow of ${repo})"
+if [ "${RUNYARD_VERIFY_PROVENANCE:-1}" = 0 ]; then
+  say "build provenance NOT verified (RUNYARD_VERIFY_PROVENANCE=0): only the SHA-256 against the release's own SHA256SUMS was checked"
+else
+  have gh || die "gh is needed to verify the build provenance (https://cli.github.com); nothing was installed"
+  gh attestation verify "${tmp}/${name}.tar.gz" --repo "${repo}" \
+    --signer-workflow "${repo}/.github/workflows/release.yml" --source-ref "refs/tags/${tag}" \
+    --deny-self-hosted-runners > /dev/null \
+    || die "the build provenance of ${name}.tar.gz does not verify (built by ${repo}'s release.yml from ${tag}?); nothing was installed"
+  say "build provenance verified (built by the release workflow of ${repo} from ${tag})"
 fi
 
 tar -xzf "${tmp}/${name}.tar.gz" -C "${tmp}"
