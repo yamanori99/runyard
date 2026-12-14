@@ -22,6 +22,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
+- `sync` does all of it: when the configuration repository is only behind origin (nothing of its own), sync brings it forward (fast-forward) and says so; a newer runyard for this machine (on the line it is on: release or development) is planned first, installed after a yes (or with `--yes`), and the sync goes on with it.
+- When the default branch has a commit whose development build is still being made, `sync` and `update --dev` wait for it (at most 15 minutes; Ctrl-C uses the newest published one) and say so, instead of installing the build before it.
 - `sync --verbose` and `update --verbose` show what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.
 - When a queued job keeps waiting while a runner of its repository is idle here, `status` and `doctor` name it and ask for a re-run, and the repository's next job says so in its log.
 - Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard CI | Do not publish` badge (black and yellow, with a padlock) for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
