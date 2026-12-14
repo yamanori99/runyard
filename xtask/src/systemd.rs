@@ -542,42 +542,87 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     } else {
         return Err(format!("the network check did not pass:\n{out}\n{lists}"));
     }
-    // a failure left by an older release (as after an update): runyard-scout, once started, must
-    // not keep it for its 10 minutes
+    // a failure left by an older release (as after an update): runyard-netcheck, once started,
+    // must not keep it for its 10 minutes
     if c.enforced {
         must("echo 'fail left by an older release' > /run/runyard-seats/network")?;
     }
-    // runyard-master and runyard-scout, from the test build so that scout may talk to the
-    // stand-in GitHub; scout asks GitHub and checks the network, master reads what scout wrote
+    // runyard-master and runyard-observe, from the test build; runyard-scout and runyard-netcheck
+    // are the real units with a drop-in that runs the test build (scout talks to the stand-in
+    // GitHub), so that scout runs as the user systemd makes for it, with the tokens as credentials
+    // (the test build in a place that user can read, and outside /usr and /opt: test mode)
     let unit = |exec: &str, env: &str| {
         format!(
             "[Service]\\nType=notify\\nNotifyAccess=main\\nWatchdogSec=15s\\nRestart=always\\nRestartSec=1\\nExecStart=/root/runyard host {exec}\\nEnvironment=RUNYARD_TESTING=1 {env}\\n"
         )
     };
+    let real = |name: &str, text: &str, dropin: &str| {
+        let file = format!("cat > /etc/systemd/system/{name} <<'EOF'\n{text}EOF\n");
+        if dropin.is_empty() {
+            return file;
+        }
+        format!(
+            "{file}mkdir -p /etc/systemd/system/{name}.d && cat > /etc/systemd/system/{name}.d/zz-test.conf <<'EOF'\n[Unit]\nConditionPathExists=\n[Service]\nExecStart=\n{dropin}EOF\n"
+        )
+    };
+    let netcheck_env = if c.enforced {
+        ""
+    } else {
+        // where the lists do not hold, the state was set by hand above: keep runyard-netcheck
+        // from checking again during the test
+        " RUNYARD_NETWORK_POLL=86400"
+    };
     must(&format!(
-        "printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-observe.service && printf '{}' > /etc/systemd/system/runyard-scout.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-scout.service runyard-observe.service runyard-master.service",
+        "install -D -m 755 /root/runyard /var/lib/runyard-test/runyard && {}{}{}printf '{}' > /etc/systemd/system/runyard-master.service && printf '{}' > /etc/systemd/system/runyard-observe.service && mkdir -p /etc/runyard/tokens && chmod 700 /etc/runyard/tokens && (umask 077; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl daemon-reload && systemctl start runyard-netcheck.timer runyard-scout.service runyard-observe.service runyard-master.service",
+        real(
+            "runyard-scout.service",
+            include_str!("../../host/systemd/runyard-scout.service"),
+            &format!(
+                "ExecStart=/var/lib/runyard-test/runyard host scout\nWatchdogSec=15s\nRestartSec=1\nEnvironment=RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3\n"
+            ),
+        ),
+        real(
+            "runyard-netcheck.service",
+            include_str!("../../host/systemd/runyard-netcheck.service"),
+            &format!(
+                "ExecStart=/root/runyard host network-check --when-due\nEnvironment=RUNYARD_TESTING=1{netcheck_env}\n"
+            ),
+        ),
+        real(
+            "runyard-netcheck.timer",
+            include_str!("../../host/systemd/runyard-netcheck.timer"),
+            "",
+        ),
         unit("master", "RUNYARD_SEAT_DWELL=5"),
         unit("observe", ""),
-        unit(
-            "scout",
-            &format!(
-                "RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_DEMAND_POLL=3 RUNYARD_UNSERVED_POLL=5 RUNYARD_GROUP_POLL=3{}",
-                // where the lists do not hold, the state was set by hand above: keep scout from
-                // checking again during the test
-                if c.enforced {
-                    ""
-                } else {
-                    " RUNYARD_NETWORK_POLL=86400"
-                }
-            )
-        ),
     ))?;
     if c.enforced {
-        wait_for("runyard-scout checks the network again", 20, &mut || {
+        wait_for("runyard-netcheck checks the network again", 30, &mut || {
             Ok(must("cat /run/runyard-seats/network")?.starts_with("ok"))
         })?;
-        c.ok("runyard-scout checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
+        c.ok("runyard-netcheck (root, every minute) checks again at once when the last check failed (a failure an older release left does not keep runners offline for 10 minutes)");
     }
+    // runyard-scout runs as a user of its own, not root, with no capabilities, and writes only
+    // its own directory
+    wait_for("runyard-scout runs", 20, &mut || {
+        Ok(sh("systemctl is-active -q runyard-scout.service")?.0)
+    })?;
+    let who = must(
+        "pid=$(systemctl show -p MainPID --value runyard-scout.service); stat -c '%u' /proc/$pid; grep -E '^Cap(Eff|Prm|Bnd):' /proc/$pid/status; stat -c '%U %a' /run/runyard-scout",
+    )?;
+    let mut lines = who.lines();
+    let uid: u32 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
+    let caps_empty = who.lines().filter(|l| l.starts_with("Cap")).all(|l| {
+        l.split_whitespace()
+            .nth(1)
+            .is_some_and(|v| v.trim_start_matches('0').is_empty())
+    });
+    if uid == 0 || !caps_empty || !who.contains(" 755") {
+        return Err(format!(
+            "runyard-scout does not run as a user of its own without capabilities:\n{who}"
+        ));
+    }
+    c.ok("runyard-scout runs as a user systemd makes for it (DynamicUser), with no capabilities, and writes only /run/runyard-scout");
     // runyard-observe writes what it sees for runyard-master, with the time
     wait_for("runyard-observe writes its look", 20, &mut || {
         Ok(
@@ -829,7 +874,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     wait_for("runyard-scout asked the stand-in GitHub", 20, &mut || {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
-    c.ok("runyard-scout asks GitHub with the owner's read token from /etc/runyard/tokens");
+    c.ok("runyard-scout asks GitHub with the owner's read token, which systemd hands it from /etc/runyard/tokens (LoadCredential); it cannot read the directory itself");
     wait_for("status shows seats by demand", 30, &mut || {
         Ok(must("runyard status")?.contains("seats: to the repositories whose jobs are queued"))
     })?;
@@ -1014,7 +1059,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if let Ok(mut m) = mock.lock() {
         m.force_status = None;
     }
-    must("rm -f /etc/runyard/tokens/acme")?;
+    must("runyard token remove acme >/dev/null")?;
     wait_for("status shows no token", 90, &mut || {
         Ok(must("runyard status")?.contains("no read token for acme"))
     })?;
@@ -1686,7 +1731,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
     let (key, unit, user) = (get("key")?, get("unit")?, get("user")?);
     let home = format!("/srv/runyard/{key}");
     must(&format!(
-        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > {home}/actions-runner/.env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme)"
+        "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/{ORG}\"}}' > {home}/actions-runner/.runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > {home}/actions-runner/.env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/{ORG}\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json && (umask 077; printf 'github_pat_%070d\\n' 8 > /etc/runyard/tokens/{ORG}; printf 'github_pat_%070d\\n' 7 > /etc/runyard/tokens/acme) && systemctl try-restart runyard-scout.service"
     ))?;
     let (ok, started) = sh(&format!("runyard start '{ORG}#1'"))?;
     if !ok {
@@ -1705,7 +1750,7 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
         &mut || Ok(must("runyard status")?.contains(&format!("{ORG} (organization) 1 queued"))),
     )
     .map_err(|e| {
-        let seen = must("runyard status; cat /run/runyard-seats/demand.json").unwrap_or_default();
+        let seen = must("runyard status; cat /run/runyard-scout/demand.json").unwrap_or_default();
         format!("{e}\n{seen}")
     })?;
     c.ok("an organization runner: the jobs queued in the repositories of its runner group count for its seat");

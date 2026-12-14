@@ -331,10 +331,10 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             };
         }
     }
-    let seats = host.p("/run/runyard-seats");
+    let scout = host.p("/run/runyard-scout");
     for r in rows.iter_mut().filter(|r| r.state.starts_with("busy: ")) {
         if let Some(u) = &r.inst.unit {
-            r.job = crate::host::clerk::job_link::load_in(&seats, u);
+            r.job = crate::host::clerk::job_link::load_in(&scout, u);
         }
     }
     let space = sys::disk_space(&host.p(conf.runner_root()));
@@ -457,11 +457,11 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
     let (warn, share) = crate::host::master::share::report(&conf);
     said(rp, warn, &format!("per job: {share}"));
     if crate::host::master::enabled(&conf).is_some() {
-        let d = crate::host::master::demand::load(&host.p("/run/runyard-seats/demand.json"));
+        let d = crate::host::master::demand::load(&host.p("/run/runyard-scout/demand.json"));
         let (line, problem) = crate::host::master::demand::summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
-            crate::host::master::demand::load_started(&host.p("/run/runyard-seats/scout.started")),
+            crate::host::master::demand::load_started(&host.p("/run/runyard-scout/scout.started")),
         );
         said(rp, problem, &format!("seats: {line}"));
         if let Some(u) = crate::host::master::demand::unserved_summary(
@@ -479,12 +479,12 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
         if let Some(o) = crate::host::master::demand::public_summary(d.as_ref()) {
             rp.fail(&o);
         }
-        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-seats/stuck"));
+        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-scout/stuck"));
         if let Some(s) = crate::host::master::stuck::summary(&stuck) {
             rp.warn(&s);
         }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
-            &host.p("/var/lib/runyard/token-expiry"),
+            &host.p("/run/runyard-scout/token-expiry"),
             crate::host::master::demand::now_epoch(),
         ) {
             rp.warn(&e);

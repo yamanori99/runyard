@@ -144,6 +144,7 @@ impl H {
                 format!("{} {}", self.p("tmp").display(), self.p("shm").display()),
             )
             .env("RUNYARD_SEAT_DIR", self.p("seats"))
+            .env("RUNYARD_SCOUT_DIR", self.p("scout"))
             .env("RUNYARD_TEST_UNIT", UNIT)
             .stdin(Stdio::null());
         // a coverage run (cargo llvm-cov) counts the hook too
@@ -560,9 +561,9 @@ fn a_job_warns_when_its_readme_lacks_the_keep_private_badge() {
 #[test]
 fn a_job_warns_of_jobs_of_its_repository_that_github_has_not_handed_over() {
     let h = H::new("stuck");
-    let _ = std::fs::create_dir_all(h.p("seats"));
+    let _ = std::fs::create_dir_all(h.p("scout"));
     std::fs::write(
-        h.p("seats/stuck"),
+        h.p("scout/stuck"),
         "me/repo\thttps://github.com/me/repo/actions/runs/1/job/2\t12\n",
     )
     .unwrap();
@@ -575,7 +576,7 @@ fn a_job_warns_of_jobs_of_its_repository_that_github_has_not_handed_over() {
     };
     assert!(r.ok() && warns(&r.out), "{}", r.out);
     std::fs::write(
-        h.p("seats/stuck"),
+        h.p("scout/stuck"),
         "other/repo\thttps://github.com/other/repo/actions/runs/1/job/2\t12\n",
     )
     .unwrap();

@@ -137,10 +137,12 @@ systemd
 │  │                                   shares memory; holds no token
 │  ┊ standby: owner.repo.3 … .n        not processes: runners offline on GitHub, waiting for
 │  ┊                                   a seat; runyard-master starts one when a seat frees
-├─ runyard-scout                       resident (runyard-scout.service): asks GitHub which jobs
-│                                      wait, checks that jobs cannot reach the LAN
+├─ runyard-scout                       resident (runyard-scout.service), as a user of its own:
+│                                      asks GitHub which jobs wait
 ├─ runyard-observe                     resident (runyard-observe.service): looks at the jobs,
 │                                      memory, CPU and disk; keeps what each job used
+├─ runyard host network-check          for a moment when due (runyard-netcheck.timer): checks
+│                                      that jobs cannot reach the LAN
 ├─ runyard-wreck                       every 2 minutes, for a moment (runyard-wreck.timer): starts
 │                                      what an interrupted update or a crash left stopped
 ├─ Runner.Listener                     one per runner holding a seat, resident while it holds it

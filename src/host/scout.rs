@@ -1,15 +1,30 @@
-//! runyard-scout: what runyard-master needs to know from outside, so that the master itself reads
+//! runyard-scout: what runyard-master needs to know from GitHub, so that the master itself reads
 //! no token and waits for no network. It asks GitHub for the queued jobs, the repositories made
-//! public, the jobs the runners run (demand.rs, job_link.rs), and tries what jobs may reach
-//! (network.rs). It writes what it found under /run/runyard-seats with the time (demand.json,
-//! network); runyard-master reads it and takes an answer that is too old as no answer: seats by
-//! turns, runners offline while the network is not known.
+//! public, the jobs the runners run (demand.rs, job_link.rs), and writes what it found with the
+//! time under its own directory, /run/runyard-scout (demand.json, stuck, job.<unit>,
+//! token-expiry/); runyard-master reads it and takes an answer that is too old as no answer:
+//! seats by turns.
+//!
+//! It is the one role that talks to the internet with a token, so it holds nothing else: it runs
+//! as a user of its own that systemd makes for it (DynamicUser), reads the tokens as credentials
+//! systemd hands it, writes only its directory, and has no capabilities. What it needs from the
+//! host it reads: the settings, the runner records, the units' states, and the name of each
+//! running job, which runyard-observe writes (job_sizes::name_file). What jobs may reach is
+//! checked by root (runyard-netcheck, network.rs).
 
-use crate::host::master::{self, demand, network, seats};
+use crate::host::master::{self, demand, seats};
 use crate::host::{Out, Paths};
 use crate::sys;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::PathBuf;
+
+/// runyard-scout's directory (RuntimeDirectory=runyard-scout): everything it writes.
+pub fn dir() -> PathBuf {
+    PathBuf::from(
+        crate::host::test_env("RUNYARD_SCOUT_DIR").unwrap_or_else(|| "/run/runyard-scout".into()),
+    )
+}
 
 /// What the loop remembers between looks.
 #[derive(Default)]
@@ -18,8 +33,6 @@ pub struct Scout {
     demand: Option<demand::State>,
     /// The repositories of organizations' runner groups.
     groups: demand::GroupCache,
-    /// When to try the network access lists again (uptime).
-    next_network: f64,
     /// The running jobs not yet confirmed on GitHub (job_link.rs): when to ask again, how often
     /// asked.
     unconfirmed: BTreeMap<String, (f64, u32)>,
@@ -111,7 +124,7 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let served = demand::served(&p.records, &conf);
     let api = demand::Curl {
-        dir: demand::tokens_dir(),
+        dir: demand::token_source(),
         // a look at GitHub holds up the seats; it is cut at a minute (the watchdog)
         until: Some(std::time::Instant::now() + std::time::Duration::from_secs(50)),
     };
@@ -206,38 +219,6 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     stuck_jobs(t, out);
 }
 
-/// Try what jobs may reach after boot and every 10 minutes (subnets change with DHCP and Wi-Fi);
-/// runners go online only after a check passed. Not while an update or OS maintenance runs.
-fn network(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
-    let now = crate::host::uptime();
-    let before = network::state();
-    if before == network::State::Ok && t.next_network == 0.0 {
-        // a check since boot passed (the state is under /run): the next one in its time. One that
-        // failed, perhaps by an older release before an update restarted this, is tried again now
-        t.next_network = now + crate::host::secs_or("RUNYARD_NETWORK_POLL", 600.0);
-        return;
-    }
-    if (before != network::State::Unknown && now < t.next_network) || master::maintenance(p) {
-        return;
-    }
-    let after = network::check(p, out);
-    if before != after {
-        match &after {
-            network::State::Ok => {
-                out.line("network: jobs reach the internet, not the LAN (checked)")
-            }
-            network::State::Fail(e) => out.line(&format!("network: {e}")),
-            network::State::Unknown => {}
-        }
-    }
-    // after a failure sooner: a network that comes up late (Wi-Fi) should not keep CI off long
-    let wait = match after {
-        network::State::Ok => crate::host::secs_or("RUNYARD_NETWORK_POLL", 600.0),
-        _ => 60.0,
-    };
-    t.next_network = now + wait;
-}
-
 /// Find which GitHub job `u` runs (job_link.rs), for status and the journal: the run as soon as the
 /// job-started hook noted it, the job once GitHub confirms it. Asked again every 30 s, at most 10
 /// times; a job that stays unconfirmed is shown with its run's address.
@@ -252,11 +233,11 @@ fn identify(t: &mut Scout, u: &str, out: &mut dyn Out) {
         return;
     }
     let api = demand::Curl {
-        dir: demand::tokens_dir(),
+        dir: demand::token_source(),
         // one request (10 s at most), well within the watchdog
         until: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
     };
-    let name = master::job_sizes::running_job(u);
+    let name = master::job_sizes::read_name(u);
     match job_link::resolve(u, &api, &crate::host::hostname(), name) {
         Found::Job(j) => {
             t.unconfirmed.remove(u);
@@ -306,11 +287,10 @@ pub fn main(once: bool) -> i32 {
     let mut out = crate::host::update::timers::Prefixed("runyard-scout: ");
     let mut t = Scout::default();
     demand::mark_started(&demand::started_path(), demand::now_epoch());
-    // Type=notify, WatchdogSec: each stage is bounded (GitHub 50 s, the network check 1 min)
+    let _ = crate::host::mkdir_mode(&dir(), 0o755);
+    // Type=notify, WatchdogSec: each stage is bounded (GitHub 50 s)
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     loop {
-        network(&p, &mut t, &mut out);
-        alive();
         refresh_demand(&p, &mut t, &mut out);
         alive();
         jobs(&mut t, &mut out);

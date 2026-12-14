@@ -189,9 +189,9 @@ pub fn resolve(unit: &str, api: &dyn Api, host: &str, name: Option<String>) -> F
     }
 }
 
-/// `<seat dir>/job.<unit>`.
+/// `<runyard-scout's directory>/job.<unit>`.
 pub fn file(unit: &str) -> PathBuf {
-    crate::host::master::seats::dir().join(format!("job.{unit}"))
+    crate::host::scout::dir().join(format!("job.{unit}"))
 }
 
 /// The job a runner unit runs, as runyard-master recorded it (`dir`: the seat directory).
@@ -201,7 +201,7 @@ pub fn load_in(dir: &Path, unit: &str) -> Option<JobRef> {
 }
 
 pub fn load(unit: &str) -> Option<JobRef> {
-    load_in(&crate::host::master::seats::dir(), unit)
+    load_in(&crate::host::scout::dir(), unit)
 }
 
 pub fn save(unit: &str, j: &JobRef) {
@@ -213,7 +213,7 @@ pub fn save(unit: &str, j: &JobRef) {
 /// Forget every record (runyard-master's start: a job may have ended while it was not running, and
 /// the jobs still running are looked up again).
 pub fn forget_all() {
-    let Ok(rd) = fs::read_dir(crate::host::master::seats::dir()) else {
+    let Ok(rd) = fs::read_dir(crate::host::scout::dir()) else {
         return;
     };
     for e in rd.flatten() {

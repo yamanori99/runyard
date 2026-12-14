@@ -21,7 +21,7 @@ pub struct Stuck {
 }
 
 pub fn path() -> PathBuf {
-    super::seats::dir().join("stuck")
+    crate::host::scout::dir().join("stuck")
 }
 
 /// One line each: owner/repo, URL, minutes (tab-separated). Readable by the job hook, which runs
