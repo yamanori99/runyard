@@ -18,10 +18,12 @@ The file is `--file`, else `$RUNYARD_FILE`, else `~/.config/runyard/runyard.toml
 # settings for every host
 [defaults]
 config = { max-concurrent-jobs = 2, min-free-gib = 20 }
+serve = ["example/paper-2026"]          # <owner>/<repo>, private; for the hosts without their own
 
 # one table per host; the name is what `ssh <name>` reaches
 [hosts.node-alpha]
 config = { max-concurrent-jobs = 3 }    # wins over [defaults]
+serve = ["example/paper-2026", "example/weather-model-dev"]
 
 [hosts.node-beta]
 channel = "dev"                         # runyard's builds: "release" (default) or "dev"
@@ -29,10 +31,8 @@ channel = "dev"                         # runyard's builds: "release" (default) 
 [hosts.node-gamma]
 version = "0.20.0"                      # keep this build (also an older one; dev@<commit> too)
 
-# one table per repository
-[[repo]]
-name = "example/weather-model-dev"      # <owner>/<repo>; must be private
-hosts = ["node-alpha"]                  # default: every host
+# settings of one repository, wherever it is served (optional)
+[repos."example/weather-model-dev"]
 labels = "gpu"                          # extra labels for these runners
 runs-on = true                          # set CI_RUNS_ON on the repository (default true)
 ```
@@ -64,15 +64,15 @@ An organization named alone (`serve = ["example-lab"]`) gets runners of the orga
 - it selects exactly the organization's private repositories that want these runners (found as above), and no others; a repository that stops wanting them is taken out;
 - a group that was opened (to all repositories, or to public ones) is closed again.
 
-These are settings of the organization, so the plan lists them first (`org     create runner group runyard in organization example-lab: ...`) and `sync` makes them only after you confirm. You need to be an owner of the organization (gh with `admin:org`). `CI_RUNS_ON` is set in each selected repository. A `[[repo]]` for a repository of an organization that is served as a whole is an error (two kinds of runners would compete for its jobs). Runners registered to an organization that the file does not serve are left alone, as before.
+These are settings of the organization, so the plan lists them first (`org     create runner group runyard in organization example-lab: ...`) and `sync` makes them only after you confirm. You need to be an owner of the organization (gh with `admin:org`). `CI_RUNS_ON` is set in each selected repository. Settings in `[repos."<org>/<repo>"]` for a repository of an organization that is served as a whole are an error (its runners are the organization's). Runners registered to an organization that the file does not serve are left alone, as before.
 
 On the host, the seat of the organization's runners follows the jobs queued in all repositories of its group. The host's read token for the organization needs, besides Actions: read on its repositories, the organization permission "Self-hosted runners: Read" to see the group. If the host finds the group open to other or public repositories, `status` shows it in red and `doctor` fails; the job hooks refuse jobs of public repositories in any case.
 
-A `[[repo]]` table still works as before and sets the details (`labels`, `runs-on`) of a repository that `serve` names or finds; without `hosts`, it goes to the hosts that serve it, or to every host when none does.
+`[repos."<owner>/<repo>"]` sets the details (`labels`, `runs-on`) of a repository that `serve` names or finds; which hosts run it is said by `serve` alone. Settings of a repository that no host serves do nothing, and `sync` says so.
 
 The hosts notice what a sync has not yet seen. With a read token for the owner (`runyard token set <owner>`, given access to all of the owner's repositories), each host looks every 5 minutes for private repositories of the owner with no runner on it whose queued jobs its runners could take. `runyard status` then shows `repositories without runners: example/new-model 2 queued (oldest 300 s)` and `doctor` warns; run `runyard sync` here to add their runners. The host never registers a runner by itself: that needs administration rights on the repository, which stay with `gh` on your machine.
 
-Every key is checked when the file is read: an unknown key, a setting out of range, a host a repository names without a `[hosts.<name>]` table or a repository declared twice are errors that name the line's table, and nothing is changed. The settings are those of `runyard config list` (`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `expected-services`, `labels`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`); `true` and `false` stand for on and off. A setting runyard no longer has stops `sync` with the lines to delete: `slot-wait-seconds` and `pause-when-full` (retired in 0.19), and in `[[repo]]` `instance` (0.10) and `count` (0.21). One that was quietly ignored would leave the file saying what does not happen.
+Every key is checked when the file is read: an unknown key, a setting out of range or a repository listed twice are errors that name the line's table, and nothing is changed. The settings are those of `runyard config list` (`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `expected-services`, `labels`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`); `true` and `false` stand for on and off. A setting runyard no longer has stops `sync` with the lines to delete: `slot-wait-seconds` and `pause-when-full` (retired in 0.19), and `[[repo]]` (0.22), for which it writes out the `serve` lines to put in its place. One that was quietly ignored would leave the file saying what does not happen.
 
 **Nothing changes behavior unseen.** For each host, the plan lists every setting that differs from runyard's defaults, with where it comes from (`[defaults.config]` or `[hosts.<name>.config]`); `runyard status` and `doctor` list the same on the host. A setting the file does not declare is the default: a value changed on the host by hand (`runyard config set`) is planned back to the default, with a note saying so (declare it to keep it).
 
@@ -100,7 +100,7 @@ For each host the file names, in one SSH session (sudo asks for the password onc
 
 1. **Settings** that differ from the file are changed (`config set`). Lowering `max-concurrent-jobs` cuts no job: idle runners go offline first, a runner with a job keeps it until the job ends.
 2. **Runners the file does not declare** are removed, but only while idle. A runner in the middle of a job is kept until the job ends, at most `--job-wait` (default `6h`); then it is left for the next sync. If the removal token would expire meanwhile (GitHub's tokens last an hour), the runner is unregistered locally and its GitHub record is deleted by the next sync, which also shows it as pending.
-3. **Repositories whose runners differ from the host's seats** get runners added, or idle runners above that number removed. A repository always gets as many runners as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit), so that one busy repository can use every seat; a runner on standby costs nothing (its unit is stopped). Before 0.21 a `[[repo]]` could set `count`, a second setting beside the seats that only kept the repository from using all of them; it now stops `sync` with the lines to delete.
+3. **Repositories whose runners differ from the host's seats** get runners added, or idle runners above that number removed. A repository always gets as many runners as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit), so that one busy repository can use every seat; a runner on standby costs nothing (its unit is stopped).
 4. **runyard itself** is brought to the build the file names, before the other changes run: the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`. Your machine finds that build, checks it (SHA-256, build provenance) and sends it; the host checks it again and installs it with `runyard host install`, which drains the runners and takes the build back if it does not work. A host is never taken to an older build unless `version` says so; then the plan says `downgrade`. Between two syncs a host installs new builds of its channel in its OS maintenance window; a `version` keeps it where it is. Your machine's own version does not matter here. A host before 0.21 is updated by its bootstrap, as before.
 
 The work runs on the host as the transient unit `runyard-sync`, so closing your terminal or losing the connection does not stop it; `--watch` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your machine and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).

@@ -21,6 +21,7 @@ fn c(level: Level, name: &str, detail: impl Into<String>) -> Check {
 
 pub struct Options {
     pub plain: bool,
+    pub json: bool,
     pub verbose: bool,
     /// The checks as events (JSON lines), for the machine that asked over SSH to lay out.
     pub events: bool,
@@ -32,6 +33,11 @@ pub fn run(host: &Host, opts: &Options) -> Result<i32, String> {
     let checks = collect(host, opts);
     if opts.plain {
         print_plain(&checks);
+    } else if opts.json {
+        crate::out::data(&format!(
+            "{:#}",
+            json(&crate::cli::status::hostname(host), &checks)
+        ));
     } else {
         let mut rp = if opts.events {
             crate::report::Report::json_stdout()
@@ -57,7 +63,26 @@ pub fn report(rp: &mut crate::report::Report, host_name: &str, checks: &[Check])
     rp.verdict(ok, &crate::report::counts(checks), None);
 }
 
-/// One line per check in a fixed format, for scripts and logs.
+/// The checks as `doctor --json` prints them. `schema` changes when a field changes meaning or
+/// goes; a new field leaves it as it is.
+pub fn json(host_name: &str, checks: &[Check]) -> serde_json::Value {
+    let count = |l: Level| checks.iter().filter(|x| x.level == l).count();
+    serde_json::json!({
+        "schema": 1,
+        "host": host_name,
+        "version": env!("RUNYARD_VERSION_LONG"),
+        "checks": checks,
+        "counts": {
+            "ok": count(Level::Ok),
+            "warn": count(Level::Warn),
+            "fail": count(Level::Fail),
+            "unknown": count(Level::Unknown),
+            "skip": count(Level::Skip),
+        },
+    })
+}
+
+/// One line per check in a fixed format: what runyard-update of 0.21 and before reads.
 pub fn print_plain(checks: &[Check]) {
     let width = checks.iter().map(|x| x.name.len()).max().unwrap_or(0);
     for x in checks {

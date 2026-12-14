@@ -589,8 +589,12 @@ struct StatusArgs {
 
 #[derive(Args)]
 struct DoctorArgs {
-    /// One line per check in a fixed format (for scripts and logs).
-    #[arg(long)]
+    /// Print JSON instead of the checks laid out: {"schema": 1, "host", "checks": [{"level",
+    /// "name", "detail"}], "counts"}.
+    #[arg(long, conflicts_with_all = ["plain", "verbose"])]
+    json: bool,
+    /// One line per check: what runyard-update of 0.21 and before reads after an update.
+    #[arg(long, hide = true)]
     plain: bool,
     /// Show every check, also the ones folded into one line per runner.
     #[arg(long, short)]
@@ -599,7 +603,7 @@ struct DoctorArgs {
     #[arg(long)]
     offline: bool,
     /// The checks as JSON lines, for the machine that runs doctor over SSH to lay out.
-    #[arg(long, hide = true, conflicts_with = "plain")]
+    #[arg(long, hide = true, conflicts_with_all = ["plain", "json"])]
     events: bool,
     /// The Ubuntu release runyard supports.
     #[arg(long, default_value = "26.04", hide = true)]
@@ -811,6 +815,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             &host,
             &doctor::Options {
                 plain: d.plain,
+                json: d.json,
                 verbose: d.verbose,
                 events: d.events,
                 offline: d.offline,
@@ -1219,8 +1224,9 @@ fn run_remote(host: &str, cmd: Cmd) -> Result<i32, String> {
             remote::status(host, &args, s.verbose)
         }
         Cmd::Doctor(d) => {
-            if d.plain {
-                let mut args = vec!["doctor".to_string(), "--plain".to_string()];
+            if d.plain || d.json {
+                let flag = if d.json { "--json" } else { "--plain" };
+                let mut args = vec!["doctor".to_string(), flag.to_string()];
                 if d.offline {
                     args.push("--offline".into());
                 }
