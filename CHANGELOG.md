@@ -15,7 +15,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
-- runyard-scout runs as a user systemd makes for it (`DynamicUser=`), not root: it gets the read tokens as credentials, writes only `/run/runyard-scout` (where its answers and the tokens' expiry now are) and has no capabilities. The network check moved to a timer of its own, runyard-netcheck, which runs as root. `runyard token set` and `token remove` restart runyard-scout so that it sees the change.
+- runyard-scout runs as a user systemd makes for it (`DynamicUser=`), not root: it gets the read tokens as credentials, writes only `/run/runyard-scout` (where its answers and the tokens' expiry now are) and has no capabilities. The network check moved to a process of its own, runyard-probe (a timer, as root). `runyard token set` and `token remove` restart runyard-scout so that it sees the change.
 - CI checks the dependencies for known vulnerabilities, yanked versions, licenses and sources (`cargo deny`, `deny.toml`), on each change of them and weekly.
 - Jobs no longer see the system bus or Avahi's socket; they need neither.
 - `deny-networks` (CIDR:reason,...) keeps jobs off ranges besides the private ones, such as a site's network past its router. A host looks past its router every 6 hours; `doctor` names what jobs reach there, and `sync` looks up who holds it (RDAP, from your machine, kept 30 days) and suggests the line to declare.

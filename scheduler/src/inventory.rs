@@ -382,7 +382,7 @@ mod tests {
             c(&p(
                 9,
                 "root",
-                "/runyard.slice/runyard-system.slice/runyard-netcheck-lists-77.service",
+                "/runyard.slice/runyard-system.slice/runyard-probe-lists-77.service",
                 "runyard"
             )),
             Class::Expected
