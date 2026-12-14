@@ -171,13 +171,16 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_shows_the_badge_sync_suggests() {
+    fn the_docs_show_the_badge_sync_suggests() {
+        // README shows the default style; docs/sync.md shows every style
         let readme = include_str!("../README.md");
+        assert!(readme.contains(&markdown("flat")));
+        let sync = include_str!("../docs/sync.md");
         for st in STYLES {
             let image = format!("{IMAGE}?style={st}&{}", look(st));
-            assert!(readme.contains(&image), "README lacks the {st} badge");
+            assert!(sync.contains(&image), "docs/sync.md lacks the {st} badge");
         }
-        assert!(readme.contains(&markdown("flat")));
+        assert!(sync.contains(&markdown("flat")));
     }
 
     #[test]
