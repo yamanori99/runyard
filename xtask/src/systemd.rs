@@ -585,7 +585,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             "runyard-netcheck.service",
             include_str!("../../host/systemd/runyard-netcheck.service"),
             &format!(
-                "ExecStart=/root/runyard host network-check --when-due\nEnvironment=RUNYARD_TESTING=1{netcheck_env}\n"
+                "ExecStart=/root/runyard host network-check --when-due\nEnvironment=RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none{netcheck_env}\n"
             ),
         ),
         real(
@@ -1378,7 +1378,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {rd}/_diag {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > .env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n[ -x ../isolated.py ] && python3 ../isolated.py > isolated.tmp 2>&1 && mv isolated.tmp isolated.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -1569,6 +1569,7 @@ fn direct(c: &mut Check) -> R<()> {
             "runyard config set deny-networks none >/dev/null && /root/runyard host network-check >/dev/null",
         )?;
         c.ok("a range declared to deny (deny-networks CIDR:reason) keeps jobs off it, past the private ones");
+        isolated(c, &unit, &rd)?;
         // the restart above started the stand-in's job again: end it, so that the runner is idle
         must(&format!("/root/runyard host stop-job {unit}"))?;
         wait_for("the job's processes end", 10, &mut || {
@@ -1924,5 +1925,114 @@ fn prebuilt(c: &mut Check, root: &Path) -> R<()> {
         return Err(format!("a checkout at a release was built:\n{out}"));
     }
     c.ok("a checkout at a release is never built on the host");
+    Ok(())
+}
+
+/// What a job inside its own network sees (job-network = isolated), written by the stand-in
+/// listener to isolated.txt: the host's localhost services and the gateway's other ports are out
+/// of reach, the job's own localhost server and DNS through the gateway work, and a denied
+/// address is refused at once (not left to time out).
+const ISOLATED_PY: &str = r#"import socket, time
+def tcp(h, p):
+    s = socket.socket(); s.settimeout(4)
+    try:
+        s.connect((h, p)); return "open"
+    except OSError as e:
+        return "closed:%s" % (e.errno,)
+print("host-localhost", tcp("127.0.0.1", 2222))
+print("gateway-other", tcp("10.237.0.1", 2223))
+t = time.monotonic(); r = tcp("192.168.77.1", 80)
+print("lan", r, "fast" if time.monotonic() - t < 2 else "slow")
+own = socket.socket(); own.bind(("127.0.0.1", 0)); own.listen()
+print("own-localhost", tcp("127.0.0.1", own.getsockname()[1]))
+ns = [l.split()[1] for l in open("/etc/resolv.conf") if l.startswith("nameserver")][0]
+print("nameserver", ns)
+q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x09localhost\x00\x00\x01\x00\x01"
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(4)
+try:
+    u.sendto(q, (ns, 53)); a = u.recv(512)
+    print("dns", "answer" if a[6:8] != b"\x00\x00" else "no-answer")
+except OSError as e:
+    print("dns", "failed:%s" % (e,))
+"#;
+
+fn isolated(c: &mut Check, unit: &str, rd: &str) -> R<()> {
+    // services of the host: one on its localhost, one on every address (the gateway too)
+    must(
+        "systemd-run --quiet --unit=host-local python3 -m http.server --bind 127.0.0.1 2222 && systemd-run --quiet --unit=host-any python3 -m http.server --bind 0.0.0.0 2223",
+    )?;
+    must(&format!(
+        "cat > {rd}/isolated.py <<'PY'\n{ISOLATED_PY}PY\nchmod 755 {rd}/isolated.py"
+    ))?;
+    must(
+        "runyard config set job-network isolated >/dev/null && RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check",
+    )?;
+    must(&format!(
+        "rm -f {rd}/_diag/probe.txt {rd}/_diag/isolated.txt && systemctl restart {unit}"
+    ))?;
+    wait_for("the job's checks in its own network", 40, &mut || {
+        Ok(sh(&format!("test -s {rd}/_diag/isolated.txt"))?.0)
+    })?;
+    let seen = must(&format!("cat {rd}/_diag/isolated.txt"))?;
+    let has = |l: &str| seen.lines().any(|x| x.trim() == l);
+    if !seen.contains("host-localhost closed")
+        || !seen.contains("gateway-other closed")
+        || !has("own-localhost open")
+    {
+        return Err(format!(
+            "with job-network isolated, a job reaches the host's own services, or not its own:\n{seen}"
+        ));
+    }
+    c.ok("job-network isolated: a job's localhost is its own (its own server answers, the host's does not), and the gateway answers nothing but DNS");
+    if !(seen.contains("lan closed") && seen.contains(" fast")) {
+        return Err(format!(
+            "with job-network isolated, a denied address is not refused at once:\n{seen}"
+        ));
+    }
+    let key = unit
+        .strip_prefix("runyard-runner@")
+        .and_then(|u| u.strip_suffix(".service"))
+        .unwrap_or_default();
+    wait_for(
+        "runyard-master records what the job's network refused",
+        20,
+        &mut || {
+            Ok(sh(&format!(
+                "grep -qx 192.168.77.1:80 /run/runyard-netns/refused.{key}"
+            ))?
+            .0)
+        },
+    )?;
+    c.ok("job-network isolated: a connection to a denied address fails at once, and runyard records it for the job's log");
+    if has("dns answer") && has("nameserver 10.237.0.1") {
+        c.ok("job-network isolated: a job resolves names through the DNS stub on its gateway");
+    } else if sh("systemctl is-active --quiet systemd-resolved")?.0 {
+        return Err(format!(
+            "with job-network isolated, a job cannot resolve names:\n{seen}"
+        ));
+    } else {
+        c.not_here(
+            "a job resolves names through the gateway: this container runs no systemd-resolved",
+        );
+    }
+    // back to the host's network: the runner's next start is on it, and the bridge goes
+    must(
+        "runyard config set job-network shared >/dev/null && RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check >/dev/null",
+    )?;
+    must(&format!(
+        "rm -f {rd}/isolated.py {rd}/_diag/isolated.txt {rd}/_diag/probe.txt && systemctl restart {unit}"
+    ))?;
+    wait_for("the runner's namespace goes", 20, &mut || {
+        Ok(!sh(&format!("test -e /run/netns/ry-{key}"))?.0)
+    })?;
+    must(
+        "RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check >/dev/null",
+    )?;
+    if sh("ip link show dev ry0")?.0 || sh("nft list table inet runyard")?.0 {
+        return Err("job-network shared again, but the bridge or the table stayed".into());
+    }
+    must("systemctl stop host-local host-any")?;
+    c.not_here("jobs in their own networks get out to the internet through NAT: this container has no way out (cargo xtask netns-test on a CI runner and a real host show it)");
+    c.ok("job-network shared again: the runner starts on the host's network, and the bridge and the table go");
     Ok(())
 }

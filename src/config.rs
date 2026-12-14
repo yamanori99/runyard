@@ -38,6 +38,8 @@ pub enum Kind {
     Networks,
     /// release, dev or off (host/update/channel.rs).
     Channel,
+    /// shared or isolated (host/netns.rs).
+    JobNetwork,
 }
 
 pub const KEYS: &[Key] = &[
@@ -76,6 +78,15 @@ pub const KEYS: &[Key] = &[
         max: 0,
         kind: Kind::Networks,
         about: "address ranges on the LAN that jobs may reach, each with a reason: CIDR:reason,... (none: the internet only)",
+    },
+    Key {
+        name: "job-network",
+        var: "RUNYARD_JOB_NETWORK",
+        default: "shared",
+        min: 0,
+        max: 0,
+        kind: Kind::JobNetwork,
+        about: "shared: jobs use the host's network stack (localhost is the host's), within the access lists; isolated: each runner has a network of its own, out to the internet through NAT only, and its localhost is its own (experimental)",
     },
     Key {
         name: "deny-networks",
@@ -253,6 +264,13 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
         Kind::OnOff => match v {
             "on" | "off" => Ok(v.to_string()),
             _ => Err(format!("{} must be on or off, not '{value}'", k.name)),
+        },
+        Kind::JobNetwork => match v {
+            "shared" | "isolated" => Ok(v.to_string()),
+            _ => Err(format!(
+                "{} must be shared or isolated, not '{value}'",
+                k.name
+            )),
         },
         Kind::Channel => match v {
             "release" | "dev" | "off" => Ok(v.to_string()),

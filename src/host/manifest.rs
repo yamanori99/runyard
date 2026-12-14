@@ -46,6 +46,7 @@ const VAR_NAMES: &[&str] = &[
     "frozen-single",
     "inventory",
     "maintenance",
+    "netns-router",
     "os-update",
     "runner",
     "seen",
@@ -66,6 +67,9 @@ const FILES: &[&str] = &[
     "/etc/apt/apt.conf.d/52runyard-unattended-upgrades",
     "/etc/needrestart/conf.d/runyard.conf",
     "/etc/modprobe.d/nobeep.conf",
+    // job-network = isolated (src/host/netns.rs)
+    "/etc/sysctl.d/60-runyard.conf",
+    "/etc/systemd/resolved.conf.d/runyard.conf",
 ];
 
 /// The only directories a file of `files` may be removed from (a manifest is data on the host:
@@ -75,6 +79,8 @@ const FILE_DIRS: &[&str] = &[
     "/etc/apt/apt.conf.d",
     "/etc/needrestart/conf.d",
     "/etc/modprobe.d",
+    "/etc/sysctl.d",
+    "/etc/systemd/resolved.conf.d",
 ];
 
 /// The units this version turns on.

@@ -562,6 +562,7 @@ pub fn main(once: bool) -> i32 {
     // the host first: runyard.slice is limited before any runner is started (and again if the
     // limit was taken away), so that no decision below can take the host's own memory
     let mut guarded_at: Option<f64> = None;
+    let mut refused_at: Option<f64> = None;
     loop {
         if guarded_at.is_none_or(|t| crate::host::uptime() - t >= 300.0) {
             if let Some(said) = self::share::guard_host() {
@@ -578,6 +579,10 @@ pub fn main(once: bool) -> i32 {
         alive();
         split(&p, &mut turns);
         memory(&p, &mut turns, &mut out);
+        if refused_at.is_none_or(|t| crate::host::uptime() - t >= 5.0) {
+            crate::host::netns::record_refused();
+            refused_at = Some(crate::host::uptime());
+        }
         alive();
         if once || !crate::host::nap(poll) {
             break;

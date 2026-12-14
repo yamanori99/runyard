@@ -389,12 +389,22 @@ enum HostCmd {
     /// End the job a runner runs now, all of its processes, and keep the runner online (a
     /// runner unit of 0.18; the job is reported as failed on GitHub).
     StopJob { unit: String },
+    /// runyard-netns@.service: make (up) or remove (down) the network namespace of a runner
+    /// (setting job-network = isolated).
+    Netns {
+        #[arg(value_parser = ["up", "down"])]
+        action: String,
+        key: String,
+    },
     /// In a unit with the access lists: A must be refused, B reachable.
     NetProbe {
         #[arg(long)]
         denied: Vec<std::net::IpAddr>,
         #[arg(long)]
         allowed: Vec<std::net::IpAddr>,
+        /// HOST:PORT that a TCP connection must reach (the way out, job-network isolated).
+        #[arg(long)]
+        connect: Vec<String>,
     },
     /// runyard-runner-update.timer: install a new actions/runner on idle runners that start
     /// directly (a canary first).
@@ -1092,7 +1102,19 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                 host::master::network::State::Unknown => 1,
             }
         }
-        HostCmd::NetProbe { denied, allowed } => host::master::network::probe(&denied, &allowed),
+        HostCmd::Netns { action, key } => {
+            if action == "up" {
+                host::netns::up(&p, &key)?;
+            } else {
+                host::netns::down(&key)?;
+            }
+            0
+        }
+        HostCmd::NetProbe {
+            denied,
+            allowed,
+            connect,
+        } => host::master::network::probe(&denied, &allowed, &connect),
         HostCmd::StopJob { unit } => {
             if !crate::instance::valid_unit(&unit) {
                 return Err(format!("not a runner unit: {unit}"));

@@ -8,6 +8,7 @@ pub mod clock;
 pub mod embedded;
 pub mod manifest;
 pub mod master;
+pub mod netns;
 pub mod observe;
 pub mod runner;
 pub mod scout;

@@ -571,6 +571,24 @@ fn report_stopped() {
     crate::out::data(&format!("::error title=runyard stopped this job::{reason}"));
 }
 
+/// What the runner's own network refused during the job (job-network isolated), as one warning.
+fn report_refused() {
+    let Some(key) = crate::host::master::share::own_unit().and_then(|u| {
+        u.strip_prefix(crate::runner_names::UNIT_PREFIX)
+            .and_then(|r| r.strip_suffix(".service"))
+            .map(String::from)
+    }) else {
+        return;
+    };
+    if let Some(line) = fs::read_to_string(crate::host::netns::refused_file(&key))
+        .ok()
+        .and_then(|t| crate::host::netns::refused_line(&t))
+    {
+        log(&line);
+        crate::out::data(&line);
+    }
+}
+
 pub fn job_completed() -> i32 {
     // SAFETY: single-threaded at this point.
     unsafe { NAME = "job-completed" };
@@ -579,6 +597,7 @@ pub fn job_completed() -> i32 {
     let me = identity(&conf);
     report_stopped();
     report_oom(&me);
+    report_refused();
     let _ = fs::remove_file(
         me.home
             .join("actions-runner/_diag")

@@ -26,6 +26,8 @@ unattended-upgrades
 libatomic1
 # runyard: tracepath names the first addresses past the router that jobs reach (doctor, sync)
 iputils-tracepath
+# runyard: the runners' own networks (job-network isolated): NAT and the refusal of denied addresses
+nftables
 # Admin only (not used by jobs): mDNS so the Mac can reach <hostname>.local
 avahi-daemon
 # Admin only (not used by jobs): resource monitor
