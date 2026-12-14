@@ -642,7 +642,7 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
     let mut args: Vec<String> = vec!["--denied".into(), t, "--allowed".into(), "127.0.0.1".into()];
     if isolated {
         // the way out through the bridge and NAT, and DNS through the gateway: a firewall that
-        // drops forwarded traffic (Docker's, ufw's) would leave every job without the internet
+        // drops forwarded traffic (ufw's, for one; Docker's is opened in its chain DOCKER-USER) would leave every job without the internet
         let target = crate::host::test_env("RUNYARD_NETCHECK_CONNECT")
             .unwrap_or_else(|| "api.github.com:443".into());
         if target != "none" {
@@ -658,7 +658,7 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
         Ok(())
     } else if o.stdout.contains("NOT REACHED") {
         Err(format!(
-            "jobs in their own networks (job-network isolated) do not get out ({}): something on this host drops forwarded traffic (Docker's or ufw's forward policy?), so no runner goes online",
+            "jobs in their own networks (job-network isolated) do not get out ({}): something on this host drops forwarded traffic (a firewall's forward policy, such as ufw's?), so no runner goes online",
             said(&o)
         ))
     } else {

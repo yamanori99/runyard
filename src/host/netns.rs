@@ -15,6 +15,7 @@
 //!   /run/runyard-netns/index/<key>      <n>, the runner's number on the bridge
 //!   /etc/sysctl.d/60-runyard.conf       IPv4 forwarding (for the NAT)
 //!   /etc/systemd/resolved.conf.d/runyard.conf
+//!   iptables DOCKER-USER                where Docker runs: two rules that let the runners out
 //!
 //! runyard-netns@<key>.service makes a runner's namespace (`host netns up`), before the runner
 //! starts; the runners require it through the template's drop-in isolated.conf, which
@@ -311,6 +312,7 @@ fn host_side(p: &Paths) -> Result<(), String> {
     )?;
     run("sysctl", &["-q", "-w", "net.ipv4.ip_forward=1"])?;
     nft_file(None, &dir().join("host.nft"), &host_rules(router))?;
+    docker_user(true)?;
     if put(
         Path::new(RESOLVED),
         &format!(
@@ -321,6 +323,43 @@ fn host_side(p: &Paths) -> Result<(), String> {
     }
     let stub = fs::read_to_string("/run/systemd/resolve/stub-resolv.conf").unwrap_or_default();
     put(&dir().join("resolv.conf"), &resolv(&stub))?;
+    Ok(())
+}
+
+/// Docker sets the forward policy of iptables to drop, and a drop in any table is final: where
+/// its chain DOCKER-USER (the one Docker leaves to the host's own rules) exists, the runners'
+/// traffic is accepted there too, out from the bridge and the answers back (`on`), or those
+/// rules are taken away (`!on`). The namespaces' own tables still refuse what jobs may not reach.
+fn docker_user(on: bool) -> Result<(), String> {
+    if !sys::capture("iptables", &["-S", "DOCKER-USER"]).ok {
+        return Ok(());
+    }
+    let rules: [&[&str]; 2] = [
+        &["-i", BRIDGE, "-j", "ACCEPT"],
+        &[
+            "-o",
+            BRIDGE,
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "ESTABLISHED,RELATED",
+            "-j",
+            "ACCEPT",
+        ],
+    ];
+    for r in rules {
+        let with = |op: &'static str| -> Vec<&'static str> {
+            let mut a = vec![op, "DOCKER-USER"];
+            a.extend_from_slice(r);
+            a
+        };
+        let present = sys::capture("iptables", &with("-C")).ok;
+        if on && !present {
+            run("iptables", &with("-I"))?;
+        } else if !on && present {
+            run("iptables", &with("-D"))?;
+        }
+    }
     Ok(())
 }
 
@@ -446,6 +485,7 @@ pub fn host_down_if_unused() -> Result<(), String> {
         return Ok(());
     }
     let _ = sys::capture("nft", &["destroy", "table", "inet", "runyard"]);
+    docker_user(false)?;
     let _ = sys::capture("ip", &["link", "del", BRIDGE]);
     if Path::new(RESOLVED).exists() {
         fs::remove_file(RESOLVED).map_err(|e| e.to_string())?;

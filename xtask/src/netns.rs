@@ -15,7 +15,7 @@ const NS: &str = "ry-probe";
 
 fn sh(cmd: &str) -> R<(bool, String)> {
     let o = Command::new("sudo")
-        .args(["-E", "bash", "-c", cmd])
+        .args(["bash", "-c", cmd])
         .output()
         .map_err(|e| format!("sudo bash: {e}"))?;
     let mut out = String::from_utf8_lossy(&o.stdout).into_owned();
