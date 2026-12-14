@@ -269,13 +269,31 @@ fn status_json() {
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
     assert_eq!(code, 0);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let inst = v["instances"].as_array().unwrap();
+    assert_eq!(v["schema"], 1);
+    let inst = v["runners"].as_array().unwrap();
     assert_eq!(inst.len(), 2);
     // removed instances come last
-    assert_eq!(inst[0]["instance"], PAPER);
+    assert_eq!(inst[0]["name"], PAPER);
     assert_eq!(inst[0]["url"], "https://github.com/example/paper-2026");
-    assert_eq!(inst[1]["instance"], DRAFT);
+    assert_eq!(inst[1]["name"], DRAFT);
     assert_eq!(inst[1]["registration_error"], "not registered");
+}
+
+#[test]
+fn doctor_json_has_a_schema_the_checks_and_their_counts() {
+    let f = Fake::new("doctor-json");
+    f.host();
+    let (_, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--json", "--offline"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    assert_eq!(v["schema"], 1);
+    let checks = v["checks"].as_array().unwrap();
+    let os = checks.iter().find(|c| c["name"] == "os").unwrap();
+    assert_eq!(os["level"], "ok");
+    let skipped = checks.iter().filter(|c| c["level"] == "skip").count();
+    assert_eq!(v["counts"]["skip"], skipped);
+    let (code, _, err) = f.run(&["--root", &root_arg(&f), "doctor", "--json", "--plain"]);
+    assert_eq!(code, 2, "{err}");
 }
 
 #[test]
@@ -1027,7 +1045,7 @@ esac"#,
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["maintenance"], "updating since 2026-12-11 09:00:00Z");
-    assert_eq!(v["instances"][0]["service"], "stopped for update");
+    assert_eq!(v["runners"][0]["service"], "stopped for update");
 }
 
 #[test]
@@ -1614,9 +1632,7 @@ esac"#
         r#"
 [hosts.host-a]
 config = { max-concurrent-jobs = 3 }
-
-[[repo]]
-name = "acme/BetaRun-dev"
+serve = ["acme/BetaRun-dev"]
 "#,
     );
 }
@@ -1815,7 +1831,7 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     f.write(
         "runyard.toml",
         &format!(
-            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
+            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\nserve = [\"acme/BetaRun-dev\"]\n"
         ),
     );
     let file = f.root().join("runyard.toml");
@@ -1879,7 +1895,7 @@ exit 0"#,
     f.write(
         "runyard.toml",
         &format!(
-            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
+            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\nserve = [\"acme/BetaRun-dev\"]\n"
         ),
     );
     let file = f.root().join("runyard.toml");
@@ -1945,9 +1961,7 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
     let c = head();
     f.write(
         "runyard.toml",
-        &format!(
-            "[hosts.host-a]\nversion = \"dev@{c}\"\n\n[[repo]]\nname = \"acme/BetaRun-dev\"\n"
-        ),
+        &format!("[hosts.host-a]\nversion = \"dev@{c}\"\nserve = [\"acme/BetaRun-dev\"]\n"),
     );
     let file = f.root().join("runyard.toml");
     let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
