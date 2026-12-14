@@ -1,6 +1,6 @@
 # AGENTS.md
 
-For coding agents and people changing runyard. Short on purpose: the design is in [docs/design.md](docs/design.md), the tests in [docs/testing.md](docs/testing.md).
+For coding agents and people changing runyard. Short on purpose: the design is in [docs/design.md](docs/design.md), the code and the tests in [docs/development.md](docs/development.md).
 
 ## Before a pull request
 
