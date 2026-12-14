@@ -6,6 +6,7 @@
 pub mod clerk;
 pub mod clock;
 pub mod embedded;
+pub mod manifest;
 pub mod master;
 pub mod observe;
 pub mod runner;

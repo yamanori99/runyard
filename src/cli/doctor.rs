@@ -125,6 +125,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     }
     out.push(check_version());
     out.push(check_release(host));
+    out.push(check_placed(host));
     out.push(check_runner_package(host));
     out.push(check_disk(host, &conf));
     out.push(check_memory(host));
@@ -426,6 +427,51 @@ fn check_release(host: &Host) -> Check {
             ),
         ),
     }
+}
+
+/// Nothing in runyard's places that no release placed: unit files named runyard*, and the names
+/// in /opt/runyard, /var/lib/runyard and /etc/runyard, against the manifests of the release in
+/// use and of the one kept before it. What a release placed and its successor dropped is removed
+/// by the update; anything else is reported, never removed.
+fn check_placed(host: &Host) -> Check {
+    let name = "placed files";
+    let releases = host.p("/opt/runyard/releases");
+    let id = |l: &str| {
+        fs::read_link(host.p(l))
+            .ok()
+            .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
+    };
+    let Some(cur) = id("/opt/runyard/current") else {
+        return c(Level::Skip, name, "no release in use");
+    };
+    let Some(now) = crate::host::manifest::read(&releases.join(&cur).join("manifest.json")) else {
+        return c(
+            Level::Skip,
+            name,
+            format!("release {cur} has no manifest (from before 0.22); the next update writes one"),
+        );
+    };
+    let prev = fs::read_to_string(releases.join(&cur).join("previous"))
+        .ok()
+        .and_then(|t| crate::host::manifest::read(&releases.join(t.trim()).join("manifest.json")));
+    let known: Vec<&crate::host::manifest::Manifest> =
+        std::iter::once(&now).chain(prev.as_ref()).collect();
+    let unknown = crate::host::manifest::unknown(host, &known);
+    if unknown.is_empty() {
+        return c(
+            Level::Ok,
+            name,
+            format!("everything in runyard's places belongs to release {cur}"),
+        );
+    }
+    c(
+        Level::Warn,
+        name,
+        format!(
+            "placed by no runyard release: {}; runyard leaves them alone (remove them if nothing else needs them)",
+            unknown.join(", ")
+        ),
+    )
 }
 
 /// Every line of the settings file is a known setting with a valid value: a misspelt key would

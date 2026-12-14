@@ -11,7 +11,7 @@
 
 use crate::host::update::steps::{Step, Ui};
 use crate::host::{
-    Out, Paths, cmd, embedded, master::drain, retry, run_ok, runner::instances, say,
+    Out, Paths, cmd, embedded, manifest, master::drain, retry, run_ok, runner::instances, say,
     update::release, update::timers,
 };
 use crate::sys;
@@ -297,49 +297,62 @@ struct State {
 }
 
 fn files_commit(p: &Paths, id: &str, st: &mut State, s: &mut Step) -> Result<(), String> {
-    for (name, text) in embedded::UNITS {
-        crate::host::write_atomic(&p.systemd_dir.join(name), text.as_bytes(), 0o644)
-            .map_err(|e| e.to_string())?;
+    if !p.opt.join("releases").join(id).join("units").is_dir() {
+        return Err(format!("release {id} has no unit files"));
     }
-    release::switch(p, id)?;
+    let said = release::switch(p, id)?;
     st.switched = true;
+    // what the release before placed and this one does not: turned off and removed
+    for l in said {
+        s.note(&l);
+    }
     run_ok(&mut cmd("systemctl", &["daemon-reload"]), s)?;
     enable_timers(s)
 }
 
+/// Turn on the units of manifest::ENABLED: the timers now (runyard-clock.timer's first run is at
+/// boot, OnBootSec=0, so it runs at once), and the resident services restarted so that they run the program
+/// of the new release, runyard-master last (it gives no seat without runyard-scout's and
+/// runyard-observe's looks, and changes nothing while an update runs: it sees the drain state).
 fn enable_timers(s: &mut dyn Out) -> Result<(), String> {
-    for t in [
-        "runyard-cleanup.timer",
-        "runyard-wreck.timer",
-        "runyard-os-update.timer",
-        "runyard-runner-update.timer",
-    ] {
-        run_ok(&mut cmd("systemctl", &["enable", "--now", t]), s)?;
+    for u in manifest::ENABLED {
+        if u.ends_with(".timer") {
+            run_ok(&mut cmd("systemctl", &["enable", "--now", u]), s)?;
+        } else {
+            run_ok(&mut cmd("systemctl", &["enable", u]), s)?;
+            run_ok(&mut cmd("systemctl", &["restart", u]), s)?;
+        }
     }
-    // The clock timer: enable, and start (its first run is at boot, OnBootSec=0).
-    run_ok(&mut cmd("systemctl", &["enable", "runyard-clock.timer"]), s)?;
-    run_ok(&mut cmd("systemctl", &["start", "runyard-clock.timer"]), s)?;
-    // runyard-scout and runyard-observe: what runyard-master knows of GitHub, the network and
-    // the host, from the new release (before runyard-master, which gives no seat without them)
-    for unit in ["runyard-scout.service", "runyard-observe.service"] {
-        run_ok(&mut cmd("systemctl", &["enable", unit]), s)?;
-        run_ok(&mut cmd("systemctl", &["restart", unit]), s)?;
-    }
-    // runyard-master: restarted so that it runs the program of the new release. It changes nothing
-    // while this update runs (it sees the drain state), and the restore starts paused runners.
-    run_ok(
-        &mut cmd("systemctl", &["enable", "runyard-master.service"]),
-        s,
-    )?;
-    run_ok(
-        &mut cmd("systemctl", &["restart", "runyard-master.service"]),
-        s,
-    )
+    Ok(())
 }
 
-/// After a rollback: a timer or service whose entry point the release in use does not have (an
-/// older release) would fail at every run, so it is turned off until an update brings it.
-pub fn units_match_release(p: &Paths, out: &mut dyn Out) {
+/// After a rollback from release `left`: the units of the release in use are put back and what
+/// only `left` placed is turned off and removed (manifest.rs). For a release from before
+/// manifests: a timer or service whose entry point it does not have would fail at every run, so
+/// it is turned off until an update brings it.
+pub fn units_match_release(p: &Paths, left: Option<&str>, out: &mut dyn Out) {
+    if let Some(cur) = release::current(p)
+        && let Some(to) = manifest::of_release(p, &cur)
+    {
+        match manifest::install_units(p, &cur) {
+            Ok(_) => {}
+            Err(e) => out.line(&format!(
+                "could not put back the units of release {cur}: {e}"
+            )),
+        }
+        if let Some(from) = left.and_then(|l| manifest::of_release(p, l)) {
+            for l in manifest::retire(p, &from, &to) {
+                out.line(&l);
+            }
+            let _ = sys::capture("systemctl", &["daemon-reload"]);
+            // what the release left had removed: on again
+            for u in to.enabled.iter().filter(|u| !from.units.contains(u)) {
+                if !sys::capture("systemctl", &["enable", "--now", u]).ok {
+                    out.line(&format!("systemctl enable --now {u} failed"));
+                }
+            }
+        }
+    }
     for (timer, script) in embedded::TIMERS {
         if !p.opt.join("maintenance").join(script).is_file()
             && sys::capture("systemctl", &["disable", "--now", timer]).ok
@@ -412,18 +425,23 @@ fn step_files(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
     if let Err(e) = files_commit(p, &id, st, s) {
         s.line(&format!("installing release {id} failed: {e}"));
         if st.switched
-            && let Ok(prev) = release::rollback(p)
+            && let Ok((prev, said)) = release::rollback(p)
         {
+            for l in said {
+                s.line(&l);
+            }
             let _ = sys::capture("systemctl", &["daemon-reload"]);
             st.switched = false;
-            units_match_release(p, s);
+            units_match_release(p, Some(&id), s);
             s.line(&format!(
                 "switched back to release {prev}; the host runs the files it ran before"
             ));
         }
         return Err(e);
     }
-    release::prune(p);
+    for l in release::prune(p) {
+        s.note(&l);
+    }
     s.note(&format!(
         "release {id} in use: runyard, hooks, maintenance timers and runner service drop-ins"
     ));
@@ -446,10 +464,13 @@ fn step_restore(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
         return Err(format!("not running: {}", bad_new.join(" ")));
     }
     let new = release::current(p).ok_or("no current release")?;
-    let prev = release::rollback(p)?;
+    let (prev, said) = release::rollback(p)?;
+    for l in said {
+        s.line(&l);
+    }
     let _ = sys::capture("systemctl", &["daemon-reload"]);
     st.switched = false;
-    units_match_release(p, s);
+    units_match_release(p, Some(&new), s);
     s.line(&format!(
         "a runner did not start with the new files; trying the previous release {prev}"
     ));
@@ -461,9 +482,11 @@ fn step_restore(p: &Paths, st: &mut State, s: &mut Step) -> Result<(), String> {
         Err(b) => b,
     };
     if bad_new.iter().all(|u| bad_old.contains(u)) {
-        let _ = release::point(p, &new);
-        let _ = release::apply_dropins(p, &new);
-        let _ = release::install_cli(p, &new);
+        if let Ok(said) = release::switch(p, &new) {
+            for l in said {
+                s.line(&l);
+            }
+        }
         let _ = sys::capture("systemctl", &["daemon-reload"]);
         let _ = enable_timers(&mut crate::host::Lines::default());
         let _ = drain::restore(p, &mut crate::host::Lines::default());
@@ -698,9 +721,13 @@ pub fn rollback(drain_timeout: u64) -> i32 {
             |s| drain::drain_all(&p, drain_timeout, false, "", s),
         )?;
         ui.step("switch back to the previous release", false, |s| {
-            let id = release::rollback(&p)?;
+            let left = release::current(&p);
+            let (id, said) = release::rollback(&p)?;
+            for l in said {
+                s.line(&l);
+            }
             s.note(&format!("release {id} in use"));
-            units_match_release(&p, s);
+            units_match_release(&p, left.as_deref(), s);
             let _ = sys::capture("systemctl", &["daemon-reload"]);
             // the running runyard-master is the program of the release left: start the one of
             // the release in use (a release before 0.19 has none; units_match_release put back
