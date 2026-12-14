@@ -42,7 +42,7 @@ Why runyard works the way it does. The code is the reference; this page gives th
 - `src/host/observe/`: runyard-observe (the look for runyard-master, each job's size and series) and the inventory.
 - `src/` (top level): what both sides use (builds, the report, settings, names, ssh and gh).
 - `host/`: what is installed on a host, not code: systemd units and settings (built into the program) and the shell entry points that run before the program exists. A host's runyard runs `host/install-cli.sh` from the checkout of the build it installs, so these paths stay where they are.
-- `runyard-scheduler/`: the decisions as pure functions, with property tests and a simulator ([testing.md](testing.md)).
+- `scheduler/` (crate `runyard-scheduler`): the decisions as pure functions, with property tests and a simulator ([testing.md](testing.md)).
 
 ## Not verified on a real host
 
