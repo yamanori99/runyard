@@ -213,16 +213,16 @@ pub fn main(from: Option<String>, json: bool) -> i32 {
         None => None,
         Some(Ok(v)) => Some(v),
         Some(Err(e)) => {
-            eprintln!("runyard: --from: {e}");
+            crate::out::error(&format!("runyard: --from: {e}"));
             return 1;
         }
     };
     let r = check_host(&p, from);
     if json {
         match serde_json::to_string(&r) {
-            Ok(s) => println!("{s}"),
+            Ok(s) => crate::host::say(&s),
             Err(e) => {
-                eprintln!("runyard: {e}");
+                crate::out::error(&format!("runyard: {e}"));
                 return 1;
             }
         }
@@ -232,20 +232,22 @@ pub fn main(from: Option<String>, json: bool) -> i32 {
         } else {
             r.from.clone()
         };
-        println!("from {from} to {}", r.to);
+        crate::host::say(&format!("from {from} to {}", r.to));
         for (head, items) in [
             ("changed by the update", &r.auto),
             ("to change first", &r.human),
             ("not known to this version (change first)", &r.unknown),
         ] {
             for i in items {
-                println!("  {head}: {}: {}", i.what, i.change);
+                crate::host::say(&format!("  {head}: {}: {}", i.what, i.change));
             }
         }
         if r.clear() {
-            println!("✓ the update may go on");
+            crate::host::say("✓ the update may go on");
         } else {
-            println!("✗ the update would stop before changing anything; change the above first");
+            crate::host::say(
+                "✗ the update would stop before changing anything; change the above first",
+            );
         }
     }
     if r.clear() { 0 } else { 3 }

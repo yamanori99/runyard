@@ -303,13 +303,13 @@ pub fn main(o: Opts) -> i32 {
     let p = Paths::get();
     let testing = crate::host::testing();
     if !testing && !sys::is_root() {
-        eprintln!("runyard: host os-update must run as root (sudo)");
+        crate::out::error("runyard: host os-update must run as root (sudo)");
         return 1;
     }
     let conf = match fs::read_to_string(&p.conf) {
         Ok(t) => sys::Conf::parse(&t),
         Err(e) => {
-            eprintln!("runyard: cannot read {}: {e}", p.conf.display());
+            crate::out::error(&format!("runyard: cannot read {}: {e}", p.conf.display()));
             return 1;
         }
     };
@@ -317,7 +317,7 @@ pub fn main(o: Opts) -> i32 {
     let pl = match plan(&conf, &h) {
         Ok(x) => x,
         Err(e) => {
-            eprintln!("runyard: {e}");
+            crate::out::error(&format!("runyard: {e}"));
             record(&p, "failed", &format!("invalid setting: {e}"));
             return 1;
         }

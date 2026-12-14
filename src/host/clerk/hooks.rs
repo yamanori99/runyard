@@ -31,7 +31,7 @@ pub fn log(s: &str) {
 
 /// Stop the hook (and so the job) with the reason. Nothing more is deleted.
 pub fn die(s: &str) -> ! {
-    eprintln!("runyard[{}]: STOP: {s}", name());
+    crate::out::error(&format!("runyard[{}]: STOP: {s}", name()));
     std::process::exit(1);
 }
 
@@ -397,12 +397,12 @@ pub fn job_started() -> i32 {
     ));
     // a repository with lab runners stays private: say so where its README does not
     if crate::keep_private::read(&p.conf).contains(&env("GITHUB_REPOSITORY").to_ascii_lowercase()) {
-        println!("{}", crate::keep_private::warning());
+        crate::out::data(&crate::keep_private::warning());
     }
     // jobs of this repository that GitHub has not handed to the idle runners here (stuck.rs)
     let stuck = crate::host::master::stuck::read(&crate::host::master::stuck::path());
     for w in crate::host::master::stuck::warnings(&stuck, &env("GITHUB_REPOSITORY")) {
-        println!("{w}");
+        crate::out::data(&w);
     }
     // which run this is, for runyard-master to find the job on GitHub (job_link.rs)
     // _diag: the one place in the runner's directory a job may write (listener.rs)
@@ -568,7 +568,7 @@ fn report_stopped() {
     }
     let reason: String = lines.collect::<Vec<_>>().join(" ");
     log(&format!("STOPPED: {reason}"));
-    println!("::error title=runyard stopped this job::{reason}");
+    crate::out::data(&format!("::error title=runyard stopped this job::{reason}"));
 }
 
 pub fn job_completed() -> i32 {

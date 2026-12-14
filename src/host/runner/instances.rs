@@ -162,7 +162,9 @@ pub fn add_instance(p: &Paths, inst: &str) -> Result<PathBuf, String> {
     let user = crate::instance::user_of(inst);
     let home = root.join(inst);
     if crate::host::clerk::hooks::passwd_home(&user).is_some() {
-        println!("runyard: user {user} already exists; checking its directories");
+        crate::host::say(&format!(
+            "runyard: user {user} already exists; checking its directories"
+        ));
     } else {
         let st = Command::new("useradd")
             .args(["--create-home", "--home-dir"])
@@ -185,10 +187,10 @@ pub fn add_instance(p: &Paths, inst: &str) -> Result<PathBuf, String> {
             return Err(format!("chown {} failed", d.display()));
         }
     }
-    println!(
+    crate::host::say(&format!(
         "runyard: instance {inst}: user {user}, home {}",
         home.display()
-    );
+    ));
     Ok(home)
 }
 
@@ -253,7 +255,7 @@ pub fn install_runner(
     };
     let tarball = format!("/opt/runyard/dist/actions-runner-linux-x64-{version}.tar.gz");
     verify_sha256(Path::new(&tarball), &sha)?;
-    println!("runyard: unpacking actions/runner {version}");
+    crate::host::say(&format!("runyard: unpacking actions/runner {version}"));
     let st = Command::new("tar")
         .args(["-xzf", &tarball, "-C"])
         .arg(&rd)
@@ -290,14 +292,14 @@ pub fn install_runner(
         None if crate::target::valid_key(&inst) => base.clone(),
         None => format!("{base},{inst}"),
     };
-    println!(
+    crate::host::say(&format!(
         "runyard: registering: url={url} name={name} labels=self-hosted,Linux,X64,{all}{}",
         if url.trim_end_matches('/').matches('/').count() == 3 {
             format!(" runner group {}", crate::orggroup::GROUP)
         } else {
             String::new()
         }
-    );
+    ));
     // an organization's runners go to runyard's runner group, which selects the repositories
     let group: &[&str] = match crate::target::Target::from_url(url) {
         Some(crate::target::Target::Org { .. }) => &["--runnergroup", crate::orggroup::GROUP],
@@ -344,7 +346,7 @@ pub fn install_runner(
         }
     }
     fs::write(&env_path, env).map_err(|e| format!("cannot write {}: {e}", env_path.display()))?;
-    println!("runyard: registered {name}");
+    crate::host::say(&format!("runyard: registered {name}"));
     Ok(0)
 }
 

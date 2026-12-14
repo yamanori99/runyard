@@ -129,12 +129,15 @@ pub fn run(o: &Options) -> Result<i32, String> {
     for d in stale_dirs(&o.base, Some(uid)) {
         let size = tree_size(&d);
         match remove_tree(&d) {
-            Ok(()) => eprintln!(
+            Ok(()) => crate::out::error(&format!(
                 "runyard: removed a scratch directory left by an earlier session: {} ({:.0} MiB)",
                 d.display(),
                 size as f64 / 1048576.0
-            ),
-            Err(e) => eprintln!("runyard: could not remove leftover {}: {e}", d.display()),
+            )),
+            Err(e) => crate::out::error(&format!(
+                "runyard: could not remove leftover {}: {e}",
+                d.display()
+            )),
         }
     }
     let real_home = PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set")?);
@@ -156,14 +159,14 @@ pub fn run(o: &Options) -> Result<i32, String> {
             "[ -r /etc/bash.bashrc ] && . /etc/bash.bashrc\nPS1='(scratch) \\u@\\h:\\w\\$ '\ncd \"$HOME\"\n",
         )
         .map_err(|e| e.to_string())?;
-        eprintln!("runyard: scratch shell in {}", dir.display());
-        eprintln!(
-            "runyard: HOME, JULIA_DEPOT_PATH, XDG_*, CARGO_HOME, PIP_CACHE_DIR, TMPDIR and more point inside it."
+        crate::out::error(&format!("runyard: scratch shell in {}", dir.display()));
+        crate::out::error(
+            "runyard: HOME, JULIA_DEPOT_PATH, XDG_*, CARGO_HOME, PIP_CACHE_DIR, TMPDIR and more point inside it.",
         );
-        eprintln!(
+        crate::out::error(&format!(
             "runyard: everything there is deleted when you exit{}.",
             if o.keep { " (not: --keep)" } else { "" }
-        );
+        ));
         let mut c = Command::new("bash");
         c.arg("--rcfile").arg(&rc).arg("-i");
         c
@@ -184,29 +187,29 @@ pub fn run(o: &Options) -> Result<i32, String> {
     let code = match status {
         Ok(st) => st.code().unwrap_or(1),
         Err(e) => {
-            eprintln!(
+            crate::out::error(&format!(
                 "runyard: cannot start {}: {e}",
                 o.command.first().map(String::as_str).unwrap_or("bash")
-            );
+            ));
             127
         }
     };
 
     if o.keep {
-        eprintln!(
+        crate::out::error(&format!(
             "runyard: kept {} (--keep); delete it yourself, or the next scratch session removes it",
             dir.display()
-        );
+        ));
     } else {
         let size = tree_size(&dir);
         match remove_tree(&dir) {
-            Ok(()) => eprintln!(
+            Ok(()) => crate::out::error(&format!(
                 "runyard: deleted {} ({:.0} MiB)",
                 dir.display(),
                 size as f64 / 1048576.0
-            ),
+            )),
             Err(e) => {
-                eprintln!("runyard: could not delete {}: {e}", dir.display());
+                crate::out::error(&format!("runyard: could not delete {}: {e}", dir.display()));
                 return Ok(if code == 0 { 1 } else { code });
             }
         }

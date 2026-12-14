@@ -591,7 +591,7 @@ pub fn main(o: Opts) -> i32 {
     let p = Paths::get();
     let testing = crate::host::testing();
     if !testing && !sys::is_root() {
-        eprintln!("runyard: host bootstrap must run as root (sudo)");
+        crate::out::error("runyard: host bootstrap must run as root (sudo)");
         return 1;
     }
     let osr = os_release();
@@ -601,9 +601,9 @@ pub fn main(o: Opts) -> i32 {
         let ok = osr.values.get("ID").map(String::as_str) == Some("ubuntu")
             && osr.values.get("VERSION_ID") == Some(&expected);
         if !ok && std::env::var("RUNYARD_FORCE_OS").as_deref() != Ok("1") {
-            eprintln!(
+            crate::out::error(&format!(
                 "runyard: expected Ubuntu {expected} (same as ubuntu-latest), found {pretty}; set RUNYARD_FORCE_OS=1 to continue anyway"
-            );
+            ));
             return 1;
         }
     }
@@ -732,7 +732,7 @@ pub fn rollback(drain_timeout: u64) -> i32 {
     crate::host::guard_signals();
     let p = Paths::get();
     if !crate::host::testing() && !sys::is_root() {
-        eprintln!("runyard: host rollback must run as root (sudo)");
+        crate::out::error("runyard: host rollback must run as root (sudo)");
         return 1;
     }
     let log = p.log_dir.join(format!(

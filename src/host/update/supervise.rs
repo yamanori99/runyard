@@ -153,7 +153,7 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
     crate::host::guard_signals();
     let p = Paths::get();
     if !crate::host::testing() && !sys::is_root() {
-        eprintln!("runyard: host supervise must run as root (sudo)");
+        crate::out::error("runyard: host supervise must run as root (sudo)");
         return 1;
     }
     let before_release = super::release::current(&p);

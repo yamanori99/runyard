@@ -405,22 +405,22 @@ pub fn list(host: &Host) -> Result<i32, String> {
     let conf = host.conf()?;
     for k in KEYS {
         let (v, src) = effective(&conf, k);
-        println!(
+        crate::host::say(&format!(
             "{:<20} {:<12} {:<10} {}",
             k.name,
             v,
             if src == "set" { "" } else { "(default)" },
             k.about
-        );
+        ));
     }
-    println!("{:<20} {}", "runner-root", conf.runner_root());
+    crate::host::say(&format!("{:<20} {}", "runner-root", conf.runner_root()));
     Ok(0)
 }
 
 pub fn get(host: &Host, name: &str) -> Result<i32, String> {
     let k = key(name)?;
     let (v, _) = effective(&host.conf()?, k);
-    println!("{v}");
+    crate::out::data(&v);
     Ok(0)
 }
 
@@ -448,15 +448,15 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
             path.display()
         ));
     }
-    println!(
+    crate::host::say(&format!(
         "runyard: {} {old} -> {n} ({}={n} in {})",
         k.name,
         k.var,
         sys::CONF
-    );
+    ));
     if k.kind == Kind::Labels {
-        println!(
-            "runyard: applies to runners added from now on; runyard sync registers the others again with them, each when idle"
+        crate::host::say(
+            "runyard: applies to runners added from now on; runyard sync registers the others again with them, each when idle",
         );
     } else if k.kind == Kind::Networks {
         if host.is_fake() {
@@ -468,29 +468,29 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
         return Ok(
             match crate::host::master::network::check(&p, &mut crate::host::Stdout) {
                 crate::host::master::network::State::Ok => {
-                    println!(
-                        "runyard: checked; runners online get the new lists when they next go online (systemctl restart applies them at once)"
+                    crate::host::say(
+                        "runyard: checked; runners online get the new lists when they next go online (systemctl restart applies them at once)",
                     );
                     0
                 }
                 crate::host::master::network::State::Fail(e) => {
-                    eprintln!("runyard: network: {e}");
+                    crate::out::error(&format!("runyard: network: {e}"));
                     1
                 }
                 crate::host::master::network::State::Unknown => 1,
             },
         );
     } else if k.name == "max-concurrent-jobs" {
-        println!(
-            "runyard: applies at once without restarting anything: when the limit is raised, runners waiting offline come online; when it is lowered, idle runners go offline first and runners with a job keep it until the job ends"
+        crate::host::say(
+            "runyard: applies at once without restarting anything: when the limit is raised, runners waiting offline come online; when it is lowered, idle runners go offline first and runners with a job keep it until the job ends",
         );
     } else if k.kind == Kind::Number || k.kind == Kind::OnOff {
-        println!(
-            "runyard: applies from the next job on; nothing is restarted and running jobs are not affected"
+        crate::host::say(
+            "runyard: applies from the next job on; nothing is restarted and running jobs are not affected",
         );
     } else {
-        println!(
-            "runyard: applies at the next check of runyard-os-update.timer (every 15 minutes)"
+        crate::host::say(
+            "runyard: applies at the next check of runyard-os-update.timer (every 15 minutes)",
         );
     }
     Ok(0)

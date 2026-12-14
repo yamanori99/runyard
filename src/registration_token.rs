@@ -127,10 +127,12 @@ pub fn obtain(target: &Target, kind: Kind, file: Option<&Path>) -> Result<String
         .filter(|u| !u.is_empty() && u != "root");
     match from_gh(target, kind, sudo_user.as_deref()) {
         Ok(t) => {
-            eprintln!("runyard: got the {} from gh", kind.endpoint());
+            crate::out::error(&format!("runyard: got the {} from gh", kind.endpoint()));
             return Ok(t);
         }
-        Err(e) => eprintln!("runyard: could not get the token with gh ({e}); asking instead"),
+        Err(e) => crate::out::error(&format!(
+            "runyard: could not get the token with gh ({e}); asking instead"
+        )),
     }
     prompt(kind, target)
 }

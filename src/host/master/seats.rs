@@ -313,7 +313,7 @@ fn runner_env(p: &Paths, unit: &str) -> Result<(), String> {
 
 pub fn check(unit: &str) -> i32 {
     if !crate::instance::is_runner_unit(unit) {
-        eprintln!("runyard: seat-check: not a runner unit: {unit}");
+        crate::out::error(&format!("runyard: seat-check: not a runner unit: {unit}"));
         return 2;
     }
     let p = Paths::get();

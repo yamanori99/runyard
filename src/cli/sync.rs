@@ -25,7 +25,7 @@ use crate::report::{Event, Report, Same, Setting, count};
 use crate::run::{Captured, Interactive};
 use crate::sys::Conf;
 use crate::target::{self, Target};
-use crate::ui::Style;
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1471,7 +1471,7 @@ fn load(o: &Opts) -> Result<(PathBuf, Fleet, Option<String>), String> {
     let note = old_name(o.file.is_some(), &file);
     let fleet = parse(&text).map_err(|e| {
         if let Some(n) = &note {
-            eprintln!("note: {n}");
+            crate::out::error(&format!("note: {n}"));
         }
         format!("{}: {e}", file.display())
     })?;
@@ -1503,10 +1503,11 @@ fn control(o: &Opts) -> Result<i32, String> {
         } else {
             format!("{prog} host sync-follow")
         };
-        println!();
-        println!("{}", Style::detect().bold(&h.name));
+        let mut rp = Report::stdout(o.verbose);
+        rp.heading(&h.name, None);
+        rp.flush();
         let st = match &state {
-            Ok(s) if !o.cancel => follow_sync(&h.name, s, &mut Report::stdout(o.verbose))?,
+            Ok(s) if !o.cancel => follow_sync(&h.name, s, &mut rp)?,
             _ => Interactive::ssh(&h.name, &cmd).status()?,
         };
         if !st.success() {
@@ -2006,7 +2007,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
     rp.flush();
-    println!();
+    rp.raw(b"\n");
     if !o.yes && !crate::cli::admin::confirm(&format!("Make {}?", count(n, "change", "changes")))? {
         return Ok(rp.verdict(
             false,

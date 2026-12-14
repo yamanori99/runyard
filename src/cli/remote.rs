@@ -7,6 +7,22 @@ use crate::registration_token::{self, Kind};
 use crate::run::{Captured, Interactive};
 use crate::target::Target;
 
+enum Said {
+    Ok,
+    Warn,
+    Aside,
+}
+
+/// One line, said at once (between remote commands that write to the terminal themselves).
+fn said(how: Said, text: &str) {
+    let mut rp = crate::report::Report::stdout(false);
+    match how {
+        Said::Ok => rp.ok(text),
+        Said::Warn => rp.warn(text),
+        Said::Aside => rp.aside(text),
+    }
+}
+
 /// Quote for the remote POSIX shell.
 pub fn sh_quote(s: &str) -> String {
     if !s.is_empty()
@@ -75,14 +91,17 @@ fn token_args(
 ) -> Result<(Vec<String>, Option<TokenFile>), String> {
     match registration_token::from_gh(target, kind, None) {
         Ok(tok) => {
-            eprintln!(
-                "runyard: got the {} for {} from gh on this machine",
-                if kind == Kind::Registration {
-                    "registration token"
-                } else {
-                    "removal token"
-                },
-                target.display()
+            said(
+                Said::Aside,
+                &format!(
+                    "got the {} for {} from gh on this machine",
+                    if kind == Kind::Registration {
+                        "registration token"
+                    } else {
+                        "removal token"
+                    },
+                    target.display()
+                ),
             );
             let f = upload_token(host, &tok)?;
             Ok((
@@ -94,8 +113,11 @@ fn token_args(
             ))
         }
         Err(e) => {
-            eprintln!(
-                "runyard: could not get the token with gh on this machine ({e}); the host will ask for it"
+            said(
+                Said::Warn,
+                &format!(
+                    "could not get the token with gh on this machine ({e}); the host will ask for it"
+                ),
             );
             Ok((vec![], None))
         }
@@ -246,29 +268,31 @@ pub struct Prepare<'a> {
 /// live host and brings them back), then doctor.
 pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     let st = crate::ui::Style::detect();
-    let ok = |s: &str| st.ok(s);
-    st.header(host, o.title);
+    let mut rp = crate::report::Report::stdout(o.verbose);
+    rp.heading(host, Some(&format!("runyard {}", o.title)));
 
     let batch = Captured::ssh(host, "true")?.succeeds();
     if batch {
-        ok("SSH key login");
+        rp.ok("SSH key login");
     } else {
-        println!(
-            "  key login to {host} does not work yet; running ssh-copy-id (asks for the password once)"
-        );
+        rp.aside(&format!(
+            "key login to {host} does not work yet; running ssh-copy-id (asks for the password once)"
+        ));
+        rp.flush();
         let s2 = Interactive::program("ssh-copy-id", &[host]).status()?;
         if !s2.success() {
             return Err(format!(
                 "ssh-copy-id {host} failed; check that `ssh {host}` reaches the machine"
             ));
         }
-        ok("SSH key login set up");
+        rp.ok("SSH key login set up");
     }
+    rp.flush();
 
-    let current = fetch(host, &o.repo_url, Some(&o.build), st)?;
+    let current = fetch(host, &o.repo_url, Some(&o.build), &mut rp)?;
     if o.skip_if_current && current {
-        ok("host has already applied this commit; bootstrap skipped (--full runs it anyway)");
-        println!();
+        rp.ok("host has already applied this commit; bootstrap skipped (--full runs it anyway)");
+        rp.flush();
         if let Some(then) = &o.then {
             return Ok(Interactive::ssh(host, &format!("sudo {then}"))
                 .status()?
@@ -276,18 +300,15 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
                 .unwrap_or(1));
         }
         let code = doctor(host, false, false)?;
-        println!();
-        if code == 0 {
-            println!(
-                "{} {host} is up to date",
-                st.green(if st.unicode { "✓" } else { "ok" })
-            );
+        let _ = if code == 0 {
+            rp.verdict(true, &format!("{host} is up to date"), None)
         } else {
-            println!(
-                "{} doctor reported a problem on {host}; see above",
-                st.red(if st.unicode { "✗" } else { "XX" })
-            );
-        }
+            rp.verdict(
+                false,
+                &format!("doctor reported a problem on {host}; see above"),
+                None,
+            )
+        };
         return Ok(code);
     }
 
@@ -313,7 +334,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
         host,
         &o.build,
         &crate::builds::shown(&o.build, None),
-        &mut crate::report::Report::stdout(o.verbose),
+        &mut rp,
     )?;
     // The update and doctor run under one sudo, so the password is asked once, however long the
     // update waits for jobs (sudo's own timeout once asked for it again after a long drain, and
@@ -322,8 +343,7 @@ pub fn prepare(host: &str, o: &Prepare) -> Result<i32, String> {
     let status = Interactive::ssh(host, &cmd).status()?;
     let code = status.code().unwrap_or(1);
     if o.then.is_none() {
-        println!();
-        println!("{}", verdict(host, code, st));
+        verdict(&mut rp, host, code);
     }
     Ok(code)
 }
@@ -346,21 +366,31 @@ const DOCTOR_FAILED: i32 = 91;
 
 /// The last line of `init --host` (and of an old host's update), from the remote command's exit: what was done
 /// and what was not, so that it can be trusted alone.
-fn verdict(host: &str, code: i32, st: crate::ui::Style) -> String {
-    let ok = st.green(if st.unicode { "✓" } else { "ok" });
-    let bad = st.red(if st.unicode { "✗" } else { "XX" });
-    match code {
-        0 => format!("{ok} {host} is ready: updated, and doctor found no problem"),
-        UPDATE_FAILED => {
-            format!("{bad} the update reported a problem on {host}; doctor was not run; see above")
-        }
-        DOCTOR_FAILED => format!(
-            "{bad} {host} was updated, but doctor reported a problem; see above (again: runyard doctor --host {host})"
+fn verdict(rp: &mut crate::report::Report, host: &str, code: i32) {
+    let _ = match code {
+        0 => rp.verdict(
+            true,
+            &format!("{host} is ready: updated, and doctor found no problem"),
+            None,
         ),
-        n => format!(
-            "{bad} no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there: runyard sync --host {host} --watch"
+        UPDATE_FAILED => rp.verdict(
+            false,
+            &format!("the update reported a problem on {host}; doctor was not run; see above"),
+            None,
         ),
-    }
+        DOCTOR_FAILED => rp.verdict(
+            false,
+            &format!("{host} was updated, but doctor reported a problem; see above"),
+            Some(&format!("runyard doctor --host {host}")),
+        ),
+        n => rp.verdict(
+            false,
+            &format!(
+                "no result from {host} (sudo or ssh ended with exit {n}); an update that started goes on there"
+            ),
+            Some(&format!("runyard sync --host {host} --watch")),
+        ),
+    };
 }
 
 /// Get or update the checkout on the host (/opt/runyard/src) with your ssh-agent forwarded for
@@ -369,7 +399,7 @@ pub fn fetch(
     host: &str,
     repo_url: &str,
     tag: Option<&crate::builds::Build>,
-    st: crate::ui::Style,
+    rp: &mut crate::report::Report,
 ) -> Result<bool, String> {
     // An SSH URL reaches GitHub through your forwarded agent; an HTTPS one (a public repository)
     // needs nothing.
@@ -385,10 +415,13 @@ pub fn fetch(
     // wait for input. The one step that needs root, creating the checkout's directory on a new
     // host, runs afterwards in a session of its own where sudo's prompt can be seen.
     for attempt in 0..2 {
-        match fetch_once(host, repo_url, tag, st)? {
+        match fetch_once(host, repo_url, tag, rp)? {
             Fetched::Done(current) => return Ok(current),
             Fetched::NeedsDir if attempt == 0 => {
-                println!("    creating {SRC} on {host} (sudo may ask for your password on {host})");
+                rp.aside(&format!(
+                    "creating {SRC} on {host} (sudo may ask for your password on {host})"
+                ));
+                rp.flush();
                 let made = Interactive::ssh(
                     host,
                     &format!("sudo install -d -o \"$(id -un)\" -g \"$(id -gn)\" -m 0755 {SRC}"),
@@ -475,15 +508,15 @@ fn fetch_once(
     host: &str,
     repo_url: &str,
     tag: Option<&crate::builds::Build>,
-    st: crate::ui::Style,
+    rp: &mut crate::report::Report,
 ) -> Result<Fetched, String> {
-    let ok = |s: &str| st.ok(s);
     let mut current = false;
     let mut needs_dir = false;
     let status =
         Captured::ssh_with_agent(host, &fetch_script(repo_url, tag))?.each_line(|line| {
             if let Some(rest) = line.strip_prefix("RUNYARD-FETCH ") {
-                ok(&format!("runyard source {rest}"));
+                rp.ok(&format!("runyard source {rest}"));
+                rp.flush();
             } else if let Some(rest) = line.strip_prefix("RUNYARD-STATE ") {
                 let mut w = rest.split_whitespace();
                 current =
@@ -491,14 +524,18 @@ fn fetch_once(
             } else if line == "RUNYARD-NEEDS-DIR" {
                 needs_dir = true;
             } else if !line.trim().is_empty() {
-                println!("    {}", st.dim(line));
+                // git's own lines: shown when it failed (or with --verbose)
+                rp.emit(crate::report::Event::Output { text: line.into() });
             }
         })?;
     if needs_dir {
         return Ok(Fetched::NeedsDir);
     }
     if !status.success() {
-        return Err(format!("could not clone or update {SRC} on {host}"));
+        let e = format!("could not clone or update {SRC} on {host}");
+        rp.fail(&e);
+        rp.flush();
+        return Err(e);
     }
     Ok(Fetched::Done(current))
 }
@@ -577,8 +614,11 @@ pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
         .output()?;
         let vis = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !out.status.success() {
-            eprintln!(
-                "runyard: could not ask GitHub with gh whether {owner}/{repo} is public; the host checks it (and refuses if it cannot tell)"
+            said(
+                Said::Warn,
+                &format!(
+                    "could not ask GitHub with gh whether {owner}/{repo} is public; the host checks it (and refuses if it cannot tell)"
+                ),
             );
         }
         if out.status.success() && vis == "public" {
@@ -655,12 +695,16 @@ pub fn add(host: &str, o: &RemoteAdd) -> Result<i32, String> {
                         "the runner was added, but setting CI_RUNS_ON with gh failed".into(),
                     );
                 }
-                println!(
-                    "runyard: set CI_RUNS_ON={RUNS_ON} in {owner}/{repo}; its jobs now go to the lab runner"
+                said(
+                    Said::Ok,
+                    &format!(
+                        "set CI_RUNS_ON={RUNS_ON} in {owner}/{repo}; its jobs now go to the lab runner"
+                    ),
                 );
             }
-            Target::Org { .. } => println!(
-                "runyard: --set-runs-on applies to repositories only; set CI_RUNS_ON in each repository"
+            Target::Org { .. } => said(
+                Said::Aside,
+                "--set-runs-on applies to repositories only; set CI_RUNS_ON in each repository",
             ),
         }
     }
@@ -696,9 +740,12 @@ pub fn remove(host: &str, o: &RemoteRemove) -> Result<i32, String> {
     let (tok_args, file) = match &target {
         Some(t) => token_args(host, t, Kind::Removal)?,
         None => {
-            eprintln!(
-                "runyard: no record of which repository {} is registered to (pass --repo <owner>/<repo>); the host will ask for the removal token",
-                o.instance
+            said(
+                Said::Warn,
+                &format!(
+                    "no record of which repository {} is registered to (pass --repo <owner>/<repo>); the host will ask for the removal token",
+                    o.instance
+                ),
             );
             (vec![], None)
         }
@@ -747,27 +794,43 @@ pub fn release_runs_on(owner: &str, repo: &str) {
     };
     match n {
         Some(0) => {
-            println!("runyard: {full}: {}", crate::keep_private::BEFORE_PUBLIC);
+            said(
+                Said::Aside,
+                &format!("{full}: {}", crate::keep_private::BEFORE_PUBLIC),
+            );
             let del = Captured::gh(&["variable", "delete", "CI_RUNS_ON", "--repo", &full]).output();
             match del {
-                Ok(o) if o.status.success() => println!(
-                    "runyard: no self-hosted runner is left on {full}; deleted its variable CI_RUNS_ON, so its jobs go to GitHub-hosted runners again"
+                Ok(o) if o.status.success() => said(
+                    Said::Ok,
+                    &format!(
+                        "no self-hosted runner is left on {full}; deleted its variable CI_RUNS_ON, so its jobs go to GitHub-hosted runners again"
+                    ),
                 ),
-                Ok(o) if String::from_utf8_lossy(&o.stderr).contains("not found") => {
-                    println!(
-                        "runyard: {full} has no variable CI_RUNS_ON; its jobs already go to GitHub-hosted runners"
-                    )
-                }
-                _ => println!(
-                    "runyard: WARNING: could not delete the variable CI_RUNS_ON of {full}; until it is gone, its jobs wait for a lab runner. Run: {manual}"
+                Ok(o) if String::from_utf8_lossy(&o.stderr).contains("not found") => said(
+                    Said::Ok,
+                    &format!(
+                        "{full} has no variable CI_RUNS_ON; its jobs already go to GitHub-hosted runners"
+                    ),
+                ),
+                _ => said(
+                    Said::Warn,
+                    &format!(
+                        "could not delete the variable CI_RUNS_ON of {full}; until it is gone, its jobs wait for a lab runner. Run: {manual}"
+                    ),
                 ),
             }
         }
-        Some(k) => println!(
-            "runyard: {full} still has {k} self-hosted runner(s), so its variable CI_RUNS_ON is kept"
+        Some(k) => said(
+            Said::Aside,
+            &format!(
+                "{full} still has {k} self-hosted runner(s), so its variable CI_RUNS_ON is kept"
+            ),
         ),
-        None => println!(
-            "runyard: WARNING: could not ask GitHub whether {full} has other runners. If none is left, its jobs wait for a lab runner until you run: {manual}"
+        None => said(
+            Said::Warn,
+            &format!(
+                "could not ask GitHub whether {full} has other runners. If none is left, its jobs wait for a lab runner until you run: {manual}"
+            ),
         ),
     }
 }
@@ -776,23 +839,37 @@ pub fn release_runs_on(owner: &str, repo: &str) {
 mod tests {
     use super::*;
 
+    /// The last line `verdict` says for `code`.
+    fn last_line(code: i32) -> String {
+        let mut buf: Vec<u8> = vec![];
+        {
+            let mut rp = crate::report::Report::new(
+                crate::report::Form::Human { verbose: false },
+                crate::ui::Style {
+                    color: false,
+                    unicode: true,
+                },
+                0,
+                Box::new(&mut buf),
+            );
+            verdict(&mut rp, "host-a", code);
+        }
+        String::from_utf8(buf).unwrap().trim().to_string()
+    }
+
     #[test]
     fn the_last_line_says_what_was_done_and_what_was_not() {
-        let st = crate::ui::Style {
-            color: false,
-            unicode: true,
-        };
         assert_eq!(
-            verdict("host-a", 0, st),
+            last_line(0),
             "✓ host-a is ready: updated, and doctor found no problem"
         );
-        assert!(verdict("host-a", UPDATE_FAILED, st).contains("doctor was not run"));
+        assert!(last_line(UPDATE_FAILED).contains("doctor was not run"));
         assert!(
-            verdict("host-a", DOCTOR_FAILED, st)
+            last_line(DOCTOR_FAILED)
                 .starts_with("✗ host-a was updated, but doctor reported a problem")
         );
         // sudo timed out, or the connection went: nothing is claimed about the host
-        let v = verdict("host-a", 1, st);
+        let v = last_line(1);
         assert!(
             v.contains("no result from host-a (sudo or ssh ended with exit 1)")
                 && v.ends_with("runyard sync --host host-a --watch"),
