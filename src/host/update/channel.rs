@@ -834,9 +834,9 @@ fn detach(p: &Paths, o: &InstallOpts) -> i32 {
                 0,
                 closed_update,
             ) {
-                Ok(()) => match last(p) {
-                    Some((_, r, _)) if r == "rolled-back" => 1,
-                    _ => 0,
+                Ok(()) => match update_ended(last(p)) {
+                    Ok(_) => 0,
+                    Err(_) => 1,
                 },
                 Err(c) => c,
             }
@@ -884,19 +884,32 @@ fn detach_events(p: &Paths, out: &Path, closed: &str, closed_update: &str) -> i3
     if let Err(c) = follow("runyard-update.service", &p.update_out, closed_update) {
         return c;
     }
-    match last(p) {
-        Some((_, r, d)) if r == "rolled-back" => {
-            tell(Event::Fail {
-                text: format!("installed, but taken back: {d}"),
-            });
-            1
-        }
-        _ => {
-            tell(Event::Ok {
-                text: "installed; it works here after the switch".into(),
-            });
+    match update_ended(last(p)) {
+        Ok(text) => {
+            tell(Event::Ok { text });
             0
         }
+        Err(text) => {
+            tell(Event::Fail { text });
+            1
+        }
+    }
+}
+
+/// How the update an install started ended, by what runyard-update recorded last: Ok only when
+/// the new build was switched in and checked; anything else, said as it is.
+fn update_ended(last: Option<(String, String, String)>) -> Result<String, String> {
+    let (result, detail) = last.map(|(_, r, d)| (r, d)).unwrap_or_default();
+    match result.as_str() {
+        "ok" if detail.starts_with("installed ") => {
+            Ok("installed; it works here after the switch".into())
+        }
+        "rolled-back" => Err(format!("installed, but taken back: {detail}")),
+        "started" => Err(
+            "the update was stopped before it ended; the host runs the build it ran before".into(),
+        ),
+        "" => Err("the update recorded no result; the host may run the build it ran before (runyard doctor)".into()),
+        _ => Err(format!("not switched: {detail}")),
     }
 }
 
@@ -970,6 +983,34 @@ mod tests {
             version: semver::Version::parse(v).unwrap_or_else(|_| semver::Version::new(0, 0, 0)),
             commit: "a".repeat(40),
         }
+    }
+
+    #[test]
+    fn an_update_counts_as_made_only_when_its_build_was_switched_in() {
+        let l = |r: &str, d: &str| Some((String::new(), r.to_string(), d.to_string()));
+        assert!(update_ended(l("ok", "installed dev@abc; checked after the switch")).is_ok());
+        for (r, d, says) in [
+            (
+                "ok",
+                "dev@abc: nothing was switched",
+                "not switched: dev@abc",
+            ),
+            (
+                "failed",
+                "dev@abc: the update ended with exit code 3",
+                "not switched: dev@abc",
+            ),
+            ("started", "installing dev@abc", "stopped before it ended"),
+            (
+                "rolled-back",
+                "dev@abc was installed and taken back",
+                "taken back",
+            ),
+        ] {
+            let e = update_ended(l(r, d)).unwrap_err();
+            assert!(e.contains(says), "{r}: {e}");
+        }
+        assert!(update_ended(None).unwrap_err().contains("no result"));
     }
 
     #[test]

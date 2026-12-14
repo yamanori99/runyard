@@ -53,7 +53,7 @@ pub fn failures(plain: &str) -> Option<Vec<String>> {
 
 /// The check after the switch, from what was seen: Ok, or why the new version is bad.
 pub fn verdict(
-    master_up: bool,
+    roles: Result<(), &str>,
     says: &str,
     expected: &str,
     before: &[String],
@@ -66,8 +66,8 @@ pub fn verdict(
             expected.trim()
         ));
     }
-    if !master_up {
-        return Err("runyard-master did not come up".into());
+    if let Err(down) = roles {
+        return Err(format!("{down} did not come up"));
     }
     let Some(after) = after else {
         return Err("doctor gave no answer".into());
@@ -123,19 +123,36 @@ fn doctor_failures(program: &Path) -> Option<Vec<String>> {
     failures(&o.stdout)
 }
 
-/// Is runyard-master active, within `secs`?
-fn master_up(secs: u64) -> bool {
+/// Are the resident roles active (runyard-master, and each other enabled role: runyard-observe,
+/// runyard-scout), within `secs`? Err names the ones that are not.
+fn roles_up(secs: u64) -> Result<(), String> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     loop {
-        if sys::capture("systemctl", &["is-active", "-q", "runyard-master.service"]).ok {
-            return true;
+        let down: Vec<&str> = ROLES
+            .iter()
+            .copied()
+            .filter(|u| {
+                (*u == "runyard-master.service"
+                    || sys::capture("systemctl", &["is-enabled", u]).stdout.trim() == "enabled")
+                    && !sys::capture("systemctl", &["is-active", "-q", u]).ok
+            })
+            .collect();
+        if down.is_empty() {
+            return Ok(());
         }
         if std::time::Instant::now() >= until || crate::host::interrupted().is_some() {
-            return false;
+            return Err(down.join(", "));
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }
+
+/// The resident roles a host needs running after an update.
+const ROLES: [&str; 3] = [
+    "runyard-master.service",
+    "runyard-observe.service",
+    "runyard-scout.service",
+];
 
 /// How long the bootstrap options let the drain wait (`--drain-timeout N`; else an hour).
 pub fn job_wait_of(args: &[String]) -> u64 {
@@ -204,7 +221,8 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
     let says = sys::capture(&in_use.to_string_lossy(), &["--version"]).stdout;
     // the wrong program in use needs no further look
     let same = says.trim() == expected.trim();
-    let up = same && master_up(90);
+    let roles = if same { roles_up(90) } else { Ok(()) };
+    let up = same && roles.is_ok();
     // doctor right after a start can see a runner still starting: the better of three looks
     let mut after: Option<Vec<String>> = None;
     for i in 0..(if up { 3 } else { 0 }) {
@@ -221,7 +239,13 @@ pub fn main(new: &str, token: &str, args: &[String]) -> i32 {
             break;
         }
     }
-    match verdict(up, &says, &expected, &before, after.as_deref()) {
+    match verdict(
+        roles.as_ref().map(|_| ()).map_err(String::as_str),
+        &says,
+        &expected,
+        &before,
+        after.as_deref(),
+    ) {
         Ok(()) => {
             say(&format!("{NAME}: ✓ {token} works here"));
             super::channel::record(
@@ -291,10 +315,10 @@ mod tests {
     fn a_version_is_bad_when_the_host_is_worse_after_the_switch() {
         let v = "runyard 0.22.0 (abc1234)";
         let old = vec!["clock  off".to_string()];
-        assert!(verdict(true, v, v, &old, Some(&old)).is_ok());
-        assert!(verdict(true, v, v, &old, Some(&[])).is_ok());
+        assert!(verdict(Ok(()), v, v, &old, Some(&old)).is_ok());
+        assert!(verdict(Ok(()), v, v, &old, Some(&[])).is_ok());
         let e = verdict(
-            true,
+            Ok(()),
             v,
             v,
             &old,
@@ -308,13 +332,13 @@ mod tests {
             "{e}"
         );
         assert!(
-            verdict(false, v, v, &old, Some(&old))
+            verdict(Err("runyard-observe.service"), v, v, &old, Some(&old))
                 .unwrap_err()
-                .contains("runyard-master")
+                .contains("runyard-observe.service did not come up")
         );
-        assert!(verdict(true, "runyard 0.21.0 (def5678)", v, &old, Some(&old)).is_err());
+        assert!(verdict(Ok(()), "runyard 0.21.0 (def5678)", v, &old, Some(&old)).is_err());
         assert!(
-            verdict(true, v, v, &old, None)
+            verdict(Ok(()), v, v, &old, None)
                 .unwrap_err()
                 .contains("no answer")
         );

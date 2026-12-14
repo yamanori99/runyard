@@ -82,7 +82,8 @@ pub fn json(host_name: &str, checks: &[Check]) -> serde_json::Value {
     })
 }
 
-/// One line per check in a fixed format: what runyard-update of 0.21 and before reads.
+/// One line per check in a fixed format: what runyard-update reads after an update (that of an
+/// older version too), so its format stays.
 pub fn print_plain(checks: &[Check]) {
     let width = checks.iter().map(|x| x.name.len()).max().unwrap_or(0);
     for x in checks {
@@ -140,6 +141,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.extend(check_os_update(host, &conf));
     out.push(check_inventory(host, &conf));
     out.push(check_master(host, &conf));
+    out.push(check_roles(host));
     out.push(check_auto_upgrades(host));
     out.push(check_unit_active("runyard-cleanup.timer", "cleanup timer"));
     out.push(check_unit_active("runyard-clock.timer", "clock timer"));
@@ -498,6 +500,83 @@ fn check_settings(conf: &sys::Conf) -> Check {
             ),
         )
     }
+}
+
+/// The resident roles: each that is enabled must run, and runyard-observe's look must be fresh
+/// (runyard-master gives no seat on an older one). A role that does not run is a failure, so
+/// that the check after an update takes the update back (runyard-wreck restarts a role that
+/// stopped once; one that cannot run stays down).
+fn check_roles(host: &Host) -> Check {
+    let name = "roles";
+    let mut down = vec![];
+    let mut running = vec![];
+    for unit in [
+        "runyard-master.service",
+        "runyard-observe.service",
+        "runyard-scout.service",
+    ] {
+        let enabled = sys::capture("systemctl", &["is-enabled", unit]);
+        if enabled.stdout.trim() != "enabled" {
+            continue;
+        }
+        let state = sys::capture("systemctl", &["is-active", unit]).stdout;
+        match state.trim() {
+            "active" => running.push(unit.trim_end_matches(".service")),
+            s => down.push(format!(
+                "{unit} is {}",
+                if s.is_empty() { "unknown" } else { s }
+            )),
+        }
+    }
+    if !down.is_empty() {
+        return c(
+            Level::Fail,
+            name,
+            format!(
+                "{}; no runner gets a seat without them (journalctl -u <unit> says why)",
+                down.join(", ")
+            ),
+        );
+    }
+    if running.is_empty() {
+        return c(
+            Level::Skip,
+            name,
+            "no resident role is enabled on this host",
+        );
+    }
+    if running.contains(&"runyard-observe") {
+        let look = host.p(crate::host::master::seats::dir().join("observation.json"));
+        let age = fs::metadata(&look)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|d| d.as_secs());
+        match age {
+            Some(a) if a <= 30 => {}
+            Some(a) => {
+                return c(
+                    Level::Fail,
+                    name,
+                    format!(
+                        "runyard-observe runs but its last look ({}) is {a} s old; runyard-master gives no seat on a look older than 10 s",
+                        look.display()
+                    ),
+                );
+            }
+            None => {
+                return c(
+                    Level::Fail,
+                    name,
+                    format!(
+                        "runyard-observe runs but has written no look ({}); runyard-master gives no seat without one",
+                        look.display()
+                    ),
+                );
+            }
+        }
+    }
+    c(Level::Ok, name, format!("{} running", running.join(", ")))
 }
 
 /// Seats: runners beyond the job limit stay on standby (ExecCondition `host seat-check`), and

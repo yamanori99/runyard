@@ -6,7 +6,16 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Upgrade
+
+- Your declaration: replace each `[[repo]]` table by the repository in `serve` (`[defaults] serve = ["owner/repo", ...]`, or a host's own `serve`); `labels` and `runs-on` of a repository go in `[repos."owner/repo"]`. `sync` stops on `[[repo]]` and writes out the lines to put in its place.
+- The declaration file is `runyard.toml` (was `fleet.toml`, read until 0.23) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`). `sync --follow` is `sync --watch`; `sync --apply` is gone.
+- Scripts that read `status --json`: the list is `runners` (was `instances`), a runner's name `name` (was `instance`), the seats `seats` (was `job_slots`).
+- Hosts get two new resident processes, runyard-scout and runyard-observe; `doctor` fails when one is not running, and an update that leaves one down is taken back.
+
 ### Changed
+
+- `doctor` checks that runyard-master, runyard-observe and runyard-scout run and that runyard-observe's look is fresh (a failure each); after an update, the host waits for all of them before it checks it, and takes the update back when one does not come up (before: runyard-master only).
 
 - `sync` manages hosts from 0.20.0, the oldest a new version takes over (before: 0.8.0); an older host is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 are gone.
 - A release is named X.Y.Z everywhere: `update --release 0.21.1` (`v0.21.1` is still taken), and a declaration's `version = "v0.21.1"` is taken with a note to write `"0.21.1"`. `version = "dev@<commit>"` takes the commit's first 12 digits or more, as `update --dev <commit>` does.
@@ -14,7 +23,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - The help names the exit codes (0 done, 1 found wrong, 2 could not run, 3 not now), and says what `--host` means for `sync`.
 - Breaking: the declaration is `runyard.toml` (was `fleet.toml`) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`); the old names are read until 0.23, with a note. `sync --follow` is `sync --watch`, and `sync --apply` is gone (`sync` asks after the plan; `--yes` does not ask).
 - Breaking: `[[repo]]` tables are gone from the declaration: `serve` names the repositories of each host (`[defaults] serve` for the hosts without their own), and `[repos."owner/repo"]` sets `labels` and `runs-on`. A file with `[[repo]]` stops `sync` with the lines to write in its place.
-- Breaking: `status --json` names its list `runners` (was `instances`), a runner's name `name` (was `instance`) and the seats `seats` (was `job_slots`), and carries `"schema": 1`. New: `doctor --json` (`schema`, `host`, `version`, `checks`, `counts`). `doctor --plain` is kept, hidden, for the update of hosts from 0.21 and before.
+- Breaking: `status --json` names its list `runners` (was `instances`), a runner's name `name` (was `instance`) and the seats `seats` (was `job_slots`), and carries `"schema": 1`. New: `doctor --json` (`schema`, `host`, `version`, `checks`, `counts`). `doctor --plain` is kept, hidden: runyard-update reads it after an update.
 - A new resident process, runyard-scout, asks GitHub and checks the network; runyard-master no longer reads a token and uses scout's answers only while they are fresh (demand 90 s, network 15 minutes), else seats by turns and runners offline.
 - A new resident process, runyard-observe, looks at the runners' jobs, memory, CPU and disk and keeps what each job used; runyard-master gives a seat only on a look at most 10 s old (else none, and status says why), and no longer reads the jobs itself to decide.
 - runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for (not reached, or its own error) keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
@@ -30,7 +39,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
-- The notes of a release begin with the command that installs it (`runyard update --release X.Y.Z`), and those of a development build with the one that installs that build: `runyard update --dev <commit>` (new: its first 12 digits or more). The 3 newest development builds are kept (before, only the newest).
+- The notes of a release begin with the commands that install it (`runyard update`, then `runyard sync`), and those of a development build with `runyard update --dev`. `runyard update --dev <commit>` (its first 12 digits or more) installs the build only if it is that commit's; only the newest development build is kept.
 - `sync` does all of it: when the configuration repository is only behind origin (nothing of its own), sync brings it forward (fast-forward) and says so; a newer runyard for this machine (on the line it is on: release or development) is planned first, installed after a yes (or with `--yes`), and the sync goes on with it.
 - When the default branch has a commit whose development build is still being made, `sync` and `update --dev` wait for it (at most 15 minutes; Ctrl-C uses the newest published one) and say so, instead of installing the build before it.
 - `sync --verbose` and `update --verbose` show what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.
@@ -39,6 +48,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- The newest development build was taken to be the first that GitHub lists, which is not always the newest (a build is made as a draft and published later); `update --dev`, `sync` and the hosts on `channel = "dev"` could take an older build, and dev.yml could delete the newest. The newest is now the highest version, and dev.yml keeps only the build it published.
+- `sync` said a host was as declared, with `✓ installed; it works here after the switch`, when the update had not switched the build in (a job ran past the wait, a step failed, the update was stopped); it now compares the host's version with the build it installed, and says `still <version>: <build> was not switched in`, with exit code 1.
 - `sync` showed the end of a line of a host's update output (or nothing of it), as it read the update's output from where an earlier update had ended.
 - An idle runner is not taken offline for 2 minutes after a job of its repository is queued, as GitHub may be handing the job to it; before, only a runner that had come online or finished a job in the last 2 minutes was kept.
 - `sync` no longer says twice where a host's update runs, and names the build it installs as a person reads it (`dev build 5426755 over runyard 0.22.0-DEV.1 (dad2e1a, dev build)`).

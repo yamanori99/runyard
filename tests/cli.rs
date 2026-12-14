@@ -280,6 +280,65 @@ fn status_json() {
 }
 
 #[test]
+fn doctor_fails_when_a_resident_role_is_down_or_its_look_is_old() {
+    let f = Fake::new("doctor-roles");
+    f.host();
+    let roles = |f: &Fake| {
+        let (_, out, err) = f.run(&["--root", &root_arg(f), "doctor", "--json", "--offline"]);
+        let v: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+        let c = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "roles")
+            .cloned()
+            .unwrap();
+        (
+            c["level"].as_str().unwrap().to_string(),
+            c["detail"].as_str().unwrap().to_string(),
+        )
+    };
+    // runyard-scout does not run
+    f.tool(
+        "systemctl",
+        r#"case "$1" in
+  show) printf 'ActiveState=active\nSubState=running\n' ;;
+  is-enabled) echo enabled ;;
+  is-active) case "$2" in runyard-scout.service) echo failed ;; *) echo active ;; esac ;;
+esac"#,
+    );
+    let (level, detail) = roles(&f);
+    assert_eq!(level, "fail", "{detail}");
+    assert!(
+        detail.contains("runyard-scout.service is failed"),
+        "{detail}"
+    );
+    // all run, but runyard-observe has written no look
+    f.tool(
+        "systemctl",
+        r#"case "$1" in
+  show) printf 'ActiveState=active\nSubState=running\n' ;;
+  is-enabled) echo enabled ;;
+  is-active) echo active ;;
+esac"#,
+    );
+    let (level, detail) = roles(&f);
+    assert_eq!(level, "fail", "{detail}");
+    assert!(detail.contains("has written no look"), "{detail}");
+    // a fresh look
+    let seats = f.root().join("run/runyard-seats");
+    fs::create_dir_all(&seats).unwrap();
+    fs::write(seats.join("observation.json"), "{}").unwrap();
+    let (level, detail) = roles(&f);
+    assert_eq!(level, "ok", "{detail}");
+    assert!(
+        detail.contains("runyard-master, runyard-observe, runyard-scout running"),
+        "{detail}"
+    );
+}
+
+#[test]
 fn doctor_json_has_a_schema_the_checks_and_their_counts() {
     let f = Fake::new("doctor-json");
     f.host();
@@ -1608,6 +1667,7 @@ fn fake_sync(f: &Fake, state: &str) {
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
   *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
+  *" runyard --version") cat "$FAKE_DIR/after" 2>/dev/null || exit 1 ;;
   *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
   *RUNYARD-FETCH*|*"set -eu"*) echo "RUNYARD-FETCH already at abc"; echo "RUNYARD-STATE a b" ;;
   *"cat > "*) cat > /dev/null ;;
@@ -1818,6 +1878,43 @@ fn head() -> String {
 }
 
 #[test]
+fn a_host_left_on_its_old_build_is_not_as_declared() {
+    // the install ended without switching (a job ran past the wait, a step failed, it was
+    // stopped): whatever the host said, its version says it
+    let f = Fake::new("sync-not-switched");
+    fake_sync(
+        &f,
+        &SYNC_STATE
+            .replace("runyard 0.8.0", "runyard 0.21.0-DEV.80")
+            .replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
+    );
+    f.published_dev();
+    let c = head();
+    fs::write(
+        f.dir.join("after"),
+        "runyard 0.21.0-DEV.80 (abcdef1, dev build)\n",
+    )
+    .unwrap();
+    f.write(
+        "runyard.toml",
+        &format!(
+            "[hosts.host-a]\nversion = \"dev@{c}\"\nconfig = {{ max-concurrent-jobs = 2 }}\nserve = [\"acme/BetaRun-dev\"]\n"
+        ),
+    );
+    let file = f.root().join("runyard.toml");
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.contains(&format!(
+            "host-a: still 0.21.0-DEV.80 (abcdef1): dev build {} was not switched in",
+            &c[..7]
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("as declared ("), "{out}");
+}
+
+#[test]
 fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     let f = Fake::new("sync-install");
     fake_sync(
@@ -1828,6 +1925,12 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     );
     f.published_dev();
     let c = head();
+    // the host runs the build after the update
+    fs::write(
+        f.dir.join("after"),
+        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+    )
+    .unwrap();
     f.write(
         "runyard.toml",
         &format!(
@@ -1877,6 +1980,7 @@ fn a_hosts_install_and_sync_said_as_events_are_laid_out_here() {
         r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
 case "$*" in
   *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
+  *" runyard --version") cat "$FAKE_DIR/after" 2>/dev/null || exit 1 ;;
   *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
   *"cat > "*) cat > /dev/null ;;
   *"host install"*)
@@ -1892,6 +1996,12 @@ exit 0"#,
     );
     f.published_dev();
     let c = head();
+    // the host runs the build after the update
+    fs::write(
+        f.dir.join("after"),
+        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+    )
+    .unwrap();
     f.write(
         "runyard.toml",
         &format!(
@@ -1959,6 +2069,12 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
     fake_sync(&f, &SYNC_STATE.replace("runyard 0.8.0", "runyard 0.20.0"));
     f.published_dev();
     let c = head();
+    // the host runs the build after the update
+    fs::write(
+        f.dir.join("after"),
+        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+    )
+    .unwrap();
     f.write(
         "runyard.toml",
         &format!("[hosts.host-a]\nversion = \"dev@{c}\"\nserve = [\"acme/BetaRun-dev\"]\n"),
