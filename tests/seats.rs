@@ -845,3 +845,13 @@ fn a_host_not_known_to_be_current_takes_no_job() {
     let r = s.gate("a-1");
     assert!(r.ok(), "{}", r.out);
 }
+
+#[test]
+fn a_host_below_the_minor_before_the_latest_release_takes_no_job() {
+    let s = S::new("floor");
+    s.s.set("var/follow/latest-release", "v99.5.0\n");
+    let r = s.gate("a-1");
+    assert!(!r.ok(), "{}", r.out);
+    assert!(r.out.contains("older than 99.4.0"), "{}", r.out);
+    assert_eq!(s.seated(), "");
+}
