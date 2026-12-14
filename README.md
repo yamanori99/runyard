@@ -46,7 +46,7 @@ Its aim is runners that a workflow written for `ubuntu-latest` can use unchanged
 
 You need Ubuntu Server machines that you reach with `ssh <host>` and may use `sudo` on, the GitHub CLI `gh` signed in on your workstation (Linux or macOS), and private repositories.
 
-1. Install runyard on your workstation (the latest release, checked against its `SHA256SUMS`):
+1. Install runyard on your workstation (the latest release, checked against its `SHA256SUMS` and its build provenance, which `gh` verifies):
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh

@@ -12,6 +12,10 @@
 #    release-* branch; after a patch X.Y.Z, the pull request that puts release-X.Y on
 #    X.Y.(Z+1)-DEV.
 #
+# The token of the App is never in a job that runs cargo (which runs the build scripts of every
+# dependency): a job without it makes the edits and hands them on as patches, and a job without
+# cargo applies them, pushes and opens the pull requests.
+#
 # Both act as the repository's GitHub App (variable RELEASE_APP_ID, secret
 # RELEASE_APP_PRIVATE_KEY; permissions Contents and Pull requests, read and write), not as
 # GITHUB_TOKEN: GitHub starts no workflow for what GITHUB_TOKEN pushes or opens, so the pull
@@ -32,39 +36,67 @@ concurrency:
 
 jobs:
   prepare:
-    name: open the release pull request
+    name: make the release's edits
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.edit.outputs.version }}
     steps:
-      - id: app
-        uses: actions/create-github-app-token@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
-      - uses: actions/checkout@v7
-        with:
-          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
           fetch-depth: 0   # with the tags: the last release is the newest tag
 
       - name: Rust of rust-toolchain.toml
         run: rustup toolchain install
 
       - name: Version, Cargo.lock and CHANGELOG.md
+        id: edit
         run: |
           set -euo pipefail
           version="$(cargo xtask release prepare | tail -n 1)"
-          echo "VERSION=${version}" >> "${GITHUB_ENV}"
           cargo metadata --locked --format-version 1 > /dev/null   # Cargo.lock still agrees
+          mkdir -p edits
+          git diff --binary > edits/release.patch
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-edits
+          path: edits/
+          retention-days: 1
+
+  open:
+    name: open the release pull request
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-edits
+          path: ${{ runner.temp }}/edits
+
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Commit and open the pull request
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SLUG: ${{ steps.app.outputs.app-slug }}
           BASE: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          EDITS: ${{ runner.temp }}/edits
         run: |
           set -euo pipefail
           repo="${GITHUB_REPOSITORY}"
@@ -77,9 +109,10 @@ jobs:
           id="$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)"
           git config user.name "${SLUG}[bot]"
           git config user.email "${id}+${SLUG}[bot]@users.noreply.github.com"
+          git apply --index "${EDITS}/release.patch"
           git switch -c "${branch}"
-          git commit -qam "Release ${VERSION}"
-          git push -q origin "${branch}"
+          git commit -qm "Release ${VERSION}"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" "${branch}"
           notes="$(awk -v h="## [${VERSION}]" 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md)"
           body="Sets the version to ${VERSION} and makes [Unreleased] its release notes:
           ${notes}
@@ -88,13 +121,15 @@ jobs:
           url="$(gh api "repos/${repo}/pulls" -f title="Release ${VERSION}" -f head="${branch}" -f base="${BASE}" -f body="${body}" --jq .html_url)"
           echo "release pull request: ${url}"
 
-  tag:
-    name: tag the release and start the next -DEV
+  release-commit:
+    name: is this a release commit?
     if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release ')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.what.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -121,9 +156,75 @@ jobs:
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
+  next-dev:
+    name: make the edits of the next -DEV
+    needs: release-commit
+    if: needs.release-commit.outputs.version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: The next -DEV of each branch
+        env:
+          VERSION: ${{ needs.release-commit.outputs.version }}
+          ON: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p edits
+          # edits/<n>.patch puts branch edits/<n>.base on edits/<n>.next, from this commit
+          n=0
+          edit() {
+            git switch -q --detach "${GITHUB_SHA}"
+            git reset -q --hard
+            local next
+            next="$(cargo xtask release next-dev "$2" | tail -n 1)"
+            cargo metadata --locked --format-version 1 > /dev/null
+            n=$((n + 1))
+            git diff --binary > "edits/${n}.patch"
+            echo "$1" > "edits/${n}.base"
+            echo "${next}" > "edits/${n}.next"
+          }
+          if [[ "${VERSION##*.}" == 0 ]]; then
+            edit main minor
+            edit "release-${VERSION%.*}" patch
+          else
+            edit "${ON}" patch
+          fi
+          git switch -q --detach "${GITHUB_SHA}"
+          git reset -q --hard
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-dev-edits
+          path: edits/
+          retention-days: 1
+
+  tag:
+    name: tag the release and start the next -DEV
+    needs: [release-commit, next-dev]
+    if: needs.release-commit.outputs.version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: next-dev-edits
+          path: ${{ runner.temp }}/edits
+
       - id: app
-        if: steps.what.outputs.version
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -131,54 +232,47 @@ jobs:
           permission-pull-requests: write
 
       - name: Tag (starts release.yml)
-        if: steps.what.outputs.version
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          VERSION: ${{ steps.what.outputs.version }}
+          VERSION: ${{ needs.release-commit.outputs.version }}
         run: gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/v${VERSION}" -f sha="${GITHUB_SHA}" --jq .ref
 
-      - name: Rust of rust-toolchain.toml
-        if: steps.what.outputs.version
-        run: rustup toolchain install
-
       - name: The next -DEV, and the branch of this minor version
-        if: steps.what.outputs.version
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SLUG: ${{ steps.app.outputs.app-slug }}
-          VERSION: ${{ steps.what.outputs.version }}
-          ON: ${{ github.ref_name }}
+          VERSION: ${{ needs.release-commit.outputs.version }}
+          EDITS: ${{ runner.temp }}/edits
         run: |
           set -euo pipefail
           repo="${GITHUB_REPOSITORY}"
           id="$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)"
           git config user.name "${SLUG}[bot]"
           git config user.email "${id}+${SLUG}[bot]@users.noreply.github.com"
-          # a pull request to $1 that puts it on the next $2 (minor or patch) -DEV
-          start() {
-            git switch -q --detach "${GITHUB_SHA}"
-            git reset -q --hard
-            local next
-            next="$(cargo xtask release next-dev "$2" | tail -n 1)"
-            cargo metadata --locked --format-version 1 > /dev/null
-            git switch -q -c "start-${next}"
-            git commit -qam "Start ${next}"
-            git push -q "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" "start-${next}"
-            gh api "repos/${repo}/pulls" -f title="Start ${next}" -f head="start-${next}" -f base="$1" \
-              -f body="Puts $1 on ${next} after v${VERSION} (AGENTS.md, \"Releases\")." --jq .html_url
-          }
           minor="${VERSION%.*}"
           if [[ "${VERSION##*.}" == 0 ]]; then
-            start main minor
-            # the branch of this minor version, for its patches; the older one goes
+            # the branch of this minor version, for its patches
             gh api "repos/${repo}/git/refs" -f ref="refs/heads/release-${minor}" -f sha="${GITHUB_SHA}" --jq .ref
-            start "release-${minor}" patch
+          fi
+          # a pull request for each edit: it puts its branch on the next -DEV
+          for patch in "${EDITS}"/*.patch; do
+            base="$(cat "${patch%.patch}.base")"
+            next="$(cat "${patch%.patch}.next")"
+            git switch -q --detach "${GITHUB_SHA}"
+            git reset -q --hard
+            git apply --index "${patch}"
+            git switch -q -c "start-${next}"
+            git commit -qm "Start ${next}"
+            git push -q "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" "start-${next}"
+            gh api "repos/${repo}/pulls" -f title="Start ${next}" -f head="start-${next}" -f base="${base}" \
+              -f body="Puts ${base} on ${next} after v${VERSION} (AGENTS.md, \"Releases\")." --jq .html_url
+          done
+          if [[ "${VERSION##*.}" == 0 ]]; then
+            # the older minor version's branch goes
             for old in $(gh api "repos/${repo}/git/matching-refs/heads/release-" --jq '.[].ref'); do
               if [[ "${old}" != "refs/heads/release-${minor}" ]]; then
                 gh api -X DELETE "repos/${repo}/git/${old}"
                 echo "deleted ${old}"
               fi
             done
-          else
-            start "${ON}" patch
           fi
