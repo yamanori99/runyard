@@ -2461,7 +2461,7 @@ fn start_host(
     };
     // laid out here when the host says it as events; a sudo prompt comes through as it is
     let status = if l.state.events && (install.is_empty() || l.state.install_events) {
-        let mut relay = crate::report::Relay::default();
+        let mut relay = crate::report::Relay::over_ssh();
         let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
         relay.end(rp);
         st
@@ -2492,7 +2492,7 @@ fn follow_sync(
         return Interactive::ssh(host, &cmd).status();
     }
     let cmd = format!("{} host sync-follow --events", s.program());
-    let mut relay = crate::report::Relay::default();
+    let mut relay = crate::report::Relay::over_ssh();
     let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
     relay.end(rp);
     Ok(st)
