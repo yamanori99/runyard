@@ -231,7 +231,12 @@ fn status_lists_instances_and_jobs() {
     let f = Fake::new("status");
     f.host();
     let (code, out, err) = f.run(&["--root", &root_arg(&f), "status", "--jobs", "5"]);
-    assert!(out.starts_with("host-a | runyard "), "{out}{err}");
+    // the heading: the host and its runyard (the separator follows the locale)
+    let head = out.lines().next().unwrap_or_default();
+    assert!(
+        head.starts_with("host-a ") && head.contains(" runyard "),
+        "{out}{err}"
+    );
     assert!(
         out.contains("memory: 14.3 GiB available of 19.1 GiB"),
         "{out}"
