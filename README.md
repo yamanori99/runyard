@@ -98,7 +98,7 @@ To make one public after all, take it off your hosts first: remove it from `runy
 ## Day to day
 
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
-- `runyard sync` is the one command that changes hosts: it shows a plan, asks once, and ends with one line that says whether everything is as declared and, if not, what to type next.
+- `runyard sync` is the one command that changes hosts: it shows a plan, asks once, and ends with one line that says whether everything is as declared and, if not, what to type next. A runyard you built yourself (`cargo build`) only shows the plan: it changes no host unless you pass `--allow-local-build`.
 - `runyard update` installs the latest release on your workstation, and nothing else. Each host follows its channel by itself in its nightly maintenance window, and `runyard sync` brings it to the build your declaration names.
 - While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
 - Exit codes: 0 done, or all is well; 1 something was found wrong (a `doctor` failure, a `sync` that ends with ✗); 2 the command could not run (its arguments, a file, SSH, GitHub); 3 not now: a runner was busy (`remove --idle-only`) or a person has to change something first (`host check-upgrade`).
