@@ -8,8 +8,9 @@
 # 2. When that pull request is merged (a push titled "Release X.Y.Z" whose Cargo.toml says
 #    X.Y.Z), `tag` creates the tag vX.Y.Z on that commit, which starts release.yml (the builds and
 #    the GitHub Release). After X.Y.0 it opens the pull request that puts main on X.(Y+1).0-DEV,
-#    creates release-X.Y at the tag with a pull request to X.Y.1-DEV, and deletes the older
-#    release-* branch; after a patch X.Y.Z, the pull request that puts release-X.Y on
+#    creates release-X.Y at the tag (once the checks that the ruleset of release-* requires have
+#    passed on that commit) with a pull request to X.Y.1-DEV, and deletes the older release-*
+#    branch; after a patch X.Y.Z, the pull request that puts release-X.Y on
 #    X.Y.(Z+1)-DEV.
 #
 # The token of the App is never in a job that runs cargo (which runs the build scripts of every
@@ -211,7 +212,10 @@ jobs:
     needs: [release-commit, next-dev]
     if: needs.release-commit.outputs.version
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,6 +240,52 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           VERSION: ${{ needs.release-commit.outputs.version }}
         run: gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/v${VERSION}" -f sha="${GITHUB_SHA}" --jq .ref
+
+      - name: Wait for the checks that the release branches require
+        # The ruleset of release-* refuses to create such a branch at a commit whose required
+        # checks have not passed yet, and the release commit's own checks are still running when
+        # the tag is made. The required checks are read from the ruleset, not listed here.
+        if: endsWith(needs.release-commit.outputs.version, '.0')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release-commit.outputs.version }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          minor="${VERSION%.*}"
+          mapfile -t required < <(gh api "repos/${repo}/rules/branches/release-${minor}" \
+            --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context')
+          if [[ "${#required[@]}" -eq 0 ]]; then
+            echo "no required checks for release-${minor}"
+            exit 0
+          fi
+          deadline=$((SECONDS + 1800))
+          while true; do
+            runs="$(gh api "repos/${repo}/commits/${GITHUB_SHA}/check-runs?per_page=100" --jq .check_runs)"
+            waiting=()
+            for name in "${required[@]}"; do
+              # the newest run of the check by that name
+              state="$(jq -r --arg n "${name}" \
+                '[.[] | select(.name == $n)] | sort_by(.id) | last | if . == null then "missing" else (.conclusion // "pending") end' <<<"${runs}")"
+              case "${state}" in
+                success) ;;
+                failure|cancelled|timed_out)
+                  echo "::error::the required check '${name}' ${state} on ${GITHUB_SHA}: release-${minor} is not created; create it by hand when the check passes"
+                  exit 1 ;;
+                *) waiting+=("${name} (${state})") ;;
+              esac
+            done
+            if [[ "${#waiting[@]}" -eq 0 ]]; then
+              echo "the required checks passed on ${GITHUB_SHA}"
+              break
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::still waiting after 30 minutes for: ${waiting[*]}: release-${minor} is not created; create it by hand when the checks pass"
+              exit 1
+            fi
+            echo "waiting for: ${waiting[*]}"
+            sleep 30
+          done
 
       - name: The next -DEV, and the branch of this minor version
         env:
