@@ -35,6 +35,24 @@ fn apt(args: &[&str]) -> Command {
     c
 }
 
+/// `apt-get install`; when it fails, the package lists are read again and it runs once more (up to
+/// three runs). An archive that replaces a package between the `update` and the `install` answers
+/// 404 for the version the lists name, and only fresh lists name the new one.
+fn apt_install(args: &[&str], s: &mut Step) -> Result<(), String> {
+    let mut last = Ok(());
+    for n in 1..=3 {
+        last = run_ok(&mut apt(args), s);
+        if last.is_ok() {
+            break;
+        }
+        if n < 3 {
+            s.note("apt could not install (its package lists may be older than the archive); reading the lists again, then trying once more");
+            retry(3, 10.0, s, || apt(&["update"]))?;
+        }
+    }
+    last
+}
+
 fn curl(args: &[&str]) -> Command {
     let mut c = Command::new("curl");
     c.args([
@@ -89,7 +107,7 @@ fn step_packages(s: &mut Step) -> Result<(), String> {
     retry(3, 10.0, s, || apt(&["update"]))?;
     let mut args = vec!["install", "-y", "--no-install-recommends"];
     args.extend(pkgs.iter().copied());
-    run_ok(&mut apt(&args), s)?;
+    apt_install(&args, s)?;
     run_ok(&mut cmd("git", &["lfs", "install", "--system"]), s)?;
     s.note(&format!("{} packages from host/packages.txt", pkgs.len()));
     Ok(())
@@ -142,7 +160,7 @@ fn step_gh(s: &mut Step) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     retry(3, 10.0, s, || apt(&["update"]))?;
-    run_ok(&mut apt(&["install", "-y", "gh"]), s)?;
+    apt_install(&["install", "-y", "gh"], s)?;
     let v = sys::capture("gh", &["--version"]);
     s.note(v.stdout.lines().next().unwrap_or("gh"));
     Ok(())
