@@ -64,6 +64,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- `sync` stops with nothing changed when it cannot tell whether a newer runyard is published for this machine, instead of going on as if there were none. It says when it cannot read a repository's README for the keep-private badge; a host says when its automatic update cannot read its own version, and when it uses the unit file built into the program because the release's copy cannot be read.
 - While `sync` or `update --dev` waits for the default branch's development build, Ctrl-C, the 15-minute limit and an unanswered GitHub now stop it with nothing changed, instead of going on with an older build.
 - `sync` and `update --dev` no longer take a build run that an earlier commit's checks started for the default branch's commit (it ends without building), and no longer take an unanswered GitHub request for a published build: they wait, try again, and say when GitHub does not answer.
 - A runner could lose a job it had just taken when runyard-master moved its seat to another repository: the listener acknowledges a job seconds before it says "Running job" and starts Runner.Worker, and the check before the stop looked only at those. The job ran no step, and GitHub ended it about 10 minutes later. A listener whose log acknowledged a job request in the last minute now counts as busy, and a job cut off by a stop is always recorded and warned of.
