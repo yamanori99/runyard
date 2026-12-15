@@ -62,7 +62,7 @@ GitHub announced a per-minute charge for self-hosted runners in private reposito
 
 ## Network
 
-Jobs reach the internet, not the LAN. The runner units carry systemd's IP access lists: private and shared (CGNAT) ranges, link-local, multicast and broadcast, and the host's own subnets are denied, and so are the ranges in `deny-networks` (for example a site's own network beyond its router; `doctor` names the first public address past the router that jobs reach, and `sync` suggests the line to declare). `allow-networks` opens a range on the LAN, each with its reason. Jobs see neither the system bus nor Avahi's socket.
+Jobs reach the internet, not the LAN. The runner units carry systemd's IP access lists: private and shared (CGNAT) ranges, link-local, multicast and broadcast, and the host's own subnets are denied, and so are the ranges in `deny-networks` (for example a site's own network beyond its router; `doctor` names the first public address past the router that jobs reach, and `sync` suggests the line to declare; to find who holds that address, `sync` on your workstation (never a host) asks rdap.org, which passes the address to the registry, and keeps the answer for 30 days in `~/.cache/runyard/rdap`). `allow-networks` opens a range on the LAN, each with its reason. Jobs see neither the system bus nor Avahi's socket.
 
 `runyard-probe` (as root, after boot and every 10 minutes) writes the lists and tries them in a unit of its own; until a check has passed since boot, no runner goes online. A list that does not hold keeps every runner offline (fail closed).
 
