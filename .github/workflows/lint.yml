@@ -115,14 +115,15 @@ jobs:
         run: cargo test --locked --workspace
 
   # How much of the program the tests run (cargo llvm-cov), in the run's summary. Not a required
-  # check, and nothing is sent anywhere. The hosts' real systemd (cargo xtask systemd-test) is
-  # not counted.
+  # check, and nothing is sent anywhere. On a push to main the real-systemd test (cargo xtask
+  # systemd-test, about 10 min) is counted too, and that sum is the README's badge; a pull
+  # request counts cargo test only.
   coverage:
     name: coverage (in the run's summary)
     needs: changes
     if: needs.changes.outputs.program == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,12 +138,28 @@ jobs:
         run: cargo install --locked cargo-llvm-cov --version 0.9.4
 
       - name: Tests with coverage
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: cargo llvm-cov --locked --workspace --summary-only | tee "${RUNNER_TEMP}/coverage.txt"
 
+      # docs/development.md, Coverage: the lines runyard runs in the container count with those
+      # of cargo test. A failing test fails the job, and the badge keeps its last value.
+      - name: Tests and the real-systemd test with coverage
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source <(cargo llvm-cov show-env --sh)
+          cargo llvm-cov clean --workspace
+          cargo test --locked --workspace
+          cargo xtask systemd-test
+          cargo llvm-cov report --summary-only --ignore-filename-regex '(xtask|testkit)/' | tee "${RUNNER_TEMP}/coverage.txt"
+
       - name: Summary
+        env:
+          SYSTEMD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'yes' || '' }}
         run: |
           {
-            echo "## Coverage (cargo llvm-cov)"
+            echo "## Coverage (cargo llvm-cov${SYSTEMD:+, with the real-systemd test})"
             echo
             grep '^TOTAL' "${RUNNER_TEMP}/coverage.txt" \
               | awk '{ print "Lines " $10 ", functions " $7 ", regions " $4 }'
