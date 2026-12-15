@@ -106,6 +106,29 @@ impl Paths {
         }
     }
 
+    /// Every path below `d`, for unit tests.
+    #[cfg(test)]
+    pub fn under(d: &std::path::Path) -> Paths {
+        let var_lib = d.join("var/lib/runyard");
+        Paths {
+            opt: d.join("opt/runyard"),
+            systemd_dir: d.join("etc/systemd/system"),
+            records: d.join("etc/runyard/instances"),
+            conf: d.join("etc/runyard/runyard.conf"),
+            drain_dir: var_lib.join("maintenance"),
+            legacy_dir: d.join("run/runyard"),
+            lock: d.join("run/runyard-bootstrap.pid"),
+            log_dir: d.join("var/log/runyard"),
+            update_out: d.join("var/log/runyard/update.out"),
+            update_result: var_lib.join("update-result"),
+            usr_bin: d.join("usr/local/bin/runyard"),
+            reboot_required: d.join("var/run/reboot-required"),
+            master_lock: d.join("run/runyard-balance.lock"),
+            os_dir: var_lib.join("os-update"),
+            var_lib,
+        }
+    }
+
     /// The program the hooks, timers and the CLI run: the copy in the release in use.
     pub fn current_bin(&self) -> PathBuf {
         self.opt.join("current/bin/runyard")

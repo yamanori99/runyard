@@ -205,3 +205,67 @@ pub fn cleanup() -> i32 {
     out.line("done");
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("runyard-timers-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_lock_is_taken_once_and_released_by_its_holder() {
+        let d = scratch("taken");
+        let p = Paths::under(&d);
+        let l = take_lock(&p).unwrap();
+        // the lock names this process (a test binary, not runyard): not counted as held by
+        // runyard, so lock_holder answers None and a second take succeeds by taking it over
+        let me = fs::read_to_string(&p.lock).unwrap();
+        assert!(me.starts_with(&format!("{} ", std::process::id())));
+        drop(l);
+        assert!(!p.lock.exists(), "the holder removes the lock when done");
+    }
+
+    #[test]
+    fn a_lock_left_by_a_process_that_is_gone_is_taken_over() {
+        let d = scratch("gone");
+        let p = Paths::under(&d);
+        fs::create_dir_all(p.lock.parent().unwrap()).unwrap();
+        // a PID that cannot be a live process
+        fs::write(&p.lock, "4294967 1\n").unwrap();
+        assert_eq!(lock_holder(&p), None);
+        let l = take_lock(&p).unwrap();
+        assert!(
+            fs::read_to_string(&p.lock)
+                .unwrap()
+                .starts_with(&std::process::id().to_string())
+        );
+        drop(l);
+        assert!(!p.lock.exists());
+    }
+
+    #[test]
+    fn a_lock_taken_over_by_another_is_not_removed_by_the_first() {
+        let d = scratch("other");
+        let p = Paths::under(&d);
+        let l = take_lock(&p).unwrap();
+        fs::write(&p.lock, "4294967 1\n").unwrap();
+        drop(l);
+        assert_eq!(fs::read_to_string(&p.lock).unwrap(), "4294967 1\n");
+    }
+
+    #[test]
+    fn a_garbled_lock_names_no_holder() {
+        let d = scratch("garbled");
+        let p = Paths::under(&d);
+        fs::create_dir_all(p.lock.parent().unwrap()).unwrap();
+        for t in ["", "x y", "\n"] {
+            fs::write(&p.lock, t).unwrap();
+            assert_eq!(lock_holder(&p), None, "{t:?}");
+        }
+    }
+}
