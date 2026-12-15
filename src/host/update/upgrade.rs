@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn known_valid_settings_need_nothing() {
         let r = check(
-            Some(&v("0.21.0")),
-            &v("0.22.0"),
+            Some(&v("0.22.0")),
+            &v("0.23.0"),
             "# comment\n\nRUNYARD_ROOT=/opt/runyard\nRUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_CHANNEL=dev\n",
         );
         assert!(r.clear(), "{r:?}");
@@ -277,8 +277,8 @@ mod tests {
     #[test]
     fn a_retired_setting_is_removed_by_the_update() {
         let r = check(
-            Some(&v("0.21.0")),
-            &v("0.22.0"),
+            Some(&v("0.22.0")),
+            &v("0.23.0"),
             "RUNYARD_SLOT_WAIT_SECONDS=60\n",
         );
         assert!(r.clear());
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn a_renamed_setting_is_renamed_by_the_update() {
-        let r = check(Some(&v("0.21.0")), &v("0.22.0"), "RUNYARD_FOLLOW=dev\n");
+        let r = check(Some(&v("0.22.0")), &v("0.23.0"), "RUNYARD_FOLLOW=dev\n");
         assert!(r.clear(), "{r:?}");
         assert!(
             r.auto
@@ -302,15 +302,15 @@ mod tests {
             "{r:?}"
         );
         // with a value the new name does not take, a person changes it first
-        let r = check(Some(&v("0.21.0")), &v("0.22.0"), "RUNYARD_FOLLOW=nightly\n");
+        let r = check(Some(&v("0.22.0")), &v("0.23.0"), "RUNYARD_FOLLOW=nightly\n");
         assert!(!r.clear(), "{r:?}");
     }
 
     #[test]
     fn a_value_the_new_version_does_not_take_needs_a_person() {
         let r = check(
-            Some(&v("0.21.0")),
-            &v("0.22.0"),
+            Some(&v("0.22.0")),
+            &v("0.23.0"),
             "RUNYARD_CHANNEL=nightly\n",
         );
         assert!(!r.clear());
@@ -324,8 +324,8 @@ mod tests {
     #[test]
     fn what_this_version_cannot_classify_blocks_the_update() {
         let r = check(
-            Some(&v("0.21.0")),
-            &v("0.22.0"),
+            Some(&v("0.22.0")),
+            &v("0.23.0"),
             "RUNYARD_SOMETHING=1\nnonsense\n",
         );
         assert!(!r.clear());
@@ -348,12 +348,12 @@ mod tests {
 
     #[test]
     fn a_host_too_old_to_take_over_needs_a_person() {
-        let r = check(Some(&v("0.20.0")), &v("0.22.0"), "");
+        let r = check(Some(&v("0.21.0")), &v("0.23.0"), "");
         assert!(!r.clear());
         assert!(r.blockers().contains("install it again"));
-        assert!(check(Some(&v("0.21.0")), &v("0.22.0"), "").clear());
+        assert!(check(Some(&v("0.22.0")), &v("0.23.0"), "").clear());
         // nothing installed yet: nothing to take over
-        assert!(check(None, &v("0.22.0"), "").clear());
+        assert!(check(None, &v("0.23.0"), "").clear());
     }
 
     #[test]
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn the_report_survives_json() {
-        let r = check(Some(&v("0.21.0")), &v("0.22.0"), "RUNYARD_X=1\n");
+        let r = check(Some(&v("0.22.0")), &v("0.23.0"), "RUNYARD_X=1\n");
         let s = serde_json::to_string(&r).unwrap_or_default();
         let back: Report = serde_json::from_str(&s).unwrap_or_default();
         assert_eq!(back, r);
