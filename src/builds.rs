@@ -248,13 +248,17 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
         })
         .filter_map(|r| time_of(r, "updated_at"))
         .max();
+    // A build run skipped as a whole is one that an earlier commit's Lint started after the
+    // branch had moved on (dev.yml): not this commit's either.
     let runs: Vec<&serde_json::Value> = runs
         .into_iter()
         .filter(|r| {
-            let earlier = r.get("name").and_then(|n| n.as_str()) == Some("Development build")
-                && r.get("conclusion").and_then(|c| c.as_str()) == Some("success")
+            let build = r.get("name").and_then(|n| n.as_str()) == Some("Development build");
+            let ended = r.get("conclusion").and_then(|c| c.as_str());
+            let earlier = build
+                && ended == Some("success")
                 && matches!((time_of(r, "created_at"), passed_at), (Some(c), Some(p)) if c < p);
-            !earlier
+            !(earlier || (build && ended == Some("skipped")))
         })
         .collect();
     let commit = head.to_string();
@@ -1122,6 +1126,18 @@ mod tests {
             "{:?}",
             main_dev_of(head, &runs, "dev-3f547efa2b75", now)
         );
+        // the same run, skipped as a whole (dev.yml since it no longer starts for another
+        // commit): not B's build either
+        let skipped = serde_json::json!({ "workflow_runs": [
+            { "name": "Development build", "status": "completed", "conclusion": "skipped",
+              "created_at": "1970-01-12T13:46:00Z", "updated_at": "1970-01-12T13:46:01Z" },
+            { "name": "Lint", "status": "completed", "conclusion": "success",
+              "created_at": "1970-01-12T13:40:00Z", "updated_at": "1970-01-12T13:45:10Z" }
+        ]});
+        assert!(matches!(
+            main_dev_of(head, &skipped, "dev-3f547efa2b75", now),
+            MainDev::Pending { .. }
+        ));
         // a build run that B's own Lint started (after it ended) and that published nothing,
         // as for a release commit: no build comes
         let own = serde_json::json!({ "workflow_runs": [
