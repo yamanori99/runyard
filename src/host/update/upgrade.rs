@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 /// for X.Y.Z). Older hosts are installed again (runners removed, the old installation deleted); no
 /// older minor gets fixes. `cargo xtask release next-dev minor` raises it with the version, and a
 /// test holds it there.
-pub const OLDEST_FROM: (u64, u64, u64) = (0, 21, 0);
+pub const OLDEST_FROM: (u64, u64, u64) = (0, 22, 0);
 
 /// One thing that differs between the versions on this host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
