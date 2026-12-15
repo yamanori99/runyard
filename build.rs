@@ -44,8 +44,12 @@ fn main() {
     } else {
         "commit unknown"
     };
-    // A release build: made by the release workflow (RUNYARD_RELEASE_BUILD=1) from the commit of
-    // the tag v<version>. Every other build is a development build and says so.
+    // Where the build comes from, which `--version` and sync always show:
+    // - release: made by the release workflow (RUNYARD_RELEASE_BUILD=1) from the commit of the
+    //   tag v<version>;
+    // - dev: made by the development build workflow (RUNYARD_DEV_BUILD=1), published and checked
+    //   like a release;
+    // - local: anything else, such as `cargo install` or `cargo build` in a checkout.
     let tagged = Command::new("git")
         .args(["-c", "safe.directory=*", "tag", "--points-at", "HEAD"])
         .current_dir(&dir)
@@ -58,11 +62,17 @@ fn main() {
                 .any(|t| t.trim() == format!("v{version}"))
         });
     let release = std::env::var("RUNYARD_RELEASE_BUILD").is_ok_and(|v| v == "1") && tagged;
+    let dev = std::env::var("RUNYARD_DEV_BUILD").is_ok_and(|v| v == "1");
     println!("cargo:rerun-if-env-changed=RUNYARD_RELEASE_BUILD");
-    println!(
-        "cargo:rustc-env=RUNYARD_CHANNEL={}",
-        if release { "release" } else { "dev" }
-    );
+    println!("cargo:rerun-if-env-changed=RUNYARD_DEV_BUILD");
+    let channel = if release {
+        "release"
+    } else if dev {
+        "dev"
+    } else {
+        "local"
+    };
+    println!("cargo:rustc-env=RUNYARD_CHANNEL={channel}");
     if release {
         println!("cargo:rustc-env=RUNYARD_VERSION_LONG={version} ({short})");
     } else {
@@ -73,7 +83,8 @@ fn main() {
             Some(n) if version.ends_with("-DEV") => format!("{version}.{n}"),
             _ => version.clone(),
         };
-        println!("cargo:rustc-env=RUNYARD_VERSION_LONG={shown} ({short}, dev build)");
+        let what = if dev { "dev build" } else { "built locally" };
+        println!("cargo:rustc-env=RUNYARD_VERSION_LONG={shown} ({short}, {what})");
     }
     // Rebuild when the commit changes (the checkout's .git, wherever the manifest is in it).
     let git_dir = Command::new("git")

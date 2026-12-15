@@ -23,6 +23,21 @@ pub fn is_release_build() -> bool {
     env!("RUNYARD_CHANNEL") == "release"
 }
 
+/// Whether this program was built here (`cargo install`, `cargo build`) and not by the release or
+/// the development build workflow: nothing checked it, and it may hold changes of a checkout.
+pub fn is_local_build() -> bool {
+    env!("RUNYARD_CHANNEL") == "local"
+}
+
+/// Where this program comes from, in words: a release, a development build, or built locally.
+pub fn origin() -> &'static str {
+    match env!("RUNYARD_CHANNEL") {
+        "release" => "release",
+        "dev" => "development build (checked, from GitHub)",
+        _ => "built locally (not a published build)",
+    }
+}
+
 /// The tag of this program's version: v<version>.
 pub fn own_tag() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))

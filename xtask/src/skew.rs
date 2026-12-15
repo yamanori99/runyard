@@ -266,7 +266,12 @@ fn scenario(
     )
     .map_err(|e| format!("{}: {e}", fleet.display()))?;
     let file = fleet.to_string_lossy().to_string();
-    let (ok, out) = cli(work, new, &["sync", "--file", &file, "--yes"], true)?;
+    let (ok, out) = cli(
+        work,
+        new,
+        &["sync", "--file", &file, "--yes", "--allow-local-build"],
+        true,
+    )?;
     print!("{out}");
     if !ok {
         return Err(format!(
@@ -297,7 +302,12 @@ fn scenario(
     }
     println!("  ok  the sync says the host runs {new_version}, an update forward");
 
-    let (ok, out) = cli(work, new, &["sync", "--file", &file, "--yes"], true)?;
+    let (ok, out) = cli(
+        work,
+        new,
+        &["sync", "--file", &file, "--yes", "--allow-local-build"],
+        true,
+    )?;
     print!("{out}");
     if !ok || !out.contains("everything is as declared") {
         return Err("a second sync did not find everything as declared (above)".into());
