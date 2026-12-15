@@ -190,6 +190,8 @@ pub enum MainDev {
     Pending { commit: String, since: u64 },
     /// They ended without one: its commit, and how (`Lint failed`, `its build was cancelled`).
     NotMade { commit: String, why: String },
+    /// GitHub did not answer: the commit if it said that much, and what went wrong.
+    Unknown { commit: Option<String>, why: String },
 }
 
 /// [`MainDev`] from the default branch's newest commit and the workflow runs of that commit
@@ -212,6 +214,27 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
                 .collect()
         })
         .unwrap_or_default();
+    // A build run that an earlier commit's Lint started (it ended after this commit reached the
+    // branch) is listed under this commit too: it runs here, sees that CI passed the other
+    // commit, and ends in success without building (dev.yml). Such a run began before this
+    // commit's own Lint passed; it says nothing of this commit's build.
+    let passed_at = runs
+        .iter()
+        .filter(|r| {
+            r.get("name").and_then(|n| n.as_str()) == Some("Lint")
+                && r.get("conclusion").and_then(|c| c.as_str()) == Some("success")
+        })
+        .filter_map(|r| time_of(r, "updated_at"))
+        .max();
+    let runs: Vec<&serde_json::Value> = runs
+        .into_iter()
+        .filter(|r| {
+            let earlier = r.get("name").and_then(|n| n.as_str()) == Some("Development build")
+                && r.get("conclusion").and_then(|c| c.as_str()) == Some("success")
+                && matches!((time_of(r, "created_at"), passed_at), (Some(c), Some(p)) if c < p);
+            !earlier
+        })
+        .collect();
     let commit = head.to_string();
     // a cancelled run (a job that found no machine in time) is likely run again: wait for it
     let running = runs
@@ -220,14 +243,7 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
             r.get("status").and_then(|s| s.as_str()) != Some("completed")
                 || r.get("conclusion").and_then(|c| c.as_str()) == Some("cancelled")
         })
-        .filter_map(|r| r.get("created_at").and_then(|c| c.as_str()))
-        // 2026-12-14T05:45:24Z
-        .filter_map(|c| {
-            crate::host::master::demand::parse_expiry(&format!(
-                "{} UTC",
-                c.trim_end_matches('Z').replacen('T', " ", 1)
-            ))
-        })
+        .filter_map(|r| time_of(r, "created_at"))
         .min();
     match running {
         Some(t) => MainDev::Pending {
@@ -252,6 +268,15 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
     }
 }
 
+/// A time of a workflow run (`2026-12-14T05:45:24Z`), in seconds since 1970.
+fn time_of(run: &serde_json::Value, field: &str) -> Option<i64> {
+    let t = run.get(field)?.as_str()?;
+    crate::host::master::demand::parse_expiry(&format!(
+        "{} UTC",
+        t.trim_end_matches('Z').replacen('T', " ", 1)
+    ))
+}
+
 /// How the runs of a commit ended without a development build, in words.
 fn why_not_made(runs: &[&serde_json::Value]) -> String {
     let ended = |name: &str| {
@@ -267,19 +292,38 @@ fn why_not_made(runs: &[&serde_json::Value]) -> String {
 }
 
 fn main_dev(published: &str) -> MainDev {
+    main_dev_with(published, &mut |p| api_json(p), crate::host::unix_now())
+}
+
+/// [`main_dev`] with GitHub's answers from `get` (a path below api.github.com).
+fn main_dev_with(
+    published: &str,
+    get: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
+    now: i64,
+) -> MainDev {
     let r = repo();
-    let Ok(head) = api_json(&format!("repos/{r}/commits/HEAD")) else {
-        return MainDev::Published;
+    let head = match get(&format!("repos/{r}/commits/HEAD")) {
+        Ok(h) => h,
+        Err(why) => return MainDev::Unknown { commit: None, why },
     };
     let Some(sha) = head.get("sha").and_then(|s| s.as_str()) else {
-        return MainDev::Published;
+        return MainDev::Unknown {
+            commit: None,
+            why: "GitHub's answer names no commit".into(),
+        };
     };
-    let Ok(runs) = api_json(&format!(
+    if dev_release_tag(sha) == published {
+        return MainDev::Published;
+    }
+    match get(&format!(
         "repos/{r}/actions/runs?head_sha={sha}&per_page=20"
-    )) else {
-        return MainDev::Published;
-    };
-    main_dev_of(sha, &runs, published, crate::host::unix_now())
+    )) {
+        Ok(runs) => main_dev_of(sha, &runs, published, now),
+        Err(why) => MainDev::Unknown {
+            commit: Some(sha.to_string()),
+            why,
+        },
+    }
 }
 
 /// When the default branch has a commit whose development build is still being made, wait for it
@@ -294,11 +338,18 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
     let start = std::time::Instant::now();
     let mut said = false;
     let mut waiting_for: String;
+    let mut unanswered = 0;
     let _guard = CtrlC::catch();
     loop {
         // a build published meanwhile is the newest now
-        let Ok((published, _)) = latest_dev() else {
-            return None;
+        let published = match latest_dev() {
+            Ok((p, _)) => p,
+            Err(e) => {
+                say(&format!(
+                    "cannot tell whether the default branch has a newer development build: {e}"
+                ));
+                return None;
+            }
         };
         let using = published
             .trim_start_matches("dev-")
@@ -319,7 +370,23 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
                 ));
                 return Some(format!("{} ({why})", short(&commit)));
             }
+            // a passing failure (a rate limit, the network) is tried again a few times
+            MainDev::Unknown { commit, why } => {
+                unanswered += 1;
+                if unanswered >= 3 {
+                    let at = commit.as_deref().map(short).unwrap_or("the default branch");
+                    say(&format!(
+                        "cannot tell whether {at} has its development build (GitHub: {why}); using {using}"
+                    ));
+                    return Some(format!("{at} (GitHub did not answer: {why})"));
+                }
+                waiting_for = commit
+                    .as_deref()
+                    .map(|c| short(c).to_string())
+                    .unwrap_or_else(|| "the default branch".into());
+            }
             MainDev::Pending { commit, since } => {
+                unanswered = 0;
                 waiting_for = short(&commit).to_string();
                 if !said {
                     said = true;
@@ -1000,6 +1067,92 @@ mod tests {
             main_dev_of(head, &runs(again), "dev-3f547efa2b75", now),
             MainDev::Pending { .. }
         ));
+    }
+
+    #[test]
+    fn a_build_run_that_an_earlier_commits_checks_started_is_not_this_commits() {
+        // A was pushed, then B; A's Lint ended after B reached the branch, so the build it
+        // started ran at B, saw that CI had passed A, and ended without building. GitHub lists
+        // that run under B. B's Lint has passed since; B's own build run is not there yet.
+        let head = "29925b571130aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let now = 1_000_000;
+        let runs = serde_json::json!({ "workflow_runs": [
+            { "name": "Development build", "status": "completed", "conclusion": "success",
+              "created_at": "1970-01-12T13:44:00Z", "updated_at": "1970-01-12T13:44:30Z" },
+            { "name": "Lint", "status": "completed", "conclusion": "success",
+              "created_at": "1970-01-12T13:40:00Z", "updated_at": "1970-01-12T13:45:10Z" }
+        ]});
+        assert!(
+            matches!(
+                main_dev_of(head, &runs, "dev-3f547efa2b75", now),
+                MainDev::Pending { .. }
+            ),
+            "{:?}",
+            main_dev_of(head, &runs, "dev-3f547efa2b75", now)
+        );
+        // a build run that B's own Lint started (after it ended) and that published nothing,
+        // as for a release commit: no build comes
+        let own = serde_json::json!({ "workflow_runs": [
+            { "name": "Development build", "status": "completed", "conclusion": "success",
+              "created_at": "1970-01-12T13:45:12Z", "updated_at": "1970-01-12T13:45:40Z" },
+            { "name": "Lint", "status": "completed", "conclusion": "success",
+              "created_at": "1970-01-12T13:40:00Z", "updated_at": "1970-01-12T13:45:10Z" }
+        ]});
+        assert_eq!(
+            main_dev_of(head, &own, "dev-3f547efa2b75", now),
+            MainDev::NotMade {
+                commit: head.into(),
+                why: "no build was made for it".into()
+            }
+        );
+    }
+
+    #[test]
+    fn what_github_did_not_answer_is_not_taken_for_a_published_build() {
+        let head = "29925b571130aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let now = 1_000_000;
+        // no answer for the branch's newest commit
+        let mut down = |_: &str| -> Result<serde_json::Value, String> { Err("HTTP 403".into()) };
+        assert_eq!(
+            main_dev_with("dev-3f547efa2b75", &mut down, now),
+            MainDev::Unknown {
+                commit: None,
+                why: "HTTP 403".into()
+            }
+        );
+        // an answer without a commit
+        let mut odd = |_: &str| -> Result<serde_json::Value, String> { Ok(serde_json::json!({})) };
+        assert!(matches!(
+            main_dev_with("dev-3f547efa2b75", &mut odd, now),
+            MainDev::Unknown { commit: None, .. }
+        ));
+        // the commit, but no answer for its runs
+        let mut half = |path: &str| -> Result<serde_json::Value, String> {
+            if path.contains("/commits/") {
+                Ok(serde_json::json!({ "sha": head }))
+            } else {
+                Err("HTTP 429".into())
+            }
+        };
+        assert_eq!(
+            main_dev_with("dev-3f547efa2b75", &mut half, now),
+            MainDev::Unknown {
+                commit: Some(head.into()),
+                why: "HTTP 429".into()
+            }
+        );
+        // its build is published: the runs are not needed
+        let mut done = |path: &str| -> Result<serde_json::Value, String> {
+            if path.contains("/commits/") {
+                Ok(serde_json::json!({ "sha": head }))
+            } else {
+                Err("not asked".into())
+            }
+        };
+        assert_eq!(
+            main_dev_with("dev-29925b571130", &mut done, now),
+            MainDev::Published
+        );
     }
 
     #[test]
