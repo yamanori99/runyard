@@ -41,6 +41,7 @@ const OPT_NAMES: &[&str] = &[
 
 /// The names this version keeps in /var/lib/runyard.
 const VAR_NAMES: &[&str] = &[
+    ".run-update.lock",
     "deregister",
     "follow",
     "frozen-single",
