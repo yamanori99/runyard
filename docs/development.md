@@ -45,7 +45,7 @@ What no test here covers: GitHub's real API (the stand-in follows the documented
 
 ### Coverage
 
-CI reports the lines that `cargo test` runs. Much of the host side runs only in the real-systemd test, so count it too:
+CI counts both on every push to main and makes the README badge from the sum (a pull request counts `cargo test` only). To count them here:
 
 ```sh
 source <(cargo llvm-cov show-env --sh)
