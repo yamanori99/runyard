@@ -6,83 +6,66 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-15
+
+This release closes a number of security findings, changes the shape of the declaration file, and makes `sync` stop instead of guessing. Read Upgrade first.
+
 ### Upgrade
 
-- Your declaration: replace each `[[repo]]` table by the repository in `serve` (`[defaults] serve = ["owner/repo", ...]`, or a host's own `serve`); `labels` and `runs-on` of a repository go in `[repos."owner/repo"]`. `sync` stops on `[[repo]]` and writes out the lines to put in its place.
-- The declaration file is `runyard.toml` (was `fleet.toml`, read until 0.23) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`). `sync --follow` is `sync --watch`; `sync --apply` is gone.
-- Scripts that read `status --json`: the list is `runners` (was `instances`), a runner's name `name` (was `instance`), the seats `seats` (was `job_slots`).
-- Hosts get two new resident processes, runyard-scout and runyard-observe; `doctor` fails when one is not running, and an update that leaves one down is taken back.
+- Hosts older than 0.21.0 are no longer taken over: `sync` stops before it changes them, and they are installed again with `runyard init --host`.
+- The declaration file is `runyard.toml` (was `fleet.toml`, still read until 0.23, with a note) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`). `sync --follow` is `sync --watch`; `sync --apply` is gone (`sync` asks after the plan, and `--yes` does not ask).
+- `[[repo]]` tables are gone. Name each host's repositories in `serve` (`[defaults] serve = ["owner/repo", ...]`, or a host's own `serve`), and set a repository's `labels` and `runs-on` in `[repos."owner/repo"]`. A file with `[[repo]]` stops `sync`, which prints the lines to write in its place.
+- Scripts that read `status --json`: the list is `runners` (was `instances`), a runner's name is `name` (was `instance`), the seats are `seats` (was `job_slots`); the output carries `"schema": 1`. `doctor --json` is new.
+- A host that is not kept up to date takes no job: see `stale-after-hours` below. A host on a runyard older than the minor before the latest release (for 0.22.0: 0.20 and older) takes none either; `doctor` says so and points to `runyard sync`.
+- On a host updated from 0.21, `doctor` may name `/var/lib/runyard/token-expiry` as placed by no release: it is left from before and nothing reads it. Remove it with `sudo rm -r /var/lib/runyard/token-expiry`.
+- Each host now runs three more processes, runyard-scout, runyard-observe and, as a timer, runyard-probe. `doctor` fails when one is not running, and an update that leaves one down is taken back.
 
-### Changed
+### Security
 
-- `sync --no-rdap` (or `RUNYARD_NO_RDAP=1`) does not ask rdap.org who holds the address past a host's router; no line to declare is suggested then.
-- `runyard --version` and the first lines of `sync` say where the program comes from: a release, a development build, or built locally. `sync` with a locally built runyard shows its plan and changes no host, unless `--allow-local-build` is given.
-- A host whose runyard is older than the minor before the latest release (for 0.22.0: 0.20.x or older) takes no job; `doctor` fails and points to `runyard sync`. Its channel keeps the latest release's tag when it looks. With `channel = "off"` this is not checked.
-- `doctor` names services a runner host does not need that run (ModemManager, multipathd, udisks2, upower, and snapd when no snap is installed), with the command that turns them off. runyard does not stop them; one declared in `expected-services` is not named.
-- A host takes no job unless its channel made sure within `stale-after-hours` (default 48; at least the days between its OS maintenance windows and one more) that it runs a current runyard, and the newest look did not find that it cannot take the newest release by itself. Otherwise `doctor` fails and `runyard sync` brings it up to date. With `channel = "off"` this is not checked.
-- Installing or updating a host fetches GitHub CLI's apt key every time, so that a new key replaces the old one; a key that cannot be fetched keeps the one in place.
-- When a served repository becomes public, its idle runners are stopped at once (also on a host without a limit on concurrent jobs) and their home and work area are emptied; `status` and `doctor` say so. `runyard sync` removes the runners.
-- Before each start of a runner, root puts it back to a clean state: its home keeps only the runner and an emptied work area, the shell init files come again from /etc/skel, and processes of its user outside the runner's unit are killed. The job-completed hook still cleans up after each job; a runner that cannot be cleaned does not start, and its journal says why.
-- runyard-scout runs as a user systemd makes for it (`DynamicUser=`), not root: it gets the read tokens as credentials, writes only `/run/runyard-scout` (where its answers and the tokens' expiry now are) and has no capabilities. The network check moved to a process of its own, runyard-probe (a timer, as root). `runyard token set` and `token remove` restart runyard-scout so that it sees the change.
-- CI checks the dependencies for known vulnerabilities, yanked versions, licenses and sources (`cargo deny`, `deny.toml`), on each change of them and weekly.
-- Jobs no longer see the system bus or Avahi's socket; they need neither.
-- `deny-networks` (CIDR:reason,...) keeps jobs off ranges besides the private ones, such as a site's network past its router. A host looks past its router every 6 hours; `doctor` names what jobs reach there, and `sync` looks up who holds it (RDAP, from your machine, kept 30 days) and suggests the line to declare.
-- A host installs a new build by itself as root: the build is checked in a directory of root's own, a delivered build is copied out of the admin user's home first and its provenance is verified again where the host has a read token, and nothing from the checkout in /opt/runyard/src is run (before: `host/install-cli.sh` of that checkout).
-- A release is installed only if its build provenance says it was built by `release.yml` of runyard's repository, from the release's tag, on a runner GitHub hosts (before: by any workflow of the repository); a development build, by `dev.yml` from `main` at its commit, as before, and now also on a runner GitHub hosts. `install.sh` verifies the provenance by default and needs `gh` for it (`RUNYARD_VERIFY_PROVENANCE=0` skips it, not recommended).
-- The release workflow publishes only a tag whose commit is on `main` or on its `release-X.Y` branch. The workflows pin each action to a commit, and the token that pushes and opens the release pull requests is never in a job that runs cargo.
-- Each release carries a manifest of what it places on a host. An update removes what the release before placed and the new one no longer does (a unit is turned off first), a rollback puts back the units of the release it returns to, and state the kept releases no longer use is removed when its last release is pruned; settings and tokens in /etc/runyard are never removed. `doctor` reports anything in runyard's places that no release placed (check "placed files") and leaves it alone. Hosts updated from a release before this one get their first manifest with the update; what is left from before is reported, not removed.
-- `doctor` checks that runyard-master, runyard-observe and runyard-scout run and that runyard-observe's look is fresh (a failure each); after an update, the host waits for all of them before it checks it, and takes the update back when one does not come up (before: runyard-master only).
-
-- Breaking: hosts on releases before 0.21.0 are no longer taken over: a version takes over hosts from the minor release before it (`cargo xtask release next-dev minor` raises it with each minor, and a test holds it there). `sync` and the update stop for an older host (before: `sync` from 0.8.0); it is installed again with `runyard init --host`. The plan steps kept for hosts before 0.18 and the units kept for a rollback to 0.20 are gone.
-- A release is named X.Y.Z everywhere: `update --release 0.21.1` (`v0.21.1` is still taken), and a declaration's `version = "v0.21.1"` is taken with a note to write `"0.21.1"`. `version = "dev@<commit>"` takes the commit's first 12 digits or more, as `update --dev <commit>` does.
-- Output has no `·` (nor `|` in place of it): a heading is the title in bold and its subject two spaces after it (`host-a  runyard doctor`), and a runner's folded checks are joined by commas.
-- The help names the exit codes (0 done, 1 found wrong, 2 could not run, 3 not now), and says what `--host` means for `sync`.
-- Breaking: the declaration is `runyard.toml` (was `fleet.toml`) and `$RUNYARD_FILE` (was `$RUNYARD_FLEET`); the old names are read until 0.23, with a note. `sync --follow` is `sync --watch`, and `sync --apply` is gone (`sync` asks after the plan; `--yes` does not ask).
-- Breaking: `[[repo]]` tables are gone from the declaration: `serve` names the repositories of each host (`[defaults] serve` for the hosts without their own), and `[repos."owner/repo"]` sets `labels` and `runs-on`. A file with `[[repo]]` stops `sync` with the lines to write in its place.
-- Breaking: `status --json` names its list `runners` (was `instances`), a runner's name `name` (was `instance`) and the seats `seats` (was `job_slots`), and carries `"schema": 1`. New: `doctor --json` (`schema`, `host`, `version`, `checks`, `counts`). `doctor --plain` is kept, hidden: runyard-update reads it after an update.
-- A new resident process, runyard-scout, asks GitHub and checks the network; runyard-master no longer reads a token and uses scout's answers only while they are fresh (demand 90 s, network 15 minutes), else seats by turns and runners offline.
-- A new resident process, runyard-observe, looks at the runners' jobs, memory, CPU and disk and keeps what each job used; runyard-master gives a seat only on a look at most 10 s old (else none, and status says why), and no longer reads the jobs itself to decide.
-- runyard-scout asks GitHub about up to 4 repositories at once, and a repository GitHub does not answer for (not reached, or its own error) keeps its last answer while that is fresh (status says so); before, one slow repository held up the look and one failure put every seat back to turns.
-- Release notes end with a link to the commits since the previous release.
-- Releases: each minor release X.Y.0 starts the branch `release-X.Y` for its patch releases (X.Y.1, ...), which the Release PR workflow makes from that branch; fixes labeled `backport` on main are cherry-picked onto it. The older `release-*` branch is deleted with each minor release.
-- CI syncs with each change also a host that the oldest release taken over (0.21.0) set up, besides the latest release and the newest development build (skew-test).
-- CI reports how much of the program the tests run (coverage, in the run's summary).
-- `sync` and `update` say what they do in fewer lines: a build is named by its version and commit (`0.22.0-DEV.10 (e574e50)`), the checks of a build are one line, settings that differ from the defaults are one line, repositories alike are said once, a line to paste is shown once for all the READMEs that need it, and with one host the last line is its result.
-- `sync` shows what it does on a host as it shows its own plan: each step is one line that says how it ended, a step's own output is shown only when it failed (or with `--verbose`), and a runner that waits for its job says so while it waits. A host of this version writes its sync as events for the machine that runs `sync` to lay out (`host sync-follow --events`); a host of before is shown as before.
-- `sync` shows the install of a build on a host in one line (`✓ installed; it works here after the switch`), with the install's and the update's own output only when it failed (or with `--verbose`); a host of this version says them as events (`host install --detach --events`).
-- `doctor` and `status` are laid out like `sync`: a heading with the host and its version, then the sections; doctor's last line is its result (`✓ 40 ok, 1 warning, 0 failures`), and run over SSH both are laid out by the machine that asked (a host of this version says them as events; a host of before is shown as before). `status` names this machine's version in a heading of its own. `doctor --plain` is unchanged.
-- `init` and the commands that drive a host over SSH (`add`, `remove` with `--host`) say what they do like `sync`: a heading, one line per step, and the last line with what was done and what to do next.
-- Breaking: `runyard add` is what sync runs on a host; a person adds a repository to `serve` in `runyard.toml` and runs `runyard sync` (`add --reregister` stays, to register a runner again after GitHub deleted it).
+- A host installs a new build as root without running anything from the checkout in `/opt/runyard/src`. A release is installed only if its build provenance names `release.yml` of runyard's repository, the release's tag, and a runner GitHub hosts; a development build, `dev.yml` on `main`. `install.sh` verifies the provenance by default and needs `gh` for it.
+- The release workflow publishes only a tag whose commit is on `main` or a `release-X.Y` branch. Workflows pin each action to a commit, and the token that opens release pull requests is never in a job that runs cargo.
+- runyard-scout, which holds the read tokens, runs as a user systemd makes for it, not as root.
+- Before each start of a runner, root puts it back to a clean state (its home keeps only the runner and an empty work area; processes of its user outside the runner's unit are killed). A runner that cannot be cleaned does not start.
+- Jobs no longer see the system bus or Avahi's socket.
+- `deny-networks` (`CIDR:reason,...`) keeps jobs off more ranges than the private ones, such as a site's own network past its router. `doctor` names the first public address jobs reach past the router, and `sync` looks up who holds it (RDAP through rdap.org, from your machine, kept 30 days) and suggests the line to declare. `sync --no-rdap` or `RUNYARD_NO_RDAP=1` sends nothing.
+- A host remembers every repository it has served. `doctor` and `sync` warn when one has become public, its idle runners are stopped at once and their home and work area emptied, and `sync` removes them. `sync` suggests a `runyard CI | Do not publish` badge for each README without one; until it is there, the repository's jobs show a warning.
+- `runyard --version` and the first lines of `sync` say where the program comes from: a release, a development build, or built locally. `sync` with a locally built runyard shows its plan and changes no host unless `--allow-local-build` is given.
+- CI checks the dependencies for known vulnerabilities, yanked versions, licenses and sources (`cargo deny`).
 
 ### Added
 
-- `job-network = isolated` (experimental, off by default): each runner gets a network of its own, out to the internet through NAT only. A job's `localhost` is its own, so the host's local services are out of its reach; a connection to a denied address fails at once instead of timing out, and the job's log lists what was refused.
-- The notes of a release begin with the commands that install it (`runyard update`, then `runyard sync`), and those of a development build with `runyard update --dev`. `runyard update --dev <commit>` (its first 12 digits or more) installs the build only if it is that commit's; only the newest development build is kept.
-- `sync` does all of it: when the configuration repository is only behind origin (nothing of its own), sync brings it forward (fast-forward) and says so; a newer runyard for this machine (on the line it is on: release or development) is planned first, installed after a yes (or with `--yes`), and the sync goes on with it.
-- When the default branch has a commit whose development build is still being made, `sync` and `update --dev` wait for it (at most 15 minutes; Ctrl-C uses the newest published one) and say so, instead of installing the build before it.
-- `sync --verbose` and `update --verbose` show what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.
-- When a queued job keeps waiting while a runner of its repository is idle here, `status` and `doctor` name it and ask for a re-run, and the repository's next job says so in its log.
-- Keep private: a host remembers every repository it has served, and `doctor` and `sync` warn when one has become public; `sync` says what to do before a repository leaves the declaration. `sync` suggests a `runyard CI | Do not publish` badge (black and yellow, with a padlock) for each README without it, in the style of its other badges, and until it is there the repository's jobs show a warning (README, Keep your repositories private).
+- `job-network = isolated` (experimental, off by default): each runner gets a network of its own, out to the internet through NAT only. A job's `localhost` is its own, and a connection to a denied address fails at once and is named in the job's log.
+- `stale-after-hours` (default 48): a host takes no job unless its channel made sure within that time that it runs a current runyard; otherwise `doctor` fails and `runyard sync` brings it up to date. With `channel = "off"` this is not checked.
+- `doctor` names running services a runner host does not need (ModemManager, multipathd, udisks2, upower, and snapd when no snap is installed) with the command that turns them off. runyard does not stop them; a service listed in `expected-services` is not named.
+- Each release carries a manifest of what it places on a host. An update removes what the release before placed and the new one does not, and a rollback puts back the units of the release it returns to. Settings and tokens in `/etc/runyard` are never removed.
+- `sync` does all of it: it brings the configuration repository forward when it is only behind origin, plans a newer runyard for this machine first, and waits up to 15 minutes for the default branch's development build rather than installing an older one. Ctrl-C, the limit, or an unanswered GitHub stop it with nothing changed.
+- `sync --verbose` and `update --verbose` show each setting with its default and where it is declared, each repository, and each check of a build.
+- When a queued job keeps waiting while a runner of its repository is idle, `status` and `doctor` name it and ask for a re-run, and the job's log says so.
+- Release notes begin with the commands that install the release.
+
+### Changed
+
+- `sync`, `update`, `doctor`, `status`, `init`, `add` and `remove` say what they do in fewer lines: a heading, one line per step that says how it ended, a step's own output only when it failed (or with `--verbose`), and a last line with the result and what to type next. A host of this version sends its output as events for your machine to lay out; a host of before is shown as before. `--help` names the exit codes (0 done, 1 found wrong, 2 could not run, 3 not now).
+- A release is named X.Y.Z everywhere (`update --release 0.21.1`; `v0.21.1` is still taken). `version = "dev@<commit>"` takes the commit's first 12 digits or more.
+- runyard-master seats only on fresh input: runyard-scout's answers (demand 90 s, network 15 minutes) and runyard-observe's look (10 s). scout asks about up to 4 repositories at once; a repository GitHub does not answer for keeps its last answer while that is fresh.
+- Installing or updating a host fetches GitHub CLI's apt key each time, so that a new key replaces the old one; a key that cannot be fetched keeps the one in place.
+- `runyard add` is what `sync` runs on a host; add a repository to `serve` and run `runyard sync` (`add --reregister` stays).
+- Branches: each minor release X.Y.0 starts `release-X.Y` for its patch releases; fixes labeled `backport` on `main` are cherry-picked onto it, and the older `release-*` branch is deleted.
 
 ### Fixed
 
-- `doctor` no longer reports `/var/lib/runyard/.run-update.lock`, the lock that runyard's own update takes, as a file placed by no release.
-- A development build run started for a commit the default branch has moved past is skipped as a whole (shown grey), instead of ending green without a build; `sync` does not take it for the newer commit's build.
-- `sync` stops with nothing changed when it cannot tell whether a newer runyard is published for this machine, instead of going on as if there were none. It says when it cannot read a repository's README for the keep-private badge; a host says when its automatic update cannot read its own version, and when it uses the unit file built into the program because the release's copy cannot be read.
-- While `sync` or `update --dev` waits for the default branch's development build, Ctrl-C, the 15-minute limit and an unanswered GitHub now stop it with nothing changed, instead of going on with an older build.
-- `sync` and `update --dev` no longer take a build run that an earlier commit's checks started for the default branch's commit (it ends without building), and no longer take an unanswered GitHub request for a published build: they wait, try again, and say when GitHub does not answer.
-- A runner could lose a job it had just taken when runyard-master moved its seat to another repository: the listener acknowledges a job seconds before it says "Running job" and starts Runner.Worker, and the check before the stop looked only at those. The job ran no step, and GitHub ended it about 10 minutes later. A listener whose log acknowledged a job request in the last minute now counts as busy, and a job cut off by a stop is always recorded and warned of.
-- After a password typed for sudo on a host, `sync` went on one line down and to the right: `ssh -t` holds the terminal raw, so its lines now end in CR LF.
-- A development build of the default branch that was cancelled (a job that found no machine in time) was taken as one that will not come, and its message said its checks had failed. `sync` and `update --dev` now wait for it as for one being made, up to 15 minutes; when a host gets an older build instead, the plan's update line names the commit and why.
-- The newest development build was taken to be the first that GitHub lists, which is not always the newest (a build is made as a draft and published later); `update --dev`, `sync` and the hosts on `channel = "dev"` could take an older build, and dev.yml could delete the newest. The newest is now the highest version, and dev.yml keeps only the build it published.
-- `sync` said a host was as declared, with `✓ installed; it works here after the switch`, when the update had not switched the build in (a job ran past the wait, a step failed, the update was stopped); it now compares the host's version with the build it installed, and says `still <version>: <build> was not switched in`, with exit code 1.
-- `sync` showed the end of a line of a host's update output (or nothing of it), as it read the update's output from where an earlier update had ended.
-- An idle runner is not taken offline for 2 minutes after a job of its repository is queued, as GitHub may be handing the job to it; before, only a runner that had come online or finished a job in the last 2 minutes was kept.
-- `sync` no longer says twice where a host's update runs, and names the build it installs as a person reads it (`dev build 5426755 over runyard 0.22.0-DEV.1 (dad2e1a, dev build)`).
+- `sync` said a host was as declared when the update had not switched the build in (a job ran past the wait, a step failed, the update was stopped); it now compares versions and ends with `still <version>: <build> was not switched in` and exit code 1.
+- The newest development build was taken to be the first that GitHub lists, which is not always the newest; `update --dev`, `sync` and hosts on `channel = "dev"` could take an older build. A run for a commit the default branch has moved past is skipped as a whole (shown grey) and never taken for the newer commit's build.
+- `sync` stops with nothing changed when it cannot tell whether a newer runyard is published, instead of going on as if there were none. It also says when it cannot read a README for the badge, and when a host uses the unit file built into the program.
+- A runner could lose a job it had just taken when runyard-master moved its seat to another repository: the job ran no step, and GitHub ended it about 10 minutes later. A runner that acknowledged a job in the last minute now counts as busy, and an idle runner is not taken offline for 2 minutes after a job of its repository is queued.
+- `doctor` named `/var/lib/runyard/.run-update.lock`, the lock that runyard's own update takes, as a file placed by no release.
+- `sync` showed the end of a line of a host's update output, or nothing of it; after a password typed for sudo it went on one line down and to the right.
 
 ### Known issues
 
 - GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". The cause is not known; it has been seen when many jobs of one repository are queued at once. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes.
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.21.0...v0.22.0
 
 ## [0.21.1] - 2026-12-13
 
