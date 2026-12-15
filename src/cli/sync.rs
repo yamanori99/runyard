@@ -1445,6 +1445,8 @@ pub struct Opts {
     pub no_fetch: bool,
     /// Change the hosts even though this runyard was built locally.
     pub allow_local_build: bool,
+    /// Do not ask rdap.org who holds an address past a host's router.
+    pub no_rdap: bool,
     /// Show the details: each setting with its default and origin, each repository, each check
     /// of a build.
     pub verbose: bool,
@@ -1452,6 +1454,16 @@ pub struct Opts {
 
 /// Set when sync runs itself again after it updated runyard here: it does not offer it again.
 const SELF_UPDATED: &str = "RUNYARD_SYNC_UPDATED_HERE";
+
+/// Whether the address past a router must not be sent to rdap.org: `--no-rdap`, or the
+/// variable RUNYARD_NO_RDAP set to anything but empty and 0.
+fn rdap_off(o: &Opts) -> bool {
+    rdap_off_by(o.no_rdap, std::env::var("RUNYARD_NO_RDAP").ok().as_deref())
+}
+
+fn rdap_off_by(flag: bool, var: Option<&str>) -> bool {
+    flag || var.is_some_and(|v| !v.is_empty() && v != "0")
+}
 
 /// Whether to make the planned changes: asked on a terminal (y/N), done with --yes, only shown
 /// when there is no one to ask.
@@ -1822,7 +1834,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 }
                 let plan = plan_host(&fleet, h, &state, want.as_ref().ok());
                 print_host(&mut rp, h, &state, &plan);
-                past_the_router(&mut rp, h, &state);
+                past_the_router(&mut rp, h, &state, !rdap_off(o));
                 live.push(Live {
                     spec: h,
                     state,
@@ -2536,7 +2548,7 @@ fn follow_sync(
 /// Jobs on the host reach addresses past its router that `deny-networks` does not cover: who
 /// holds them (RDAP, asked from here) and the line that would keep jobs off them. Only a
 /// suggestion: the site's network may hold what jobs need, so a person decides.
-fn past_the_router(rp: &mut Report, h: &HostSpec, s: &HostState) {
+fn past_the_router(rp: &mut Report, h: &HostSpec, s: &HostState, ask_rdap: bool) {
     let declared = h
         .config
         .iter()
@@ -2551,6 +2563,16 @@ fn past_the_router(rp: &mut Report, h: &HostSpec, s: &HostState) {
         return;
     };
     let file = format!("[hosts.{}.config] (or [defaults.config])", h.name);
+    if !ask_rdap {
+        rp.note(
+            &h.name,
+            &format!(
+                "its jobs reach {first} past its router; who holds it was not looked up (--no-rdap). If it is your site's network, declare its range with deny-networks in {file}"
+            ),
+            None,
+        );
+        return;
+    }
     match crate::cli::rdap::lookup(*first) {
         Ok(b) => {
             let nets: Vec<String> = b.nets.iter().map(|n| n.to_string()).collect();
@@ -2632,6 +2654,16 @@ fn print_host(rp: &mut Report, h: &HostSpec, s: &HostState, p: &HostPlan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdap_is_asked_unless_the_flag_or_the_variable_says_not() {
+        assert!(!rdap_off_by(false, None));
+        assert!(!rdap_off_by(false, Some("")));
+        assert!(!rdap_off_by(false, Some("0")));
+        assert!(rdap_off_by(true, None));
+        assert!(rdap_off_by(false, Some("1")));
+        assert!(rdap_off_by(false, Some("yes")));
+    }
 
     /// The release of version v, as the latest of the channel.
     fn rel(v: (u64, u64, u64)) -> Wanted {
