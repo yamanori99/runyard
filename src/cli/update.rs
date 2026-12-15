@@ -149,34 +149,36 @@ pub struct Newer {
     pub name: String,
 }
 
-/// Is there a [`Newer`] build here? None: this one is the newest, or there is none for this
-/// machine, or it cannot be told now (sync then goes on with this one).
-pub fn newer_here() -> Option<Newer> {
+/// Is there a [`Newer`] build here? Ok(None): this one is the newest, or no build is made for
+/// this machine. Err: it cannot be told now (GitHub did not answer, or its answer does not read);
+/// the caller stops rather than going on as if there were none.
+pub fn newer_here() -> Result<Option<Newer>, String> {
     use crate::builds::{Build, is_release_build, own_tag};
-    let target = crate::builds::own_target()?;
+    let Some(target) = crate::builds::own_target() else {
+        return Ok(None);
+    };
     if is_release_build() {
-        let tag = crate::builds::latest_tag().ok()?;
-        let newer = match (
-            semver::Version::parse(tag.trim_start_matches('v')),
-            semver::Version::parse(own_tag().trim_start_matches('v')),
-        ) {
-            (Ok(a), Ok(b)) => a > b,
-            _ => false,
-        };
-        return newer.then(|| Newer {
+        let tag = crate::builds::latest_tag()?;
+        let latest = semver::Version::parse(tag.trim_start_matches('v'))
+            .map_err(|e| format!("the latest release {tag} is not a version: {e}"))?;
+        let mine = semver::Version::parse(own_tag().trim_start_matches('v'))
+            .map_err(|e| format!("this runyard's version {} does not read: {e}", own_tag()))?;
+        return Ok((latest > mine).then(|| Newer {
             name: tag.clone(),
             build: Build::Release(tag),
-        });
+        }));
     }
-    let (commit, title) = crate::builds::dev_newest(target).ok()?;
+    let Some((commit, title)) = crate::builds::dev_newest_answer(target)? else {
+        return Ok(None);
+    };
     if BUILT_FROM == commit {
-        return None;
+        return Ok(None);
     }
     let build = Build::Dev(commit);
-    Some(Newer {
+    Ok(Some(Newer {
         name: crate::builds::shown(&build, title.as_deref()),
         build,
-    })
+    }))
 }
 
 /// Install `n` over this program after the same checks as `runyard update`; where it is.

@@ -141,12 +141,24 @@ pub fn dev_commit_in(sums: &str, target: &str) -> Option<String> {
 /// highest version in its title (0.22.0-DEV.10), and that title. A test points at a file
 /// `dev-latest` instead (no title).
 fn latest_dev() -> Result<(String, Option<String>), String> {
+    latest_dev_answer()?.ok_or_else(|| {
+        format!(
+            "no development build is published on https://github.com/{}/releases",
+            repo()
+        )
+    })
+}
+
+/// [`latest_dev`], telling apart none published (Ok(None)) and no answer (Err).
+fn latest_dev_answer() -> Result<Option<(String, Option<String>)>, String> {
     let (base, _) = base();
     if let Some(dir) = base.strip_prefix("file://") {
         let f = Path::new(dir).join("dev-latest");
-        return fs::read_to_string(&f)
-            .map(|t| (t.trim().to_string(), None))
-            .map_err(|e| format!("no development build is published ({}: {e})", f.display()));
+        return match fs::read_to_string(&f) {
+            Ok(t) => Ok(Some((t.trim().to_string(), None))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", f.display())),
+        };
     }
     let path = format!("repos/{}/releases?per_page=30", repo());
     let body = match Captured::gh(&["api", &path]).output() {
@@ -160,12 +172,7 @@ fn latest_dev() -> Result<(String, Option<String>), String> {
     };
     let list: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| format!("GitHub's list of releases does not read: {e}"))?;
-    newest_dev(&list).ok_or_else(|| {
-        format!(
-            "no development build is published on https://github.com/{}/releases",
-            repo()
-        )
-    })
+    Ok(newest_dev(&list))
 }
 
 /// GitHub's answer to `path` (gh when signed in, else curl).
@@ -546,6 +553,14 @@ pub fn dev_commit(target: &str) -> Result<String, String> {
 pub fn dev_newest(target: &str) -> Result<(String, Option<String>), String> {
     let (tag, title) = latest_dev()?;
     Ok((commit_of_dev(&tag, target)?, title))
+}
+
+/// [`dev_newest`], telling apart none published (Ok(None)) and no answer (Err).
+pub fn dev_newest_answer(target: &str) -> Result<Option<(String, Option<String>)>, String> {
+    match latest_dev_answer()? {
+        Some((tag, title)) => Ok(Some((commit_of_dev(&tag, target)?, title))),
+        None => Ok(None),
+    }
 }
 
 /// How a person reads a build: its version and short commit (0.22.0-DEV.10 (e574e50)) when the

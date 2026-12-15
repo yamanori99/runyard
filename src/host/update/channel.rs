@@ -458,6 +458,12 @@ pub fn run(
         None => None,
     };
     let Some(cur) = Current::this_program() else {
+        let why = format!(
+            "this program's version {} does not read; nothing was installed",
+            env!("CARGO_PKG_VERSION")
+        );
+        say(&format!("channel {}: {why}", ch.name()));
+        record(p, "failed", &why);
         return Outcome::Stay;
     };
     let offer = published(ch);
@@ -776,6 +782,10 @@ pub fn install_main(o: InstallOpts) -> i32 {
         return 1;
     }
     let Some(cur) = Current::this_program() else {
+        crate::out::error(&format!(
+            "runyard: this program's version {} does not read; nothing was changed",
+            env!("CARGO_PKG_VERSION")
+        ));
         return 1;
     };
     let mut say = |l: &str| crate::host::say(l);

@@ -905,7 +905,9 @@ pub struct HostPlan {
     pub notes: Vec<String>,
 }
 
-/// The number of runners `add` gives a repository without --count.
+/// The number of runners `add` gives a repository without --count. The declared value was
+/// checked before planning (config::check, in `value_text`): one that does not read stops
+/// sync there, so the Err here is a host's own file, which the host's doctor reports.
 fn default_count(conf: &Conf) -> u32 {
     match crate::seat_limit::limit(conf) {
         Ok(0) | Err(_) => 2,
@@ -1664,9 +1666,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         })?;
     }
     // this machine first: a newer runyard here plans and installs the hosts' (it is run again)
-    if std::env::var_os(SELF_UPDATED).is_none()
-        && let Some(n) = crate::cli::update::newer_here()
-    {
+    let newer = if std::env::var_os(SELF_UPDATED).is_none() {
+        crate::cli::update::newer_here().map_err(|e| {
+            format!("cannot tell whether a newer runyard is published for this machine ({e}); nothing was changed")
+        })?
+    } else {
+        None
+    };
+    if let Some(n) = newer {
         rp.heading(
             "this machine",
             Some(&crate::builds::version_name(env!("RUNYARD_VERSION_LONG"))),
@@ -1780,8 +1787,10 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 lacking.push((full.clone(), "flat"));
                 fleet.badges.insert(full.to_ascii_lowercase(), false);
             }
-            // not known: the hosts keep what they had
-            Err(_) => {}
+            // not known: the hosts keep what they had, and that is said
+            Err(e) => rp.warn(&format!(
+                "cannot read the README of {full} ({e}); the hosts keep what they knew of its keep-private badge"
+            )),
         }
     }
 
