@@ -32,12 +32,15 @@ concurrency:
 jobs:
   check:
     name: what to build
-    # a push to main whose CI passed (not a pull request's run from a branch named main)
+    # a push to main whose CI passed (not a pull request's run from a branch named main), and
+    # main still at that commit: when it has moved on, the newer commit's own run builds, and
+    # this run is skipped as a whole (shown grey, not green; github.sha is main's newest commit)
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
