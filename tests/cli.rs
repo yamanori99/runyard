@@ -1955,14 +1955,14 @@ fn a_host_left_on_its_old_build_is_not_as_declared() {
     fake_sync(
         &f,
         &SYNC_STATE
-            .replace("runyard 0.8.0", "runyard 0.21.0-DEV.80")
+            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.80")
             .replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
     );
     f.published_dev();
     let c = head();
     fs::write(
         f.dir.join("after"),
-        "runyard 0.21.0-DEV.80 (abcdef1, dev build)\n",
+        "runyard 0.22.0-DEV.80 (abcdef1, dev build)\n",
     )
     .unwrap();
     f.write(
@@ -1976,7 +1976,7 @@ fn a_host_left_on_its_old_build_is_not_as_declared() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(
         out.contains(&format!(
-            "host-a: still 0.21.0-DEV.80 (abcdef1): dev build {} was not switched in",
+            "host-a: still 0.22.0-DEV.80 (abcdef1): dev build {} was not switched in",
             &c[..7]
         )),
         "{out}"
@@ -1990,7 +1990,7 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     fake_sync(
         &f,
         &SYNC_STATE
-            .replace("runyard 0.8.0", "runyard 0.21.0-DEV.80")
+            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.80")
             .replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
     );
     f.published_dev();
@@ -2136,12 +2136,12 @@ fn sync_offers_a_newer_runyard_for_this_machine_first() {
 #[test]
 fn sync_updates_a_host_before_host_install_the_way_it_was() {
     let f = Fake::new("sync-old-update");
-    // a development build of 0.21 from before `host install`: the oldest a sync takes over
+    // a development build of 0.22: the oldest a sync takes over
     fake_sync(
         &f,
         &SYNC_STATE.replace(
             "runyard 0.8.0",
-            "runyard 0.21.0-DEV.60 (abc1234, dev build)",
+            "runyard 0.22.0-DEV.60 (abc1234, dev build)",
         ),
     );
     f.published_dev();
