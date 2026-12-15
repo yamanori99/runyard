@@ -113,6 +113,9 @@ jobs:
           rustup target add "$TARGET"
 
       - name: Build
+        env:
+          # marks the build as this workflow's (build.rs): `--version` says "dev build"
+          RUNYARD_DEV_BUILD: "1"
         run: cargo build --locked --release --target "${{ matrix.target }}" --bin runyard
 
       - name: Package

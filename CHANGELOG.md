@@ -15,6 +15,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- `runyard --version` and the first lines of `sync` say where the program comes from: a release, a development build, or built locally. `sync` with a locally built runyard shows its plan and changes no host, unless `--allow-local-build` is given.
 - A host whose runyard is older than the minor before the latest release (for 0.22.0: 0.20.x or older) takes no job; `doctor` fails and points to `runyard sync`. Its channel keeps the latest release's tag when it looks. With `channel = "off"` this is not checked.
 - `doctor` names services a runner host does not need that run (ModemManager, multipathd, udisks2, upower, and snapd when no snap is installed), with the command that turns them off. runyard does not stop them; one declared in `expected-services` is not named.
 - A host takes no job unless its channel made sure within `stale-after-hours` (default 48; at least the days between its OS maintenance windows and one more) that it runs a current runyard, and the newest look did not find that it cannot take the newest release by itself. Otherwise `doctor` fails and `runyard sync` brings it up to date. With `channel = "off"` this is not checked.

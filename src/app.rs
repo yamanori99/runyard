@@ -113,6 +113,10 @@ struct SyncArgs {
     /// branch than origin's default.
     #[arg(long)]
     no_fetch: bool,
+    /// Change the hosts even though this runyard was built locally (cargo install, cargo build)
+    /// and not published by the release or development build workflow.
+    #[arg(long)]
+    allow_local_build: bool,
     /// Show the details: each setting with its default and where it is declared, each
     /// repository, each check of a build.
     #[arg(long, short = 'v')]
@@ -736,6 +740,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             cancel: a.cancel,
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,
+            allow_local_build: a.allow_local_build,
             verbose: a.verbose,
         });
     }

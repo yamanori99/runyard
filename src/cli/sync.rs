@@ -1441,6 +1441,8 @@ pub struct Opts {
     pub wait_timeout: u64,
     /// Do not fetch the configuration repository first (the checks use what was fetched before).
     pub no_fetch: bool,
+    /// Change the hosts even though this runyard was built locally.
+    pub allow_local_build: bool,
     /// Show the details: each setting with its default and origin, each repository, each check
     /// of a build.
     pub verbose: bool,
@@ -1605,6 +1607,16 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let mut rp = Report::stdout(o.verbose);
     let (file, mut fleet, mut note) = load(o)?;
     rp.heading("sync", Some(&crate::ui::tilde(&file)));
+    let origin = format!(
+        "this runyard: {} ({})",
+        env!("RUNYARD_VERSION_LONG"),
+        crate::builds::origin()
+    );
+    if crate::builds::is_local_build() {
+        rp.warn(&origin);
+    } else {
+        rp.aside(&origin);
+    }
     let mut facts = crate::cli::confrepo::look(&file, !o.no_fetch);
     // only behind what was pushed: brought forward here (nothing of this checkout is lost)
     if let Some(f) = facts.as_ref().filter(|f| f.only_behind())
@@ -1979,6 +1991,20 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 Some("runyard doctor --host <host>"),
             )
         });
+    }
+    // the tests' builds are local too: they see this stop only when they ask for it
+    let gate =
+        !crate::host::testing() || crate::host::test_env("RUNYARD_TEST_LOCAL_GATE").is_some();
+    if crate::builds::is_local_build() && !o.allow_local_build && gate {
+        rp.verdict(
+            false,
+            &format!(
+                "{} planned; nothing was changed: this runyard was built locally, not published. Install a published one (runyard update), or pass --allow-local-build to use this one",
+                count(n, "change", "changes")
+            ),
+            Some("runyard update"),
+        );
+        return Ok(1);
     }
     if !wants_changes(o) {
         rp.verdict(

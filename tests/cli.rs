@@ -1728,6 +1728,63 @@ RUNYARD_MAX_CONCURRENT_JOBS=2
 ";
 
 #[test]
+fn a_locally_built_runyard_shows_its_plan_and_changes_no_host() {
+    let f = Fake::new("sync-local-build");
+    fake_sync(&f, &sync_state());
+    let file = f.root().join("runyard.toml");
+    let path = format!(
+        "{}:{}",
+        f.dir.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let run = |extra: &[&str]| {
+        let mut args = vec!["sync", "--file", file.to_str().unwrap(), "--yes"];
+        args.extend_from_slice(extra);
+        let o = Command::new(env!("CARGO_BIN_EXE_runyard"))
+            .args(&args)
+            .env("PATH", &path)
+            .env("FAKE_DIR", &f.dir)
+            .env("HOME", f.dir.join("home"))
+            .env("RUNYARD_TESTING", "1")
+            .env("RUNYARD_TEST_LOCAL_GATE", "1")
+            .env("LC_ALL", "C")
+            .env(
+                "RUNYARD_DOWNLOAD_BASE",
+                format!("file://{}", f.dir.join("rel").display()),
+            )
+            .env_remove("RUNYARD_DIR")
+            .env_remove("RUNYARD_FILE")
+            .env_remove("RUNYARD_FLEET")
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+        )
+    };
+    let (code, out) = run(&[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("built locally (not a published build)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("nothing was changed: this runyard was built locally"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("config  max-concurrent-jobs: 2 -> 3\n  ✓"),
+        "{out}"
+    );
+    // asked for in so many words, it goes on past that stop
+    let (_, out) = run(&["--allow-local-build"]);
+    assert!(
+        !out.contains("this runyard was built locally, not published"),
+        "{out}"
+    );
+}
+
+#[test]
 fn sync_without_apply_only_shows_the_plan() {
     let f = Fake::new("sync-plan");
     fake_sync(&f, &sync_state());
