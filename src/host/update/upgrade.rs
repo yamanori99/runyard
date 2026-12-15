@@ -77,7 +77,9 @@ pub fn check(from: Option<&Version>, to: &Version, conf: &str) -> Report {
     let older = from.is_some_and(|f| f > to);
     if let Some(f) = from {
         let (a, b, c) = OLDEST_FROM;
-        if *f < Version::new(a, b, c) {
+        // the version without its pre-release part, as the sync on the Mac compares it
+        // (`MIN_HOST_VERSION`): a development build of the oldest minor version is taken over
+        if (f.major, f.minor, f.patch) < (a, b, c) {
             r.human.push(Item {
                 what: format!("runyard {f} in use"),
                 change: format!(
@@ -344,6 +346,16 @@ mod tests {
                 "{me} takes over hosts from its minor release before (cargo xtask release next-dev minor sets it)"
             );
         }
+    }
+
+    #[test]
+    fn a_development_build_of_the_oldest_version_taken_over_is_taken_over() {
+        let (a, b, c) = OLDEST_FROM;
+        let dev = v(&format!("{a}.{b}.{c}-DEV.63"));
+        let r = check(Some(&dev), &v("0.23.0"), "");
+        assert!(r.clear(), "{r:?}");
+        let before = v(&format!("{a}.{}.9-DEV.1", b.saturating_sub(1)));
+        assert!(!check(Some(&before), &v("0.23.0"), "").clear());
     }
 
     #[test]
