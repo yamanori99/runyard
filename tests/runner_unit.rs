@@ -50,6 +50,11 @@ fn a_name_planted_in_the_runner_directory_is_not_used() {
 #[test]
 fn install_writes_the_unit_from_the_template_and_uninstall_removes_it() {
     let s = sandbox("install");
+    // the release in use, as an installed host has it
+    s.set(
+        "opt/current/systemd/runyard-runner@.service",
+        include_str!("../host/systemd/runyard-runner@.service"),
+    );
     // what a job could leave for svc.sh to use as root
     s.set(
         &format!("srv/{KEY}/actions-runner/actions.runner.service.template"),

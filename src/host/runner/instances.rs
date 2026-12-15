@@ -44,8 +44,18 @@ pub fn record(p: &Paths, inst: &str, unit: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-fn release_file(p: &Paths, name: &str, fallback: &str) -> String {
-    fs::read_to_string(p.opt.join("current/systemd").join(name)).unwrap_or_else(|_| fallback.into())
+/// The unit file `name` of the release in use, or the copy built into this program (the same
+/// text, from the same build), which is said.
+fn release_file(p: &Paths, name: &str, built_in: &str) -> String {
+    let f = p.opt.join("current/systemd").join(name);
+    fs::read_to_string(&f).unwrap_or_else(|e| {
+        // on stderr: `host unit install` prints the unit's name on stdout, for its caller
+        crate::out::error(&format!(
+            "runyard: cannot read {} ({e}); using the copy built into this program",
+            f.display()
+        ));
+        built_in.into()
+    })
 }
 
 /// The drop-in of a template runner: what differs per runner (user, directory, how it starts),
