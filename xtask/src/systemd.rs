@@ -354,6 +354,9 @@ pub fn build(root: &Path) -> R<PathBuf> {
     let mut cmd = Command::new("cargo");
     cmd.args(["build", "--quiet", "--bin", "runyard"])
         .current_dir(root);
+    // the tests publish this build as the development build of its commit (as dev.yml would), so
+    // it says so: a host checks that the program is the development build it was sent
+    cmd.env("RUNYARD_DEV_BUILD", "1");
     if coverage().is_some() {
         // the counters live in the profile file as they change: the daemons of the test end
         // with the container, killed, and their lines run still count
