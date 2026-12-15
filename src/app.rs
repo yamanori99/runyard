@@ -117,6 +117,10 @@ struct SyncArgs {
     /// and not published by the release or development build workflow.
     #[arg(long)]
     allow_local_build: bool,
+    /// Do not ask rdap.org who holds an address that jobs reach past a host's router (the
+    /// address is sent there). Without it, no line to declare is suggested. Also: RUNYARD_NO_RDAP=1.
+    #[arg(long)]
+    no_rdap: bool,
     /// Show the details: each setting with its default and where it is declared, each
     /// repository, each check of a build.
     #[arg(long, short = 'v')]
@@ -741,6 +745,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             wait_timeout: a.wait_timeout,
             no_fetch: a.no_fetch,
             allow_local_build: a.allow_local_build,
+            no_rdap: a.no_rdap,
             verbose: a.verbose,
         });
     }

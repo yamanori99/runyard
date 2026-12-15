@@ -15,6 +15,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- `sync --no-rdap` (or `RUNYARD_NO_RDAP=1`) does not ask rdap.org who holds the address past a host's router; no line to declare is suggested then.
 - `runyard --version` and the first lines of `sync` say where the program comes from: a release, a development build, or built locally. `sync` with a locally built runyard shows its plan and changes no host, unless `--allow-local-build` is given.
 - A host whose runyard is older than the minor before the latest release (for 0.22.0: 0.20.x or older) takes no job; `doctor` fails and points to `runyard sync`. Its channel keeps the latest release's tag when it looks. With `channel = "off"` this is not checked.
 - `doctor` names services a runner host does not need that run (ModemManager, multipathd, udisks2, upower, and snapd when no snap is installed), with the command that turns them off. runyard does not stop them; one declared in `expected-services` is not named.
