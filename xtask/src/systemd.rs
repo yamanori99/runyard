@@ -487,9 +487,13 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             must(&format!(
                 "mkdir -p /srv/runyard/{inst}/actions-runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > /srv/runyard/{inst}/actions-runner/.env && printf '{{\"agentName\": \"stand-in-{g}-{i}\", \"gitHubUrl\": \"https://github.com/{repo}\"}}' > /srv/runyard/{inst}/actions-runner/.runner && printf '{{\"url\": \"https://github.com/{repo}\", \"labels\": \"\"}}\\n' > /etc/runyard/instances/{inst}.json"
             ))?;
-            let unit = must(&format!("/root/runyard host unit install {inst}"))?
-                .trim()
-                .to_string();
+            // its stdout is the unit's name; a note on stderr (such as the built-in unit file
+            // being used) is not part of it
+            let unit = must(&format!(
+                "/root/runyard host unit install {inst} 2>/dev/null"
+            ))?
+            .trim()
+            .to_string();
             let user = must(&format!(
                 "sed -n 's/^User=//p' /etc/systemd/system/{unit}.d/instance.conf"
             ))?;
