@@ -66,6 +66,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- `doctor` no longer reports `/var/lib/runyard/.run-update.lock`, the lock that runyard's own update takes, as a file placed by no release.
 - A development build run started for a commit the default branch has moved past is skipped as a whole (shown grey), instead of ending green without a build; `sync` does not take it for the newer commit's build.
 - `sync` stops with nothing changed when it cannot tell whether a newer runyard is published for this machine, instead of going on as if there were none. It says when it cannot read a repository's README for the keep-private badge; a host says when its automatic update cannot read its own version, and when it uses the unit file built into the program because the release's copy cannot be read.
 - While `sync` or `update --dev` waits for the default branch's development build, Ctrl-C, the 15-minute limit and an unanswered GitHub now stop it with nothing changed, instead of going on with an older build.
