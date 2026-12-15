@@ -448,3 +448,112 @@ pub fn remove_instance(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INST: &str = "acme.app.1";
+
+    fn host(name: &str) -> (PathBuf, Paths, PathBuf) {
+        let d = std::env::temp_dir().join(format!("runyard-inst-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let p = Paths::under(&d);
+        let root = d.join("srv/runyard");
+        fs::create_dir_all(p.conf.parent().unwrap()).unwrap();
+        fs::write(&p.conf, format!("RUNYARD_ROOT={}\n", root.display())).unwrap();
+        fs::create_dir_all(&p.systemd_dir).unwrap();
+        (d, p, root)
+    }
+
+    #[test]
+    fn installing_a_unit_writes_the_template_the_drop_in_and_the_record() {
+        let (_d, p, root) = host("install");
+        let u = install_unit(&p, &root, INST).unwrap();
+        assert_eq!(u, crate::instance::unit_for(INST));
+        assert!(p.systemd_dir.join(embedded::TEMPLATE_UNIT_NAME).is_file());
+        let dropin =
+            fs::read_to_string(p.systemd_dir.join(format!("{u}.d/instance.conf"))).unwrap();
+        assert_eq!(
+            dropin,
+            instance_dropin(INST, &root.join(INST).join("actions-runner"))
+        );
+        assert!(dropin.contains(&format!("User={}\n", crate::instance::user_of(INST))));
+        assert_eq!(
+            fs::read_to_string(p.records.join(format!("{INST}.unit"))).unwrap(),
+            format!("{u}\n")
+        );
+        assert_eq!(unit(&p, &root, INST).as_deref(), Some(u.as_str()));
+    }
+
+    #[test]
+    fn the_template_a_host_already_has_is_not_overwritten() {
+        let (_d, p, root) = host("template");
+        let t = p.systemd_dir.join(embedded::TEMPLATE_UNIT_NAME);
+        fs::write(&t, "kept\n").unwrap();
+        install_unit(&p, &root, INST).unwrap();
+        assert_eq!(fs::read_to_string(&t).unwrap(), "kept\n");
+    }
+
+    #[test]
+    fn a_drop_in_a_job_or_an_old_release_changed_is_written_again() {
+        let (_d, p, root) = host("refresh");
+        let u = install_unit(&p, &root, INST).unwrap();
+        let f = p.systemd_dir.join(format!("{u}.d/instance.conf"));
+        fs::write(&f, "[Service]\nUser=root\n").unwrap();
+        refresh_dropin(&p, &u).unwrap();
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            instance_dropin(INST, &root.join(INST).join("actions-runner"))
+        );
+    }
+
+    #[test]
+    fn refreshing_leaves_units_without_a_drop_in_and_other_names_alone() {
+        let (_d, p, _root) = host("refresh-none");
+        // no drop-in: nothing is written
+        let u = crate::instance::unit_for(INST);
+        refresh_dropin(&p, &u).unwrap();
+        assert!(!p.systemd_dir.join(format!("{u}.d")).exists());
+        // not a runner unit, or a key that is not valid: nothing is read or written
+        for other in [
+            "ssh.service",
+            "runyard-runner@../../x.service",
+            "runyard-runner@.service",
+        ] {
+            refresh_dropin(&p, other).unwrap();
+        }
+        assert_eq!(fs::read_dir(&p.systemd_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn without_the_config_file_the_runner_root_is_an_error() {
+        let (_d, p, _root) = host("noconf");
+        fs::remove_file(&p.conf).unwrap();
+        assert!(
+            runner_root(&p)
+                .unwrap_err()
+                .contains("run the bootstrap first")
+        );
+    }
+
+    #[test]
+    fn a_download_is_checked_against_its_sha256() {
+        let (d, _p, _root) = host("sha");
+        let f = d.join("runner.tar.gz");
+        fs::write(&f, b"abc").unwrap();
+        // SHA-256 of "abc"
+        let good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(verify_sha256(&f, good), Ok(()));
+        assert!(
+            verify_sha256(&f, &"0".repeat(64))
+                .unwrap_err()
+                .contains("does not match")
+        );
+        assert!(
+            verify_sha256(&d.join("missing"), good)
+                .unwrap_err()
+                .contains("missing")
+        );
+    }
+}

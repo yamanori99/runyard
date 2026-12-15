@@ -200,7 +200,50 @@ pub fn docker(args: &[&str]) -> R<(bool, String)> {
 
 /// Run a command in the container (as root).
 pub fn sh(cmd: &str) -> R<(bool, String)> {
+    if coverage().is_some() {
+        let env = format!("LLVM_PROFILE_FILE={PROFILE}");
+        return docker(&["exec", "-e", &env, NAME, "bash", "-c", cmd]);
+    }
     docker(&["exec", NAME, "bash", "-c", cmd])
+}
+
+/// Under `cargo llvm-cov` (its environment from `cargo llvm-cov show-env`): where it reads the
+/// profiles of what ran. The lines this test runs in the container count there too.
+fn coverage() -> Option<PathBuf> {
+    if std::env::var_os("CARGO_LLVM_COV").is_none_or(|v| v != "1") {
+        return None;
+    }
+    std::env::var_os("CARGO_LLVM_COV_TARGET_DIR").map(PathBuf::from)
+}
+
+/// Where each runyard process in the container writes the lines it runs (%c: as they run).
+const PROFILE: &str = "/var/lib/runyard-cov/runyard-systemd-%p%c.profraw";
+
+/// Every process of the container, units included, writes its profile. runyard-scout sees the
+/// file system read-only: it alone is given the directory. Not every unit: ReadWritePaths= gives a
+/// unit a mount namespace of its own, and the network namespace that runyard-netns@ mounts would
+/// then stay inside it, out of the runners' sight.
+fn count_lines_run() -> R<()> {
+    must(&format!(
+        "install -d -m 1777 /var/lib/runyard-cov && systemctl set-environment LLVM_PROFILE_FILE={PROFILE} \
+         && install -d /etc/systemd/system/runyard-scout.service.d \
+         && printf '[Service]\\nReadWritePaths=-/var/lib/runyard-cov\\n' > /etc/systemd/system/runyard-scout.service.d/runyard-cov.conf \
+         && systemctl daemon-reload"
+    ))?;
+    Ok(())
+}
+
+/// The profiles, next to those of `cargo test`, for `cargo llvm-cov report`.
+fn collect_lines_run(dir: &Path) -> R<()> {
+    let (ok, out) = docker(&[
+        "cp",
+        &format!("{NAME}:/var/lib/runyard-cov/."),
+        &dir.to_string_lossy(),
+    ])?;
+    if !ok {
+        return Err(format!("docker cp of the profiles: {out}"));
+    }
+    Ok(())
 }
 
 pub fn must(cmd: &str) -> R<String> {
@@ -278,10 +321,16 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
     let mock = Arc::new(Mutex::new(Mock::default()));
     let port = serve(mock.clone())?;
     start_container(root)?;
+    if coverage().is_some() {
+        count_lines_run()?;
+    }
     let r = scenario(&bin, port, &mock).and_then(|mut c| {
         prebuilt(&mut c, root)?;
         Ok(c)
     });
+    if let Some(dir) = coverage() {
+        collect_lines_run(&dir)?;
+    }
     if keep {
         println!("xtask: container {NAME} kept (docker rm -f {NAME})");
     } else {
@@ -302,11 +351,15 @@ pub fn run(root: &Path, keep: bool) -> R<i32> {
 }
 
 pub fn build(root: &Path) -> R<PathBuf> {
-    let st = Command::new("cargo")
-        .args(["build", "--quiet", "--bin", "runyard"])
-        .current_dir(root)
-        .status()
-        .map_err(|e| format!("cargo: {e}"))?;
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "--quiet", "--bin", "runyard"])
+        .current_dir(root);
+    if coverage().is_some() {
+        // the counters live in the profile file as they change: the daemons of the test end
+        // with the container, killed, and their lines run still count
+        cmd.env("RUSTFLAGS", "-Cllvm-args=-runtime-counter-relocation");
+    }
+    let st = cmd.status().map_err(|e| format!("cargo: {e}"))?;
     if !st.success() {
         return Err("cargo build failed".into());
     }
@@ -889,6 +942,71 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
     c.ok("runyard-scout asks GitHub with the owner's read token, which systemd hands it from /etc/runyard/tokens (LoadCredential); it cannot read the directory itself");
+    // runyard token: kept root-only, tried on each repository of the owner served here, listed,
+    // removed; a token GitHub refuses is said, and the command fails
+    let token = format!(
+        "RUNYARD_TESTING=1 RUNYARD_GITHUB_API=http://{gw}:{port} RUNYARD_TOKENS=/root/tokens-test /var/lib/runyard-test/runyard token"
+    );
+    let set = must(&format!(
+        "rm -rf /root/tokens-test && (umask 077; printf 'github_pat_%070d\\n' 9 > /root/pat) && {token} set acme --token-file /root/pat"
+    ))?;
+    let mode = must("stat -c '%a %U' /root/tokens-test /root/tokens-test/acme")?;
+    if !set.contains("  ok  acme/")
+        || mode.split_whitespace().collect::<Vec<_>>() != ["700", "root", "600", "root"]
+    {
+        return Err(format!(
+            "token set did not store and check the token:\n{set}\n{mode}"
+        ));
+    }
+    let list = must(&format!("{token} list"))?;
+    if !list.contains("acme: read token stored") || !list.contains("  ok  acme/") {
+        return Err(format!("token list:\n{list}"));
+    }
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = Some(401);
+    }
+    // the token file is read once and removed (registration_token::read_private_file)
+    let (ok, refused) = sh(&format!(
+        "(umask 077; printf 'github_pat_%070d\\n' 9 > /root/pat) && {token} set acme --token-file /root/pat"
+    ))?;
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = None;
+    }
+    if ok || !refused.contains("  XX  ") {
+        return Err(format!(
+            "a token GitHub refuses is not reported:\n{refused}"
+        ));
+    }
+    let removed = must(&format!(
+        "{token} remove acme && {token} remove acme && test ! -e /root/tokens-test/acme && echo gone"
+    ))?;
+    if !removed.contains("removed the read token for acme")
+        || !removed.contains("there is no read token for acme")
+        || !removed.contains("gone")
+    {
+        return Err(format!("token remove:\n{removed}"));
+    }
+    let (ok, bad) = sh(&format!(
+        "{token} set 'not/an owner' --token-file /root/pat"
+    ))?;
+    if ok || !bad.contains("not a GitHub user or organization name") {
+        return Err(format!("a bad owner name is not refused:\n{bad}"));
+    }
+    c.ok("runyard token: set stores the token root-only (0600 in 0700) and tries it on each repository served; list shows it; a token GitHub refuses fails the command; remove deletes it and says when there is none");
+    // the daily cleanup: runner logs older than 14 days go, newer ones stay; free space per runner
+    let cleaned = must(
+        "d=$(ls -d /srv/runyard/*/actions-runner | head -1)/_diag && mkdir -p $d && touch -d '20 days ago' $d/Runner_old.log && touch $d/Runner_new.log && /var/lib/runyard-test/runyard host cleanup && ls $d",
+    )?;
+    if cleaned.contains("Runner_old.log")
+        || !cleaned.contains("Runner_new.log")
+        || !cleaned.contains("GiB")
+    {
+        return Err(format!(
+            "the daily cleanup did not trim the runner logs:\n{cleaned}"
+        ));
+    }
+    must("rm -f /srv/runyard/*/actions-runner/_diag/Runner_new.log")?;
+    c.ok("the daily cleanup removes runner logs older than 14 days, keeps newer ones, and logs free space per runner");
     wait_for("status shows seats by demand", 30, &mut || {
         Ok(must("runyard status")?.contains("seats: to the repositories whose jobs are queued"))
     })?;
@@ -1084,8 +1202,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     if let Ok(mut m) = mock.lock() {
         m.expires = Some(github_time(5));
     }
+    // status exits 1 while a runner is between states (seat-check running), which is not
+    // what this looks at: its text is read whatever its exit code
     wait_for("status shows the token's expiry", 60, &mut || {
-        Ok(must("runyard status")?.contains("read token: acme's expires in 5 day(s)"))
+        Ok(sh("runyard status")?
+            .1
+            .contains("read token: acme's expires in 5 day(s)"))
     })?;
     let (_, doctor) = sh("runyard doctor --plain --offline")?;
     if !doctor
@@ -1102,7 +1224,10 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     wait_for(
         "the expiry note goes with a token that does not expire",
         60,
-        &mut || Ok(!must("runyard status")?.contains("read token: acme")),
+        &mut || {
+            let (_, st) = sh("runyard status")?;
+            Ok(st.contains("seats:") && !st.contains("read token: acme"))
+        },
     )?;
     c.ok("a read token GitHub says expires within 14 days: status and doctor say so (from the answers' github-authentication-token-expiration)");
     // GitHub refuses the token: back to turns, and doctor warns

@@ -43,6 +43,20 @@ What the real-systemd test covers: a release and its drop-ins, the seat gate (`E
 
 What no test here covers: GitHub's real API (the stand-in follows the documented REST API), the real runner (`Runner.Listener`), GitHub's routing of jobs to runners that come online, `apt-get` and a reboot. Those are checked on a real host; [design.md](design.md#not-verified-on-a-real-host) names what has not been.
 
+### Coverage
+
+CI reports the lines that `cargo test` runs. Much of the host side runs only in the real-systemd test, so count it too:
+
+```sh
+source <(cargo llvm-cov show-env --sh)
+cargo llvm-cov clean --workspace
+cargo test --workspace
+cargo xtask systemd-test
+cargo llvm-cov report --summary-only --ignore-filename-regex '(xtask|testkit)/'
+```
+
+Under `cargo llvm-cov`, `systemd-test` builds runyard with counters that live in their file as they change (so daemons killed with the container still count), has every process in the container write its profile, and copies the profiles back next to those of `cargo test`.
+
 ### The simulator
 
 `scheduler/src/sim.rs` models one host in steps of one second: repositories push jobs, GitHub hands a queued job to an idle online runner of its repository, a runner takes some seconds from its seat to online, and runyard-master's decisions move the seats, with or without the demand (asked every `poll` seconds). Runs are deterministic for a seed. At every step it checks that no more runners hold seats than the limit and that no runner with a job is told to give its seat up; at the end, that every job ran.
