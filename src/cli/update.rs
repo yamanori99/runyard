@@ -57,7 +57,7 @@ pub fn dev(commit: Option<&str>, verbose: bool) -> Result<(i32, Option<PathBuf>)
             crate::builds::wait_for_main_dev(&mut |s| {
                 rp.aside(s);
                 rp.flush();
-            });
+            })?;
             crate::builds::dev_commit(target)?
         }
     };

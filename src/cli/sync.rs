@@ -1661,7 +1661,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         instead = crate::builds::wait_for_main_dev(&mut |s| {
             rp.aside(s);
             rp.flush();
-        });
+        })?;
     }
     // this machine first: a newer runyard here plans and installs the hosts' (it is run again)
     if std::env::var_os(SELF_UPDATED).is_none()

@@ -327,13 +327,15 @@ fn main_dev_with(
 }
 
 /// When the default branch has a commit whose development build is still being made, wait for it
-/// (at most 15 minutes; Ctrl-C ends the wait), saying so: this machine and the hosts are then on
-/// what is on the default branch, not one build behind. A build that was not made is said, and
-/// the newest published one is used, and returned: which commit it stands in for, and why.
-pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
+/// (at most 15 minutes), saying so: this machine and the hosts are then on what is on the default
+/// branch, not one build behind. A build that will not come (its checks or its build failed, or
+/// the commit makes none) is said, and the newest published one is used and returned: which
+/// commit it stands in for, and why. A wait that ends before the build (Ctrl-C, 15 minutes, no
+/// answer from GitHub) is an error: nothing is to be changed, and the caller stops.
+pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Result<Option<String>, String> {
     const MOST: u64 = 15 * 60;
     if base().0.starts_with("file://") {
-        return None;
+        return Ok(None);
     }
     let start = std::time::Instant::now();
     let mut said = false;
@@ -345,10 +347,9 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
         let published = match latest_dev() {
             Ok((p, _)) => p,
             Err(e) => {
-                say(&format!(
-                    "cannot tell whether the default branch has a newer development build: {e}"
+                return Err(format!(
+                    "cannot tell whether the default branch has a newer development build ({e}); nothing was changed"
                 ));
-                return None;
             }
         };
         let using = published
@@ -361,24 +362,23 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
                 if said {
                     say("its development build is published");
                 }
-                return None;
+                return Ok(None);
             }
             MainDev::NotMade { commit, why } => {
                 say(&format!(
                     "the default branch is at {}, which has no development build ({why}); using {using}",
                     short(&commit)
                 ));
-                return Some(format!("{} ({why})", short(&commit)));
+                return Ok(Some(format!("{} ({why})", short(&commit))));
             }
             // a passing failure (a rate limit, the network) is tried again a few times
             MainDev::Unknown { commit, why } => {
                 unanswered += 1;
                 if unanswered >= 3 {
                     let at = commit.as_deref().map(short).unwrap_or("the default branch");
-                    say(&format!(
-                        "cannot tell whether {at} has its development build (GitHub: {why}); using {using}"
+                    return Err(format!(
+                        "GitHub did not answer whether {at} has its development build ({why}); nothing was changed. Try again later"
                     ));
-                    return Some(format!("{at} (GitHub did not answer: {why})"));
                 }
                 waiting_for = commit
                     .as_deref()
@@ -391,7 +391,7 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
                 if !said {
                     said = true;
                     say(&format!(
-                        "the default branch is at {}, whose development build is being made (begun {} min ago); waiting for it, at most 15 min (Ctrl-C: use {using})",
+                        "the default branch is at {}, whose development build is being made (begun {} min ago); waiting for it, at most 15 min (Ctrl-C stops, changing nothing)",
                         short(&commit),
                         since / 60
                     ));
@@ -399,13 +399,15 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Option<String> {
             }
         }
         if start.elapsed().as_secs() >= MOST {
-            say(&format!("not ready after 15 min; using {using}"));
-            return Some(format!("{waiting_for} (its build was not ready in 15 min)"));
+            return Err(format!(
+                "the development build of {waiting_for} is still being made after 15 min; nothing was changed. Run this again once it is published"
+            ));
         }
         for _ in 0..150 {
             if CtrlC::caught() {
-                say(&format!("not waiting any more; using {using}"));
-                return Some(format!("{waiting_for} (its build was not waited for)"));
+                return Err(format!(
+                    "stopped while waiting for the development build of {waiting_for}; nothing was changed"
+                ));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
