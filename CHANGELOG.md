@@ -6,12 +6,16 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-16
+
 ### Fixed
 
 - `doctor` no longer warns that the file system grew, when it grew by a little: logs and caches grow until their own clean-up (the runners' `_diag` after 14 days, the journal after 30), so it reports a growth that goes on at every hourly look with no job running only when it is 1 GiB or more over those hours. The bytes it counts are now those in use, as `df` shows them, without the blocks that ext4 keeps for root (about 5 % of the disk), which it had counted as used.
 - `status` and `doctor` no longer show a runner that has just ended its job as "activating (auto-restart)" or as a failure: a runner takes one job per start and the unit starts it again within seconds, which they now call "between jobs". When a runner does fail, `status` names it by its number ("#3: failed (failed)") instead of by its long unit name, which stretched the table.
 - The installation reads apt's package lists again and tries once more (up to three runs) when `apt-get install` fails, for example when the archive has replaced a package since the lists were read and answers 404 for the old version.
 - Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.22.0...v0.22.1
 
 ## [0.22.0] - 2026-12-15
 

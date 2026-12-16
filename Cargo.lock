@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "runyard"
-version = "0.22.1-DEV"
+version = "0.22.1"
 dependencies = [
  "clap",
  "insta",
