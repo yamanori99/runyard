@@ -149,6 +149,19 @@ pub fn expected(host: &Host, conf: &sys::Conf) -> Expected {
     e
 }
 
+/// The units of `systemctl list-units --all --plain --no-legend --full` that are not inactive: an
+/// inactive unit holds nothing (systemd only remembers it, as an instance of a template or a unit
+/// whose file is gone), and its files are judged as unit files.
+pub fn loaded_units(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let (name, _load, active) = (w.next()?, w.next()?, w.next()?);
+            (active != "inactive").then(|| name.to_string())
+        })
+        .collect()
+}
+
 /// What the host has: everything named as runyard's is sorted by the caller.
 pub fn seen(host: &Host, conf: &sys::Conf) -> Vec<Seen> {
     let mut v = vec![];
@@ -194,15 +207,7 @@ pub fn seen(host: &Host, conf: &sys::Conf) -> Vec<Seen> {
             "systemctl",
             &["list-units", "--all", "--plain", "--no-legend", "--full"],
         );
-        add(
-            Kind::Unit,
-            units
-                .stdout
-                .lines()
-                .filter_map(|l| l.split_whitespace().next())
-                .map(String::from)
-                .collect(),
-        );
+        add(Kind::Unit, loaded_units(&units.stdout));
         let tables = sys::capture("nft", &["list", "tables"]);
         add(
             Kind::NftTable,
@@ -245,6 +250,19 @@ mod tests {
             fs::create_dir_all(d).unwrap_or_default();
         }
         fs::write(f, text).unwrap_or_default();
+    }
+
+    #[test]
+    fn inactive_units_are_left_out() {
+        let out = "runyard-master.service loaded active running runyard-master\nrunyard-runner@example.gone.1.service not-found inactive dead runyard-runner@example.gone.1.service\nrunyard-runner@example.gone.2.service loaded inactive dead runyard runner\nrunyard-example_bad.service loaded failed failed x\nrunyard-example_old.slice loaded active active Slice /runyard/example_old\n";
+        assert_eq!(
+            loaded_units(out),
+            [
+                "runyard-master.service",
+                "runyard-example_bad.service",
+                "runyard-example_old.slice"
+            ]
+        );
     }
 
     #[test]

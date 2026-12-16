@@ -18,6 +18,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Fixed
 
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
+- Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
 
 ## [0.22.0] - 2026-12-15
 
