@@ -272,10 +272,14 @@ pub fn look(conf: &crate::sys::Conf, now: i64) -> (Vec<Finding>, Summary) {
     if let (Some(t), Some(f)) = (meminfo("SwapTotal:"), meminfo("SwapFree:")) {
         amounts.insert("swap used bytes".to_string(), t.saturating_sub(f));
     }
-    if let Some((free, total)) = crate::sys::disk_space(Path::new(&conf.runner_root())) {
+    if let Some(used) = crate::sys::disk_used(Path::new(&conf.runner_root())) {
         amounts.insert(
-            format!("bytes used on the file system of {}", conf.runner_root()),
-            total.saturating_sub(free),
+            format!(
+                "{} {}",
+                runyard_scheduler::inventory::FS_BYTES,
+                conf.runner_root()
+            ),
+            used,
         );
     }
     if let Some((_, security)) = apt_updates() {
