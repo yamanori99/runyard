@@ -41,6 +41,9 @@ pub enum Kind {
     NftTable,
     /// A name in one of runyard's own directories, as `dir/name`.
     Place,
+    /// An entry of a system directory (/opt, /var/lib, /etc, ...), by its path: runyard's own
+    /// directories, and what an older version kept beside them.
+    SystemPath,
     /// A user whose systemd manager lingers.
     Linger,
     /// A user with a crontab.
@@ -61,7 +64,7 @@ impl Kind {
             Kind::Netns => "network namespace",
             Kind::Link => "network link",
             Kind::NftTable => "nftables table",
-            Kind::Place => "file",
+            Kind::Place | Kind::SystemPath => "file",
             Kind::Linger => "lingering user",
             Kind::Crontab => "crontab",
             Kind::Shm => "shared memory",
@@ -137,7 +140,7 @@ pub fn ours(kind: Kind, name: &str) -> Option<Owner> {
     // what an older version named, whatever the kind
     let bare = match kind {
         Kind::NftTable => name.rsplit(' ').next().unwrap_or(name),
-        Kind::Place => name.rsplit('/').next().unwrap_or(name),
+        Kind::Place | Kind::SystemPath => name.rsplit('/').next().unwrap_or(name),
         _ => name,
     };
     if let Some((_, by)) = OLDER_NAMES.iter().find(|(p, _)| bare.starts_with(p)) {
@@ -150,6 +153,7 @@ pub fn ours(kind: Kind, name: &str) -> Option<Owner> {
         Kind::NftTable => bare == "runyard",
         // everything in runyard's directories is runyard's
         Kind::RunnerDir | Kind::Place => true,
+        Kind::SystemPath => bare.starts_with("runyard"),
         Kind::Linger | Kind::Crontab => runner_user(name),
         Kind::Shm => name.split(' ').next().is_some_and(runner_user),
     };
@@ -263,6 +267,12 @@ mod tests {
             ours(Kind::Place, "/var/lib/lab-runner"),
             Some(Owner::Older(_))
         ));
+        assert!(matches!(
+            ours(Kind::SystemPath, "/opt/lab-runner"),
+            Some(Owner::Older(_))
+        ));
+        assert_eq!(ours(Kind::SystemPath, "/opt/runyard"), Some(Owner::Runyard));
+        assert_eq!(ours(Kind::SystemPath, "/opt/containerd"), None);
         assert_eq!(ours(Kind::Link, "ry0"), Some(Owner::Runyard));
         assert_eq!(ours(Kind::Link, "ryv7"), Some(Owner::Runyard));
         assert_eq!(ours(Kind::Link, "eth0"), None);

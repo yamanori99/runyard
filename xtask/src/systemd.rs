@@ -1332,6 +1332,8 @@ fn placed(c: &mut Check) -> R<()> {
             .map(String::from)
             .collect()
     };
+    // the test's own copy of the program for runyard-scout is no part of a host: it goes first
+    must("systemctl stop runyard-scout.service && rm -rf /var/lib/runyard-test")?;
     let (_, doctor) = sh("runyard doctor --plain --offline")?;
     if !doctor.contains("] unexpected") {
         return Err(format!("doctor has no check unexpected:\n{doctor}"));

@@ -53,6 +53,21 @@ fn uids(passwd: &str) -> BTreeMap<u32, String> {
         .collect()
 }
 
+/// The system directories looked at for runyard's own directories and what an older version kept
+/// beside them (by name: `ours` decides).
+pub const SYSTEM_DIRS: &[&str] = &[
+    "/",
+    "/opt",
+    "/srv",
+    "/etc",
+    "/var/lib",
+    "/var/log",
+    "/var/cache",
+    "/usr/local/bin",
+    "/usr/local/lib",
+    "/home",
+];
+
 /// The keys of the runners recorded on the host (`<key>.unit` in /etc/runyard/instances).
 pub fn recorded(host: &Host) -> Vec<String> {
     names(&host.p("/etc/runyard/instances"))
@@ -91,6 +106,11 @@ pub fn expected(host: &Host, conf: &sys::Conf) -> Expected {
             }
         }
     }
+    // runyard's own directories (and the runners' root)
+    for d in [OPT, VAR, ETC, "/var/log/runyard", "/usr/local/bin/runyard"] {
+        e.allow(Kind::SystemPath, d);
+    }
+    e.allow(Kind::SystemPath, conf.runner_root());
     // a host whose releases have no manifest yet (from before 0.22): its places are not judged
     if kept.is_empty() {
         for dir in [OPT, VAR, ETC] {
@@ -182,6 +202,15 @@ pub fn seen(host: &Host, conf: &sys::Conf) -> Vec<Seen> {
             names(&host.p(dir))
                 .into_iter()
                 .map(|n| format!("{dir}/{n}"))
+                .collect(),
+        );
+    }
+    for dir in SYSTEM_DIRS {
+        add(
+            Kind::SystemPath,
+            names(&host.p(dir))
+                .into_iter()
+                .map(|n| format!("{}/{n}", dir.trim_end_matches('/')))
                 .collect(),
         );
     }
@@ -313,11 +342,14 @@ mod tests {
             write(&host, &format!("{VAR}/{n}"), "");
         }
         write(&host, "/var/lib/systemd/linger/ops", "");
+        fs::create_dir_all(host.p("/opt/lab-runner")).unwrap_or_default();
+        fs::create_dir_all(host.p("/opt/containerd")).unwrap_or_default();
         let f = look(&host, &conf);
         let got: Vec<(Class, &str)> = f.iter().map(|f| (f.class, f.key.as_str())).collect();
         assert_eq!(
             got,
             [
+                (Class::Unknown, "file /opt/lab-runner"),
                 (Class::Unknown, "file /var/lib/runyard/leftover"),
                 (Class::Unknown, "file /var/lib/runyard/token-expiry"),
                 (Class::Unknown, "unit file lab-runner-os-update.timer"),

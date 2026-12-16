@@ -9,6 +9,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Added
 
 - `doctor` checks everything runyard leaves on a host against what the host's runner records and its kept releases account for: unit files and loaded units, runner users and groups, runner directories, network namespaces and links, the nftables table, and the names in runyard's directories. A leftover is named (as an older version's when it has a name runyard no longer uses, such as `lab-runner`), a recorded runner that lacks one of these is named, and a runner user that lingers, has a crontab or keeps a file in `/dev/shm` fails.
+- `doctor` also looks in `/`, `/opt`, `/srv`, `/etc`, `/var/lib`, `/var/log`, `/var/cache`, `/usr/local` and `/home` for runyard's own directories and what an older version left beside them (such as a `lab-runner` directory).
 - `doctor` keeps the count of memory cgroups removed but not yet freed, the kernel memory that cannot be reclaimed, the kernel's per-CPU memory and the entries of `/tmp` and `/var/tmp` in its hourly looks, and warns when one grew every day for 6 days.
 
 ### Changed
