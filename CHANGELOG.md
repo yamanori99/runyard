@@ -6,6 +6,13 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Fixed
+
+- `doctor` no longer warns that the file system grew, when it grew by a little: logs and caches grow until their own clean-up (the runners' `_diag` after 14 days, the journal after 30), so it reports a growth that goes on at every hourly look with no job running only when it is 1 GiB or more over those hours. The bytes it counts are now those in use, as `df` shows them, without the blocks that ext4 keeps for root (about 5 % of the disk), which it had counted as used.
+- `status` and `doctor` no longer show a runner that has just ended its job as "activating (auto-restart)" or as a failure: a runner takes one job per start and the unit starts it again within seconds, which they now call "between jobs". When a runner does fail, `status` names it by its number ("#3: failed (failed)") instead of by its long unit name, which stretched the table.
+- The installation reads apt's package lists again and tries once more (up to three runs) when `apt-get install` fails, for example when the archive has replaced a package since the lists were read and answers 404 for the old version.
+- Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
+
 ## [0.22.0] - 2026-12-15
 
 This release closes a number of security findings, changes the shape of the declaration file, and makes `sync` stop instead of guessing. Read Upgrade first.
@@ -54,10 +61,6 @@ This release closes a number of security findings, changes the shape of the decl
 
 ### Fixed
 
-- `doctor` no longer warns that the file system grew, when it grew by a little: logs and caches grow until their own clean-up (the runners' `_diag` after 14 days, the journal after 30), so it reports a growth that goes on at every hourly look with no job running only when it is 1 GiB or more over those hours. The bytes it counts are now those in use, as `df` shows them, without the blocks that ext4 keeps for root (about 5 % of the disk), which it had counted as used.
-- `status` and `doctor` no longer show a runner that has just ended its job as "activating (auto-restart)" or as a failure: a runner takes one job per start and the unit starts it again within seconds, which they now call "between jobs". When a runner does fail, `status` names it by its number ("#3: failed (failed)") instead of by its long unit name, which stretched the table.
-- The installation reads apt's package lists again and tries once more (up to three runs) when `apt-get install` fails, for example when the archive has replaced a package since the lists were read and answers 404 for the old version.
-- A host on a development build of the oldest version that a release takes over (for example 0.22.0-DEV when 0.23.0 takes over from 0.22.0) is taken over, as the sync on your machine already counted it; the host's own check had read it as older than that version and asked for a new installation.
 - `sync` said a host was as declared when the update had not switched the build in (a job ran past the wait, a step failed, the update was stopped); it now compares versions and ends with `still <version>: <build> was not switched in` and exit code 1.
 - The newest development build was taken to be the first that GitHub lists, which is not always the newest; `update --dev`, `sync` and hosts on `channel = "dev"` could take an older build. A run for a commit the default branch has moved past is skipped as a whole (shown grey) and never taken for the newer commit's build.
 - `sync` stops with nothing changed when it cannot tell whether a newer runyard is published, instead of going on as if there were none. It also says when it cannot read a README for the badge, and when a host uses the unit file built into the program.

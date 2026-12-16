@@ -92,8 +92,9 @@ pub fn place(p: &Paths, unit: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Remove the slice units of bases that no runner unit names any more. The caller runs
-/// daemon-reload.
+/// Remove the slice units of bases that no runner unit names any more, and stop each (no runner
+/// is in it: with its file gone, systemd would keep the empty slice loaded until the next boot).
+/// The caller runs daemon-reload.
 pub fn prune(p: &Paths) {
     let Ok(rd) = fs::read_dir(&p.systemd_dir) else {
         return;
@@ -117,6 +118,9 @@ pub fn prune(p: &Paths) {
             && is_ours(&p.systemd_dir.join(n))
         {
             let _ = fs::remove_file(p.systemd_dir.join(n));
+            if !crate::host::testing() {
+                let _ = crate::sys::capture("systemctl", &["stop", n]);
+            }
         }
     }
 }
