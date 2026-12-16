@@ -228,6 +228,20 @@ pub fn apt_updates() -> Option<(u64, u64)> {
     Some((a.trim().parse().ok()?, s.trim().parse().ok()?))
 }
 
+/// The memory cgroups removed but not freed yet, from the root's cgroup.stat.
+fn dying_memory_cgroups() -> Option<u64> {
+    parse_dying(&fs::read_to_string("/sys/fs/cgroup/cgroup.stat").ok()?)
+}
+
+/// `nr_dying_subsys_memory` of a cgroup.stat (kernels from 6.11), else `nr_dying_descendants`.
+pub fn parse_dying(stat: &str) -> Option<u64> {
+    let field = |k: &str| {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(k)?.trim().parse::<u64>().ok())
+    };
+    field("nr_dying_subsys_memory ").or_else(|| field("nr_dying_descendants "))
+}
+
 fn meminfo(key: &str) -> Option<u64> {
     fs::read_to_string("/proc/meminfo")
         .ok()?
@@ -252,6 +266,8 @@ pub fn look(conf: &crate::sys::Conf, now: i64) -> (Vec<Finding>, Summary) {
     let jobs = procs.iter().filter(|p| p.comm == "Runner.Worker").count() as u32;
     let mut found = inventory::processes(&procs, &extra);
     found.extend(sudo_rules());
+    // what runyard left on the host, against its records (footprint.rs)
+    found.extend(super::footprint::look(&crate::sys::Host::new(None), conf));
     let tmp = temp_entries();
     found.extend(inventory::temp_files(&tmp));
     found.extend(inventory::journal(&journal_lines()));
@@ -265,9 +281,18 @@ pub fn look(conf: &crate::sys::Conf, now: i64) -> (Vec<Finding>, Summary) {
     }
     found.sort();
     let mut amounts = BTreeMap::new();
-    amounts.insert("entries in /tmp and /var/tmp".to_string(), tmp.len() as u64);
+    amounts.insert(inventory::TEMP_ENTRIES.to_string(), tmp.len() as u64);
     if let Some(j) = journal {
         amounts.insert("journal bytes".to_string(), j);
+    }
+    if let Some(d) = dying_memory_cgroups() {
+        amounts.insert(inventory::DYING_CGROUPS.to_string(), d);
+    }
+    if let Some(b) = meminfo("SUnreclaim:") {
+        amounts.insert(inventory::UNRECLAIMABLE.to_string(), b);
+    }
+    if let Some(b) = meminfo("Percpu:") {
+        amounts.insert(inventory::PERCPU.to_string(), b);
     }
     if let (Some(t), Some(f)) = (meminfo("SwapTotal:"), meminfo("SwapFree:")) {
         amounts.insert("swap used bytes".to_string(), t.saturating_sub(f));
@@ -361,7 +386,8 @@ pub fn report(conf: &crate::sys::Conf, var_lib: &Path, now: i64) -> (bool, bool,
     let mut rec = records(&dir(var_lib));
     rec.push(summary);
     let mut lines: Vec<String> = found.iter().map(|f| f.why.clone()).collect();
-    let trend = inventory::trend(&rec);
+    let mut trend = inventory::trend(&rec);
+    trend.extend(inventory::daily(&rec));
     let fail = found.iter().any(|f| f.class == Class::Unexpected);
     let warn = !found.is_empty() || !trend.is_empty();
     lines.extend(trend);
@@ -395,6 +421,17 @@ mod tests {
         assert!(parse_expected("docker:x").is_err());
         assert!(parse_expected("docker.service:builds").is_err());
         assert!(parse_expected("a b:builds").is_err());
+    }
+
+    #[test]
+    fn dying_memory_cgroups_from_cgroup_stat() {
+        let new = "nr_descendants 89\nnr_dying_descendants 2685\nnr_dying_subsys_cpu 0\nnr_dying_subsys_memory 2600\n";
+        assert_eq!(parse_dying(new), Some(2600));
+        assert_eq!(
+            parse_dying("nr_descendants 3\nnr_dying_descendants 7\n"),
+            Some(7)
+        );
+        assert_eq!(parse_dying(""), None);
     }
 
     #[test]

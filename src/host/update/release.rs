@@ -418,5 +418,7 @@ pub fn prune(p: &Paths) -> Vec<String> {
         }
         let _ = fs::remove_dir_all(path);
     }
-    manifest::collect(p, &kept, &dropped)
+    let mut said = manifest::collect(p, &kept, &dropped);
+    said.extend(manifest::remove_retired(p, &kept));
+    said
 }
