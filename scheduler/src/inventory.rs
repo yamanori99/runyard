@@ -316,6 +316,15 @@ pub struct Summary {
 /// Hours in a row an amount must have grown, with no job at any of them, to be reported.
 pub const GROWING: usize = 6;
 
+/// The name of the bytes in use on the file system of a path (followed by the path).
+pub const FS_BYTES: &str = "bytes used on the file system of";
+
+/// What the file system's use must have grown by over those hours to be reported. Logs and
+/// caches grow by themselves until their own clean-up (the runners' `_diag` for 14 days, the
+/// journal for 30), which is no leak; a leak that fills the disk in weeks grows by this much in
+/// hours (1 GiB in 6 hours is 4 GiB a day).
+pub const FS_GROWTH_MIN: u64 = 1 << 30;
+
 /// Over the summaries (oldest first): what appeared at the last look, and amounts that grew at
 /// every one of the last [`GROWING`] looks while no job ran (a job's own use comes and goes; a
 /// leak keeps growing when nothing runs).
@@ -344,7 +353,9 @@ pub fn trend(records: &[Summary]) -> Vec<String> {
         let grew = series
             .windows(2)
             .all(|w| matches!(w, [Some(a), Some(b)] if b > a));
-        if grew && let Some(Some(first)) = series.first() {
+        let big_enough =
+            |first: u64| !name.starts_with(FS_BYTES) || now.saturating_sub(first) >= FS_GROWTH_MIN;
+        if grew && let Some(Some(first)) = series.first().filter(|f| f.is_some_and(big_enough)) {
             out.push(format!(
                 "{name} grew at each of the last {GROWING} hourly looks with no job running ({first} -> {now})"
             ));
@@ -560,6 +571,27 @@ mod tests {
         }
         assert!(trend(&flat).is_empty());
         assert!(trend(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_file_system_grows_by_itself_a_little_and_a_leak_a_lot() {
+        let fs = format!("{FS_BYTES} /srv/runyard");
+        let at = |i: i64, bytes: u64| Summary {
+            at: i,
+            jobs: 0,
+            findings: BTreeSet::new(),
+            amounts: [(fs.clone(), bytes)].into(),
+        };
+        // 77 MB in 6 hours (logs that are kept for days): not reported
+        let slow: Vec<Summary> = (0..=GROWING as i64)
+            .map(|i| at(i, 29_547_388_928 + i as u64 * 12_000_000))
+            .collect();
+        assert!(trend(&slow).is_empty());
+        // 2 GiB in 6 hours: reported
+        let fast: Vec<Summary> = (0..=GROWING as i64)
+            .map(|i| at(i, 29_547_388_928 + i as u64 * 360_000_000))
+            .collect();
+        assert_eq!(trend(&fast).len(), 1);
     }
 
     #[test]

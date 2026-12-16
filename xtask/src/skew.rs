@@ -206,6 +206,28 @@ fn scenario(
     commit: &str,
     new_version: &str,
 ) -> R<()> {
+    // The older build sets the host up with the Ubuntu archive as it is just then; an archive
+    // that fails on its own (a package replaced between the lists and the download) is not what
+    // this test measures, so that one failure, and only that, starts the setup over, once.
+    let old_version = match set_up_old(root, work, old) {
+        Err(e) if e.contains(ARCHIVE_FAILED) => {
+            println!(
+                "  !!  the Ubuntu archive failed while {} set the host up; trying once more\n{e}",
+                old.what
+            );
+            set_up_old(root, work, old)?
+        }
+        r => r?,
+    };
+    println!("  ok  {} set the host up ({old_version})", old.what);
+    sync_to_this_commit(work, new, commit, new_version, old)
+}
+
+/// What apt says when the archive could not give the packages the lists name.
+const ARCHIVE_FAILED: &str = "Unable to fetch some archives";
+
+/// A fresh container, set up as a host by the older build; returns that build's version.
+fn set_up_old(root: &Path, work: &Path, old: &Old) -> R<String> {
     start_container(root)?;
     must(
         "useradd -m -s /bin/bash hostadmin && echo 'hostadmin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/hostadmin \
@@ -256,8 +278,16 @@ fn scenario(
         ));
     }
     master_runs()?;
-    println!("  ok  {} set the host up ({old_version})", old.what);
+    Ok(old_version)
+}
 
+fn sync_to_this_commit(
+    work: &Path,
+    new: &Path,
+    commit: &str,
+    new_version: &str,
+    old: &Old,
+) -> R<()> {
     // this commit's runyard syncs it to this commit's build
     let fleet = work.join("runyard.toml");
     fs::write(
