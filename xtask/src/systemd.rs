@@ -216,8 +216,10 @@ fn coverage() -> Option<PathBuf> {
     std::env::var_os("CARGO_LLVM_COV_TARGET_DIR").map(PathBuf::from)
 }
 
-/// Where each runyard process in the container writes the lines it runs (%c: as they run).
-const PROFILE: &str = "/var/lib/runyard-cov/runyard-systemd-%p%c.profraw";
+/// Where each runyard process in the container writes the lines it runs (%c: as they run). Not
+/// under a name that begins with "runyard": such a name is runyard's own, and doctor reports one
+/// that its records do not account for, as it would on a host.
+const PROFILE: &str = "/var/lib/llvm-cov/runyard-systemd-%p%c.profraw";
 
 /// Every process of the container, units included, writes its profile. runyard-scout sees the
 /// file system read-only: it alone is given the directory. Not every unit: ReadWritePaths= gives a
@@ -225,9 +227,9 @@ const PROFILE: &str = "/var/lib/runyard-cov/runyard-systemd-%p%c.profraw";
 /// then stay inside it, out of the runners' sight.
 fn count_lines_run() -> R<()> {
     must(&format!(
-        "install -d -m 1777 /var/lib/runyard-cov && systemctl set-environment LLVM_PROFILE_FILE={PROFILE} \
+        "install -d -m 1777 /var/lib/llvm-cov && systemctl set-environment LLVM_PROFILE_FILE={PROFILE} \
          && install -d /etc/systemd/system/runyard-scout.service.d \
-         && printf '[Service]\\nReadWritePaths=-/var/lib/runyard-cov\\n' > /etc/systemd/system/runyard-scout.service.d/runyard-cov.conf \
+         && printf '[Service]\\nReadWritePaths=-/var/lib/llvm-cov\\n' > /etc/systemd/system/runyard-scout.service.d/llvm-cov.conf \
          && systemctl daemon-reload"
     ))?;
     Ok(())
@@ -237,7 +239,7 @@ fn count_lines_run() -> R<()> {
 fn collect_lines_run(dir: &Path) -> R<()> {
     let (ok, out) = docker(&[
         "cp",
-        &format!("{NAME}:/var/lib/runyard-cov/."),
+        &format!("{NAME}:/var/lib/llvm-cov/."),
         &dir.to_string_lossy(),
     ])?;
     if !ok {
