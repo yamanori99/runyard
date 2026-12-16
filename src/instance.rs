@@ -221,9 +221,18 @@ pub struct ServiceState {
     /// systemd's FreezerState: "running", or "frozen" (and states on the way) when the unit's
     /// processes are held by the cgroup freezer; empty if systemd does not report it.
     pub freezer: String,
+    /// systemd's Result for the last run of the service ("success" when the runner exited 0).
+    pub result: String,
 }
 
 impl ServiceState {
+    /// A runner takes one job per start (`run --once`) and the unit starts it again a moment
+    /// after it ended: "activating (auto-restart)" after an exit 0 is the time between two jobs,
+    /// not a failure (a runner that fails reads the same, with another Result).
+    pub fn between_jobs(&self) -> bool {
+        self.active == "activating" && self.sub == "auto-restart" && self.result == "success"
+    }
+
     /// The unit's processes are held by the freezer: the runner keeps its GitHub session but
     /// takes and runs no job.
     pub fn frozen(&self) -> bool {
@@ -243,6 +252,8 @@ pub fn service_state(unit: &str) -> Result<ServiceState, String> {
             "SubState",
             "-p",
             "FreezerState",
+            "-p",
+            "Result",
         ],
     );
     if !o.ok {
@@ -259,6 +270,7 @@ pub fn service_state(unit: &str) -> Result<ServiceState, String> {
             .cloned()
             .unwrap_or_else(|| "unknown".into()),
         freezer: kv.get("FreezerState").cloned().unwrap_or_default(),
+        result: kv.get("Result").cloned().unwrap_or_default(),
     })
 }
 
@@ -410,6 +422,19 @@ pub fn note_host_labels(host: &Host, old: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_between_two_jobs_is_not_a_failure() {
+        let st = |active: &str, sub: &str, result: &str| ServiceState {
+            active: active.into(),
+            sub: sub.into(),
+            freezer: String::new(),
+            result: result.into(),
+        };
+        assert!(st("activating", "auto-restart", "success").between_jobs());
+        assert!(!st("activating", "auto-restart", "exit-code").between_jobs());
+        assert!(!st("active", "running", "success").between_jobs());
+    }
 
     #[test]
     fn a_record_says_which_labels_of_the_host_its_runner_has() {
