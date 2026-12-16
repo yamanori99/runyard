@@ -1763,6 +1763,11 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
                 &name,
                 format!("service {unit} active ({})", s.sub),
             )),
+            Ok(s) if s.between_jobs() => out.push(c(
+                Level::Ok,
+                &name,
+                format!("service {unit} is between two jobs (a runner takes one job per start; the unit starts it again within seconds)"),
+            )),
             Ok(s) if crate::cli::status::waiting_for_seat(host, unit, &s.active) => out.push(c(
                 Level::Ok,
                 &name,

@@ -4,6 +4,9 @@ use crate::instance::{self, Instance, Job};
 use crate::report::{Event, Report};
 use crate::sys::{self, Host};
 
+/// The unit of a runner that has just ended a job and starts again in a few seconds.
+const BETWEEN_JOBS: &str = "between jobs";
+
 pub struct Row {
     pub inst: Instance,
     pub service: String,
@@ -48,10 +51,8 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
                     String::new(),
                 ];
             }
-            let active = rs
-                .iter()
-                .filter(|r| r.service.starts_with("active"))
-                .count();
+            let up = |r: &Row| r.service.starts_with("active") || r.service == BETWEEN_JOBS;
+            let active = rs.iter().filter(|r| up(r)).count();
             let paused = rs.iter().filter(|r| r.service == PAUSED).count();
             let service = if active == n {
                 if n == 1 {
@@ -64,8 +65,15 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
             } else {
                 let bad: Vec<String> = rs
                     .iter()
-                    .filter(|r| !r.service.starts_with("active") && r.service != PAUSED)
-                    .map(|r| format!("{}: {}", r.inst.name, r.service))
+                    .filter(|r| !up(r) && r.service != PAUSED)
+                    // the repository is in the row; the runner's number tells which one
+                    .map(|r| {
+                        format!(
+                            "#{}: {}",
+                            r.inst.name.rsplit('.').next().unwrap_or(""),
+                            r.service
+                        )
+                    })
                     .collect();
                 let p = if paused > 0 {
                     format!(", {paused} {PAUSED}")
@@ -192,6 +200,7 @@ fn describe(inst: &Instance, journal_lines: usize) -> Row {
                         s.active, s.sub
                     )
                 }
+                Ok(s) if s.between_jobs() => BETWEEN_JOBS.to_string(),
                 Ok(s) => format!("{} ({})", s.active, s.sub),
                 Err(e) => format!("unknown: {e}"),
             };
@@ -982,6 +991,22 @@ mod tests {
             },
             job,
         }
+    }
+
+    #[test]
+    fn a_runner_between_two_jobs_counts_as_active_and_a_failing_one_is_named_by_its_number() {
+        let mut rows = vec![
+            row(1, "idle", None),
+            row(2, "idle", None),
+            row(3, "idle", None),
+        ];
+        rows[1].service = BETWEEN_JOBS.into();
+        assert_eq!(group_rows(&rows)[0][2], "active (all 3)");
+        rows[2].service = "failed (failed)".into();
+        assert_eq!(
+            group_rows(&rows)[0][2],
+            "2 of 3 active; #3: failed (failed)"
+        );
     }
 
     #[test]
