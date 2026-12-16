@@ -1306,21 +1306,44 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
 /// unit and a file that the release before placed and the next does not are removed by the
 /// switch and put back by a rollback, and what no release placed is reported, never removed.
 fn placed(c: &mut Check) -> R<()> {
-    let line = |doctor: &str| {
+    // the findings of doctor's `unexpected` about what runyard left (src/host/observe/footprint.rs);
+    // the container's own processes and services are not this case's
+    let footprint = |doctor: &str| -> Vec<String> {
         doctor
             .lines()
-            .find(|l| l.contains("] placed files"))
+            .find(|l| l.contains("] unexpected"))
+            // an OK line says what is accounted for, in words the findings also use
+            .filter(|l| !l.starts_with("[OK"))
+            .and_then(|l| l.split_once("unexpected"))
+            .map(|(_, rest)| rest.trim())
             .unwrap_or("")
-            .to_string()
+            .split("; ")
+            .filter(|f| {
+                [
+                    "named as runyard's",
+                    "no longer uses",
+                    "next update removes it",
+                    "a runner recorded on this host needs it",
+                    "runner user ",
+                ]
+                .iter()
+                .any(|m| f.contains(m))
+            })
+            .map(String::from)
+            .collect()
     };
     let (_, doctor) = sh("runyard doctor --plain --offline")?;
-    let l = line(&doctor);
-    if !l.starts_with("[OK") {
+    if !doctor.contains("] unexpected") {
+        return Err(format!("doctor has no check unexpected:\n{doctor}"));
+    }
+    let left = footprint(&doctor);
+    if !left.is_empty() {
         return Err(format!(
-            "runyard's places hold what no release placed (or doctor does not check them):\n{doctor}"
+            "after every check above, runyard left what its records do not account for:\n{}\n\n{doctor}",
+            left.join("\n")
         ));
     }
-    c.ok("after every check above, everything in runyard's places belongs to the release in use (doctor: placed files)");
+    c.ok("after every check above (runners added, removed with --purge, renamed, updates and rollbacks), everything named as runyard's on the host is accounted for by a runner record or a kept release (doctor: unexpected)");
     // the release in use pretends it placed a timer of its own and a file the next one drops
     let cur = must("readlink /opt/runyard/current | xargs basename")?
         .trim()
@@ -1371,12 +1394,12 @@ systemctl daemon-reload && systemctl enable -q --now runyard-gone.timer"
         "touch /var/lib/runyard/leftover && cp /etc/systemd/system/runyard-cleanup.timer /etc/systemd/system/runyard-stray.timer",
     )?;
     let (_, doctor) = sh("runyard doctor --plain --offline")?;
-    let l = line(&doctor);
+    let left = footprint(&doctor).join("\n");
     let (kept, _) =
         sh("test -e /var/lib/runyard/leftover && test -e /etc/systemd/system/runyard-stray.timer")?;
-    if !l.starts_with("[WARN")
-        || !l.contains("/var/lib/runyard/leftover")
-        || !l.contains("/etc/systemd/system/runyard-stray.timer")
+    if !doctor.contains("[WARN   ] unexpected")
+        || !left.contains("file /var/lib/runyard/leftover is named as runyard's")
+        || !left.contains("unit file runyard-stray.timer is named as runyard's")
         || !kept
     {
         return Err(format!(
@@ -1457,7 +1480,7 @@ fn names(c: &mut Check) -> R<()> {
     ))?;
     // the stand-ins of the scenarios before are removed, so that the seat stays with this runner
     must(
-        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/wait.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.*; done; systemctl daemon-reload; true",
+        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/wait.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.* /etc/systemd/system/runyard-acme_$g.slice; systemctl stop runyard-acme_$g.slice; for u in $(cut -d: -f1 /etc/passwd | grep \"^ry-$g-\"); do userdel $u; done; done; systemctl daemon-reload; true",
     )?;
     // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
     // in its queue ("inactive (dead)", nothing in its journal), which is no failure
