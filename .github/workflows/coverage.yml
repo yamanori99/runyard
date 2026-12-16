@@ -1,7 +1,7 @@
 # How much of the program the tests run (cargo llvm-cov). Its own workflow, apart from Lint: the
-# development build (dev.yml) starts when Lint ends, and the real-systemd test counted here on a
-# push to main takes about 10 minutes. Not a required check, and nothing is sent anywhere but the
-# badges branch. A change to documentation only (Markdown, docs/) is not counted.
+# development build (dev.yml) starts when Lint ends, and the real-systemd test counted here takes
+# about 10 minutes. Not a required check, and nothing is sent anywhere but the badges branch. A
+# change to documentation only (Markdown, docs/) is not counted.
 name: Coverage
 
 on:
@@ -21,9 +21,10 @@ concurrency:
 
 jobs:
   # How much of the program the tests run (cargo llvm-cov), in the run's summary. Not a required
-  # check, and nothing is sent anywhere. On a push to main the real-systemd test (cargo xtask
-  # systemd-test, about 10 min) is counted too, and that sum is the README's badge; a pull
-  # request counts cargo test only.
+  # check, and nothing is sent anywhere. The real-systemd test (cargo xtask systemd-test, about
+  # 10 min) runs and is counted too on a push to main, where that sum is the README's badge, and
+  # on a pull request that changes what runs on a host (the list below); any other pull request
+  # counts cargo test only.
   coverage:
     name: coverage (in the run's summary)
     runs-on: ubuntu-latest
@@ -32,6 +33,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # Whether the real-systemd test runs: always on main; on a pull request, when it changes
+      # what runs on a host, the test itself or what builds the program. Under the coverage of
+      # the test, what runs in its container is checked as doctor checks a host, which cargo test
+      # alone does not show.
+      - name: What runs the real-systemd test
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          systemd=false
+          if [[ "${EVENT}" == push && "${REF}" == refs/heads/main ]]; then
+            systemd=true
+          elif [[ "${EVENT}" == pull_request ]]; then
+            files="$(git diff --name-only "${BASE}...${HEAD}")"
+            host='^(src/host/|src/cli/doctor\.rs$|src/config\.rs$|host/|scheduler/|tests/systemd/|xtask/src/systemd\.rs$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|build\.rs$|\.github/workflows/coverage\.yml$)'
+            if grep -qE "${host}" <<< "${files}"; then
+              systemd=true
+              grep -E "${host}" <<< "${files}" | sed 's/^/what runs on a host: /'
+            else
+              echo "::notice::nothing that runs on a host changed: the real-systemd test is skipped"
+            fi
+          fi
+          echo "systemd=${systemd}" >> "${GITHUB_OUTPUT}"
 
       - name: Rust of rust-toolchain.toml, with llvm-tools
         run: |
@@ -42,13 +72,13 @@ jobs:
         run: cargo install --locked cargo-llvm-cov --version 0.9.4
 
       - name: Tests with coverage
-        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        if: steps.what.outputs.systemd != 'true'
         run: cargo llvm-cov --locked --workspace --summary-only | tee "${RUNNER_TEMP}/coverage.txt"
 
       # docs/development.md, Coverage: the lines runyard runs in the container count with those
       # of cargo test. A failing test fails the job, and the badge keeps its last value.
       - name: Tests and the real-systemd test with coverage
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.what.outputs.systemd == 'true'
         run: |
           set -euo pipefail
           # shellcheck source=/dev/null
@@ -60,7 +90,7 @@ jobs:
 
       - name: Summary
         env:
-          SYSTEMD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'yes' || '' }}
+          SYSTEMD: ${{ steps.what.outputs.systemd == 'true' && 'yes' || '' }}
         run: |
           {
             echo "## Coverage (cargo llvm-cov${SYSTEMD:+, with the real-systemd test})"

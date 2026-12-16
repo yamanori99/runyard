@@ -45,7 +45,7 @@ What no test here covers: GitHub's real API (the stand-in follows the documented
 
 ### Coverage
 
-CI counts both on every push to main and makes the README badge from the sum (a pull request counts `cargo test` only). To count them here:
+CI counts both on every push to main and makes the README badge from the sum. A pull request counts both too when it changes what runs on a host (`src/host/`, `host/`, `scheduler/`, doctor, the settings, the build, or the test itself; the list is in `.github/workflows/coverage.yml`), and `cargo test` only otherwise: under coverage, the test's own files sit in the container as they would on a host, and doctor checks them as it checks a host. To count them here:
 
 ```sh
 source <(cargo llvm-cov show-env --sh)
