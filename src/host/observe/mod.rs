@@ -5,6 +5,7 @@
 //! that run go on. It also keeps what each job did: how heavy it was (job_sizes.rs) and its series
 //! (series.rs). It changes nothing on the host apart from these records.
 
+pub mod footprint;
 pub mod inventory;
 pub mod look;
 pub mod series;

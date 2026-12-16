@@ -62,6 +62,24 @@ const VAR_NAMES: &[&str] = &[
 /// The names this version keeps in /etc/runyard.
 const ETC_NAMES: &[&str] = &["runyard.conf", "instances", "tokens", "unbadged"];
 
+/// Names an older runyard kept in its own places that this one no longer uses (the footprint
+/// reports each as such). A release from before manifests could not list what it placed, so
+/// pruning releases never collected these: the next prune removes each that no release kept
+/// still lists.
+pub const RETIRED: &[(&str, &str)] = &[
+    // moved to /run/runyard-scout in 0.22 (#154)
+    (VAR, "token-expiry"),
+];
+
+/// The transient units runyard starts with systemd-run (by name, or by the start of it for those
+/// named with a process id).
+pub const TRANSIENT_UNITS: &[&str] = &[
+    "runyard-sync.service",
+    "runyard-install.service",
+    "runyard-update.service",
+];
+pub const TRANSIENT_PREFIXES: &[&str] = &["runyard-probe-"];
+
 /// Files outside runyard's directories that this version writes whole.
 const FILES: &[&str] = &[
     "/usr/local/bin/runyard",
@@ -255,6 +273,42 @@ pub fn on_host(p: &Paths, abs: &str) -> Option<PathBuf> {
     Some(a.to_path_buf())
 }
 
+/// Remove the names of [`RETIRED`] that no release of `kept` lists; a line for each. Nothing is
+/// removed while a kept release has no manifest (what it uses is not known).
+pub fn remove_retired(p: &Paths, kept: &[Option<Manifest>]) -> Vec<String> {
+    if kept.iter().any(Option::is_none) {
+        return vec![];
+    }
+    let mut said = vec![];
+    for (dir, name) in RETIRED {
+        if kept
+            .iter()
+            .flatten()
+            .any(|m| m.names_in(dir).contains(name))
+        {
+            continue;
+        }
+        let Some(f) = on_host(p, &format!("{dir}/{name}")) else {
+            continue;
+        };
+        let Ok(m) = fs::symlink_metadata(&f) else {
+            continue;
+        };
+        let r = if m.is_dir() {
+            fs::remove_dir_all(&f)
+        } else {
+            fs::remove_file(&f)
+        };
+        match r {
+            Ok(()) => said.push(format!(
+                "removed {dir}/{name} (an older runyard kept it; no release uses it)"
+            )),
+            Err(e) => said.push(format!("could not remove {}: {e}", f.display())),
+        }
+    }
+    said
+}
+
 /// Put the manifest and the unit files of this build into the staged release `dir`.
 pub fn stage(dir: &Path) -> Result<(), String> {
     let units = dir.join("units");
@@ -335,53 +389,6 @@ pub fn collect(p: &Paths, kept: &[Option<Manifest>], dropped: &[Manifest]) -> Ve
         }
     }
     said
-}
-
-/// What is in runyard's places but in no manifest of `known` (the release in use and the one
-/// kept before it): unit files named runyard* in the systemd directory and names in runyard's
-/// directories. Runners' own units (their drop-in directories and their slices) are not files of
-/// a release and are left out.
-pub fn unknown(host: &crate::sys::Host, known: &[&Manifest]) -> Vec<String> {
-    let mut out = vec![];
-    let sd = host.p("/etc/systemd/system");
-    if let Ok(rd) = fs::read_dir(&sd) {
-        let mut names: Vec<String> = rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        for n in names {
-            if !removable_unit(&n)
-                || known.iter().any(|m| m.units.contains(&n))
-                || is_runners_slice(&sd.join(&n))
-            {
-                continue;
-            }
-            out.push(format!("/etc/systemd/system/{n}"));
-        }
-    }
-    for dir in [OPT, VAR, ETC] {
-        let Ok(rd) = fs::read_dir(host.p(dir)) else {
-            continue;
-        };
-        let mut names: Vec<String> = rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        for n in names {
-            if !known.iter().any(|m| m.names_in(dir).contains(n.as_str())) {
-                out.push(format!("{dir}/{n}"));
-            }
-        }
-    }
-    out
-}
-
-/// The slice unit of a repository's runners (written per repository, not part of a release).
-fn is_runners_slice(f: &Path) -> bool {
-    f.extension().is_some_and(|x| x == "slice")
-        && fs::read_to_string(f).is_ok_and(|t| t.starts_with("# Written by runyard: the runners"))
 }
 
 #[cfg(test)]
@@ -514,37 +521,25 @@ mod tests {
     }
 
     #[test]
-    fn what_no_release_placed_is_reported_as_unknown() {
-        let root = std::env::temp_dir().join(format!("runyard-unknown-{}", std::process::id()));
+    fn a_name_an_older_version_kept_goes_unless_a_kept_release_lists_it() {
+        let root = std::env::temp_dir().join(format!("runyard-retired-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let host = crate::sys::Host::new(Some(root.clone()));
-        let sd = host.p("/etc/systemd/system");
-        fs::create_dir_all(&sd).unwrap_or_default();
-        fs::create_dir_all(host.p(VAR)).unwrap_or_default();
-        for (f, t) in [
-            ("runyard-master.service", "x"),
-            ("runyard-gone.timer", "x"),
-            (
-                "runyard-acme_x.slice",
-                "# Written by runyard: the runners acme/x\n",
-            ),
-            ("ssh.service", "x"),
-        ] {
-            fs::write(sd.join(f), t).unwrap_or_default();
-        }
-        // a runner's drop-in directory: not a unit file
-        fs::create_dir_all(sd.join("runyard-runner@acme.x.1.service.d")).unwrap_or_default();
-        for n in ["series", "leftover"] {
-            fs::write(host.p(VAR).join(n), "").unwrap_or_default();
-        }
-        let b = Manifest::this_build();
-        assert_eq!(
-            unknown(&host, &[&b]),
-            [
-                "/etc/systemd/system/runyard-gone.timer",
-                "/var/lib/runyard/leftover"
-            ]
-        );
+        let mut p = Paths::get();
+        p.var_lib = root.join("var");
+        let old = p.var_lib.join("token-expiry");
+        fs::create_dir_all(&old).unwrap_or_default();
+        fs::write(old.join("example"), "x").unwrap_or_default();
+        // a kept release without a manifest: what it uses is not known, nothing goes
+        assert!(remove_retired(&p, &[Some(m(&[], &[], &[])), None]).is_empty());
+        assert!(old.exists());
+        // a kept release still lists it: it stays
+        assert!(remove_retired(&p, &[Some(m(&[], &[], &["token-expiry"]))]).is_empty());
+        assert!(old.exists());
+        // no kept release lists it: it goes, and is said
+        let said = remove_retired(&p, &[Some(m(&[], &[], &["series"]))]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!old.exists());
+        assert!(remove_retired(&p, &[Some(m(&[], &[], &[]))]).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -6,6 +6,19 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Added
+
+- `doctor` checks everything runyard leaves on a host against what the host's runner records and its kept releases account for: unit files and loaded units, runner users and groups, runner directories, network namespaces and links, the nftables table, and the names in runyard's directories. A leftover is named (as an older version's when it has a name runyard no longer uses, such as `lab-runner`), a recorded runner that lacks one of these is named, and a runner user that lingers, has a crontab or keeps a file in `/dev/shm` fails.
+- `doctor` keeps the count of memory cgroups removed but not yet freed, the kernel memory that cannot be reclaimed, the kernel's per-CPU memory and the entries of `/tmp` and `/var/tmp` in its hourly looks, and warns when one grew every day for 6 days.
+
+### Changed
+
+- `doctor`'s check `placed files` is part of `unexpected`, which now also covers everything runyard leaves on the host.
+
+### Fixed
+
+- An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
+
 ## [0.22.0] - 2026-12-15
 
 This release closes a number of security findings, changes the shape of the declaration file, and makes `sync` stop instead of guessing. Read Upgrade first.

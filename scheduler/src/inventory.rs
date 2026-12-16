@@ -364,6 +364,67 @@ pub fn trend(records: &[Summary]) -> Vec<String> {
     out
 }
 
+/// The name of the count of memory cgroups that were removed but are not freed yet: a runner
+/// starts again after each job, and the cgroups of its last start stay while page cache they used
+/// is held. The kernel frees them under memory pressure, so many is no failure, but a count that
+/// grows day after day is reported.
+pub const DYING_CGROUPS: &str = "memory cgroups removed but not yet freed";
+/// The kernel memory that cannot be reclaimed (SUnreclaim), in bytes.
+pub const UNRECLAIMABLE: &str = "kernel memory that cannot be reclaimed bytes";
+/// The per-CPU allocations of the kernel (Percpu; dying cgroups hold some), in bytes.
+pub const PERCPU: &str = "kernel per-CPU memory bytes";
+/// The entries of the shared temporary directories.
+pub const TEMP_ENTRIES: &str = "entries in /tmp and /var/tmp";
+
+/// Days in a row an amount of [`DAILY`] must have grown to be reported.
+pub const DAYS: usize = 6;
+
+/// Amounts that jobs make grow and that nothing gives back within days: compared one day to the
+/// next, jobs or not. Each with how much it must have grown over [`DAYS`] days to be reported
+/// (they grow a little by themselves; a leak keeps growing).
+pub const DAILY: &[(&str, u64)] = &[
+    (DYING_CGROUPS, 2000),
+    (UNRECLAIMABLE, 512 << 20),
+    (PERCPU, 128 << 20),
+    (TEMP_ENTRIES, 50),
+];
+
+/// Over the summaries (oldest first): the amounts of [`DAILY`] that grew from each day to the next
+/// for the last [`DAYS`] days, by at least their minimum. A day is the newest look at most 3 hours
+/// older than a whole number of days before the last look; with a day missing, nothing is said.
+pub fn daily(records: &[Summary]) -> Vec<String> {
+    let mut out = vec![];
+    let Some(last) = records.last() else {
+        return out;
+    };
+    let mut days = vec![];
+    for d in (0..=DAYS as i64).rev() {
+        let at = last.at - d * 86400;
+        match records
+            .iter()
+            .rev()
+            .find(|r| r.at <= at && r.at > at - 3 * 3600)
+        {
+            Some(r) => days.push(r),
+            None => return out,
+        }
+    }
+    for (name, min) in DAILY {
+        let series: Vec<Option<u64>> = days.iter().map(|r| r.amounts.get(*name).copied()).collect();
+        let grew = series
+            .windows(2)
+            .all(|w| matches!(w, [Some(a), Some(b)] if b > a));
+        if let (true, Some(Some(first)), Some(Some(now))) = (grew, series.first(), series.last())
+            && now.saturating_sub(*first) >= *min
+        {
+            out.push(format!(
+                "{name} grew every day for the last {DAYS} days ({first} -> {now})"
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,5 +698,44 @@ mod tests {
             names(unneeded(&active, &["lxd".into()], &set(&["upower"]))),
             ["ModemManager"]
         );
+    }
+
+    fn day(at: i64, dying: u64) -> Summary {
+        let mut s = Summary {
+            at,
+            ..Summary::default()
+        };
+        s.amounts.insert(DYING_CGROUPS.to_string(), dying);
+        s
+    }
+
+    #[test]
+    fn what_grows_day_after_day_is_reported() {
+        // hourly looks for 7 days, with jobs: the count grows by 500 a day
+        let grows: Vec<Summary> = (0..=7 * 24)
+            .map(|h| {
+                let mut s = day(h * 3600, 1000 + (h as u64) * 500 / 24);
+                s.jobs = 1;
+                s
+            })
+            .collect();
+        assert_eq!(daily(&grows).len(), 1);
+        // the same with one day where it fell (the kernel freed them)
+        let mut freed = grows.clone();
+        for s in freed.iter_mut().skip(3 * 24).take(24) {
+            s.amounts.insert(DYING_CGROUPS.to_string(), 10);
+        }
+        assert!(daily(&freed).is_empty());
+        // growing, but by less than its minimum
+        let slow: Vec<Summary> = (0..=7 * 24)
+            .map(|h| day(h * 3600, 1000 + h as u64))
+            .collect();
+        assert!(daily(&slow).is_empty());
+        // fewer than DAYS days of looks: nothing is said
+        let short: Vec<Summary> = (0..=3 * 24)
+            .map(|h| day(h * 3600, (h as u64) * 1000))
+            .collect();
+        assert!(daily(&short).is_empty());
+        assert!(daily(&[]).is_empty());
     }
 }

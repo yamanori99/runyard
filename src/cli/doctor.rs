@@ -125,7 +125,6 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     }
     out.push(check_version());
     out.push(check_release(host));
-    out.push(check_placed(host));
     out.push(check_runner_package(host));
     out.push(check_disk(host, &conf));
     out.push(check_memory(host));
@@ -452,51 +451,6 @@ fn check_release(host: &Host) -> Check {
             ),
         ),
     }
-}
-
-/// Nothing in runyard's places that no release placed: unit files named runyard*, and the names
-/// in /opt/runyard, /var/lib/runyard and /etc/runyard, against the manifests of the release in
-/// use and of the one kept before it. What a release placed and its successor dropped is removed
-/// by the update; anything else is reported, never removed.
-fn check_placed(host: &Host) -> Check {
-    let name = "placed files";
-    let releases = host.p("/opt/runyard/releases");
-    let id = |l: &str| {
-        fs::read_link(host.p(l))
-            .ok()
-            .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
-    };
-    let Some(cur) = id("/opt/runyard/current") else {
-        return c(Level::Skip, name, "no release in use");
-    };
-    let Some(now) = crate::host::manifest::read(&releases.join(&cur).join("manifest.json")) else {
-        return c(
-            Level::Skip,
-            name,
-            format!("release {cur} has no manifest (from before 0.22); the next update writes one"),
-        );
-    };
-    let prev = fs::read_to_string(releases.join(&cur).join("previous"))
-        .ok()
-        .and_then(|t| crate::host::manifest::read(&releases.join(t.trim()).join("manifest.json")));
-    let known: Vec<&crate::host::manifest::Manifest> =
-        std::iter::once(&now).chain(prev.as_ref()).collect();
-    let unknown = crate::host::manifest::unknown(host, &known);
-    if unknown.is_empty() {
-        return c(
-            Level::Ok,
-            name,
-            format!("everything in runyard's places belongs to release {cur}"),
-        );
-    }
-    c(
-        Level::Warn,
-        name,
-        format!(
-            "placed by no runyard release: {}; runyard leaves them alone (remove them if nothing else needs them)",
-            unknown.join(", ")
-        ),
-    )
 }
 
 /// Every line of the settings file is a known setting with a valid value: a misspelt key would
@@ -1474,24 +1428,34 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
     out
 }
 
-/// Everything that runs here, against what is expected (host/inventory.rs): what the list does
-/// not name is unknown (WARN), what crosses a boundary fails, and what appeared since the last
-/// hourly look or keeps growing with no job is reported too.
+/// Everything on this host against what is expected (host/observe/inventory.rs): the processes,
+/// sudo rules, shared temporary files and journal writers, and everything runyard left (units,
+/// users, runner directories, namespaces, links, names in its places: host/observe/footprint.rs).
+/// What the lists do not name is unknown (WARN), what crosses a boundary fails, and what appeared
+/// since the last hourly look or keeps growing is reported too.
 fn check_inventory(host: &Host, conf: &sys::Conf) -> Check {
+    use runyard_scheduler::inventory::Class;
     let name = "unexpected";
-    if host.is_fake() {
-        return c(Level::Skip, name, "not looked at (a test root)");
-    }
-    let (fail, warn, lines) = crate::host::observe::inventory::report(
-        conf,
-        &crate::host::Paths::get().var_lib,
-        crate::host::master::demand::now_epoch(),
-    );
+    let (fail, warn, lines) = if host.is_fake() {
+        // a test root: only what runyard left in files (no processes, units or journal here)
+        let f = crate::host::observe::footprint::look(host, conf);
+        (
+            f.iter().any(|f| f.class == Class::Unexpected),
+            !f.is_empty(),
+            f.into_iter().map(|f| f.why).collect::<Vec<_>>(),
+        )
+    } else {
+        crate::host::observe::inventory::report(
+            conf,
+            &crate::host::Paths::get().var_lib,
+            crate::host::master::demand::now_epoch(),
+        )
+    };
     if lines.is_empty() {
         return c(
             Level::Ok,
             name,
-            "every process, sudo rule, shared temporary file and journal writer is one this host is expected to have; nothing new or growing since the hourly looks",
+            "every process, sudo rule, shared temporary file and journal writer is one this host is expected to have, and everything named as runyard's is accounted for by a runner record or a kept release; nothing new or growing since the hourly looks",
         );
     }
     let level = if fail {
