@@ -12,6 +12,9 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `doctor` checks everything runyard leaves on a host against what the host's runner records and its kept releases account for: unit files and loaded units, runner users and groups, runner directories, network namespaces and links, the nftables table, and the names in runyard's directories. A leftover is named (as an older version's when it has a name runyard no longer uses, such as `lab-runner`), a recorded runner that lacks one of these is named, and a runner user that lingers, has a crontab or keeps a file in `/dev/shm` fails.
 - `doctor` also looks in `/`, `/opt`, `/srv`, `/etc`, `/var/lib`, `/var/log`, `/var/cache`, `/usr/local` and `/home` for runyard's own directories and what an older version left beside them (such as a `lab-runner` directory).
 - `doctor` keeps the count of memory cgroups removed but not yet freed, the kernel memory that cannot be reclaimed, the kernel's per-CPU memory and the entries of `/tmp` and `/var/tmp` in its hourly looks, and warns when one grew every day for 6 days.
+- `doctor` has a check `read tokens`. It warns when the host has no read token, or none for an owner whose repositories it serves, and says what follows: seats go by turns, and the host installs no new runyard by itself, because it cannot check a build's provenance. `runyard init` ends with `doctor`, so a new host says so at once.
+- `sync` stops, and changes nothing, when two declared hosts have the same `/etc/machine-id`: one was copied from the other's disk, with its SSH host keys and, if runyard was installed before, its runner registrations and read tokens.
+- `sync` warns when a machine calls itself by another name than the declaration reaches it by. Its runners are named after the machine on GitHub.
 
 ### Changed
 
@@ -21,6 +24,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 - A host on a development build of the oldest version that a release takes over (for example 0.22.0-DEV when 0.23.0 takes over from 0.22.0) is taken over, as the sync on your machine already counted it; the host's own check had read it as older than that version and asked for a new installation.
 - `sync` stops, and changes nothing, when two declared hosts have the same machine name. Their runners would be named alike on GitHub (`<name>-<n>`), and registering one would take over the other's runners (registration uses `--replace`), for example on a host cloned from another's disk.
+- `sync --host <host>` compares that host's machine name with those of the other declared hosts too. It compared only the hosts it was about to change, so a sync of one host could still take over the runners of another with the same name.
 - While memory held the free seats back, an idle runner of a repository with nothing queued kept its seat, and the jobs queued for another repository waited until a running job ended. That runner now gives its seat to the repository with jobs queued, as it does when every seat is taken.
 - `status` names a job that a runner's stop cut off for 24 hours, no longer for as long as the host runs; the record keeps such lines for 30 days.
 - `status` names the GitHub job each busy runner runs again, and runyard-scout no longer takes busy runners for idle ones when it warns of queued jobs that wait. Since 0.22.0, runyard-scout runs as a user of its own and could not see the runners' processes or files: every running job stayed at "no address yet".
