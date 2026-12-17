@@ -523,7 +523,7 @@ fn stop_if_idle_as(
             .or_else(|| acknowledged(u).then(|| "a job it had just taken".to_string()));
         if let Some(job) = job {
             let line = format!("{} {u}: {job}", crate::host::now_utc("%Y-%m-%d %H:%M:%SZ"));
-            crate::host::update::steps::append(&p.drain_dir.join("cancelled"), &line);
+            note_cancelled(p, &line);
             out.line(&format!(
                 "WARNING: {u} took the job \"{job}\" in the moment it was stopped; that job was cancelled (re-run it on GitHub)"
             ));
@@ -757,8 +757,63 @@ pub fn recover(p: &Paths, out: &mut dyn Out) -> Result<(), Vec<String>> {
 }
 
 /// Jobs a stop cut off (recorded by stop_if_idle), newest last.
+/// How long `status` names a job that a stop cut off: long enough to be seen and re-run. GitHub
+/// shows the job as cancelled, and runyard-master's journal keeps the line.
+pub const CANCELLED_SHOWN_SECS: i64 = 24 * 3600;
+
+/// How long the file keeps a line: older ones are dropped when a new one is written.
+const CANCELLED_KEPT_SECS: i64 = 30 * 24 * 3600;
+
+/// The jobs a stop cut off in the last [`CANCELLED_SHOWN_SECS`], oldest first.
 pub fn cancelled(p: &Paths) -> Vec<String> {
-    lines(&p.drain_dir.join("cancelled"))
+    within(
+        lines(&p.drain_dir.join("cancelled")),
+        super::demand::now_epoch(),
+        CANCELLED_SHOWN_SECS,
+    )
+}
+
+/// Record a job that a stop cut off, dropping lines older than [`CANCELLED_KEPT_SECS`].
+fn note_cancelled(p: &Paths, line: &str) {
+    let f = p.drain_dir.join("cancelled");
+    let mut kept = within(lines(&f), super::demand::now_epoch(), CANCELLED_KEPT_SECS);
+    kept.push(line.to_string());
+    let body: String = kept.iter().map(|l| format!("{l}\n")).collect();
+    let _ = crate::host::write_atomic(&f, body.as_bytes(), 0o644);
+}
+
+/// The lines ("YYYY-MM-DD HH:MM:SSZ ...") written less than `secs` before `now`. A line without
+/// a time, or with one more than 5 minutes ahead, is not runyard's: left out.
+fn within(lines: Vec<String>, now: i64, secs: i64) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|l| {
+            l.get(..20)
+                .and_then(|t| super::demand::epoch_of(&t.replacen(' ', "T", 1)))
+                .is_some_and(|at| at <= now + 300 && now - at < secs)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod cancelled_tests {
+    #[test]
+    fn a_cancelled_job_is_shown_for_a_day_then_left_out() {
+        let at = super::super::demand::epoch_of("2026-12-14T19:08:28Z").unwrap_or_default();
+        let l = vec![
+            "2026-12-14 19:08:28Z runyard-runner@example.A.jl.4.service: test".to_string(),
+            "not a line of runyard's".to_string(),
+        ];
+        assert_eq!(
+            super::within(l.clone(), at + 3600, super::CANCELLED_SHOWN_SECS).len(),
+            1
+        );
+        assert!(super::within(l.clone(), at + 3 * 86400, super::CANCELLED_SHOWN_SECS).is_empty());
+        assert!(
+            super::within(l, at - 3600, super::CANCELLED_SHOWN_SECS).is_empty(),
+            "from the future"
+        );
+    }
 }
 
 #[cfg(test)]
