@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Rust v1.100+](https://img.shields.io/badge/rust-v1.100%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-runyard runs self-hosted GitHub Actions runners on your own Linux machines, so that the CI of **your private repositories** can run there with the workflows you already have for GitHub-hosted runners.
+runyard runs self-hosted GitHub Actions runners on bare-metal Linux machines of your own, with no virtual machines, containers or Kubernetes, so that the CI of **your private repositories** can run there with the workflows you already have for GitHub-hosted runners.
 
 > [!CAUTION]
 > - Experimental, by one person for their own machines; 0.x versions may break compatibility.
@@ -101,6 +101,7 @@ To make one public after all, take it off your hosts first: remove it from `runy
 - `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
 - `runyard sync` is the one command that changes hosts: it shows a plan, asks once, and ends with one line that says whether everything is as declared and, if not, what to type next. A runyard you built yourself (`cargo build`) only shows the plan: it changes no host unless you pass `--allow-local-build`.
 - `runyard update` installs the latest release on your workstation, and nothing else. Each host follows its channel by itself in its nightly maintenance window, and `runyard sync` brings it to the build your declaration names.
+- When GitHub cancels a job as "not acquired by Runner", or a runner's stop cuts one off, `status` names it for a day: re-run it on GitHub ([docs/hosts.md](docs/hosts.md#jobs-that-need-a-re-run)).
 - While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
 - Exit codes: 0 done, or all is well; 1 something was found wrong (a `doctor` failure, a `sync` that ends with ✗); 2 the command could not run (its arguments, a file, SSH, GitHub); 3 not now: a runner was busy (`remove --idle-only`) or a person has to change something first (`host check-upgrade`).
 
