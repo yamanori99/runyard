@@ -16,10 +16,10 @@ It is made for the CI of **your private repositories**. The workflows you alread
 >
 > - **Private repositories only.** Public repositories and pull requests from forks never run on your hosts.
 > - **Jobs run on the host itself.** runyard runs as root, and each job runs in a systemd sandbox, not in a virtual machine. Some failures have been tested only in containers, not on a real host ([docs/design.md](docs/design.md#not-verified-on-a-real-host)).
-> - **Give each host to runyard alone.** Other programs on a host share its memory with the jobs, and the nightly OS update may reboot the host without waiting for them ([docs/hosts.md](docs/hosts.md#a-host-for-runyard-alone)).
-> - **Keep hosts on.** A host updates itself every night. A host that was off or offline for more than 2 days takes no job until its next night or until you run `runyard sync`.
+> - **Give each host to runyard alone.** Other programs on a host share its memory with the jobs, and the daily OS update may reboot the host without waiting for them ([docs/hosts.md](docs/hosts.md#a-host-for-runyard-alone)).
+> - **Keep hosts on.** A host updates itself once a day, in its maintenance window. A host that was off or offline for more than 2 days takes no job until its next window or until you run `runyard sync`.
 > - **Several hosts are new.** So far runyard has run on a single host. Several hosts sharing the same repositories have not been tried on real machines yet.
-> - **Used mainly with Julia and Python.** runyard does not depend on the language, but its day-to-day use has been CI for Julia and Python. Problems seen only with other toolchains may take longer to fix. There are workflow examples for Julia, Python, Rust and Lean.
+> - **Used mainly with Julia and Python.** runyard does not depend on the language, but its day-to-day use has been CI for Julia and Python. Problems seen only with other toolchains may take longer to fix. The workflow examples for Julia, Python, Rust and Lean in this repository were checked with actionlint only, not run on a host.
 > - **Known issue.** When many jobs are queued at once, GitHub sometimes cancels one as "not acquired". `runyard status` names it, so that you can re-run it.
 
 ## How it works
@@ -30,7 +30,7 @@ It is made for the CI of **your private repositories**. The workflows you alread
 1. **`runyard init`** prepares each host over SSH.
 2. **Declare** your hosts and repositories in `runyard.toml`. Keep this file in a private repository of your own.
 3. **`runyard sync`** makes the hosts match the file, over SSH. It registers the runners with your repositories and sets the repository variable `CI_RUNS_ON`.
-4. **Each host then works on its own.** It asks GitHub for queued jobs, runs them, and installs new runyard releases at night.
+4. **Each host then works on its own.** It asks GitHub for queued jobs, runs them, and installs new runyard releases in its daily maintenance window.
 
 Your admin rights on GitHub stay on your workstation. A host holds at most a read-only token. It only connects out to GitHub, so it needs no open port, and it never reads your configuration repository.
 
@@ -40,7 +40,7 @@ Each time you push:
 
 1. You push. (A pull request from a fork always runs on GitHub-hosted runners.)
 2. GitHub queues the job for the labels in `CI_RUNS_ON`. On the host, `runyard-scout` sees the queue with its read-only token. Without a token, the runners take turns.
-3. `runyard-master` gives a free seat to a runner of that repository, and the runner comes online. A seat is a place for one job; a host has `max-concurrent-jobs` seats.
+3. `runyard-master` gives a free seat to a runner of that repository, and the runner comes online. A seat is a place for one job. A host has `max-concurrent-jobs` seats.
 4. The runner takes the job and runs it. `runyard-clerk` checks the job before it starts and cleans up after it.
 5. The log and the result appear on GitHub, as with a GitHub-hosted runner.
 
@@ -48,7 +48,7 @@ Each time you push:
 
 You need:
 
-- **Hosts:** machines with Ubuntu Server (x86-64) that you reach with `ssh <host>` and may use `sudo` on.
+- **Hosts:** machines with Ubuntu Server 26.04 (x86-64) that you reach with `ssh <host>` and may use `sudo` on.
 - **A workstation:** macOS (Apple silicon) or Linux (x86-64), with the GitHub CLI `gh` signed in.
 - **Private repositories** on GitHub.
 
@@ -93,11 +93,11 @@ Most workflows run unchanged. These are the differences from `ubuntu-latest`:
 
 | | GitHub-hosted (`ubuntu-latest`) | runyard host |
 |---|---|---|
-| OS | the Ubuntu release behind `ubuntu-latest` | what you installed on the host (the same release is recommended) |
+| OS | the Ubuntu release behind `ubuntu-latest` | Ubuntu Server 26.04; the setup stops on another release |
 | Machine | a new virtual machine for each job | the same machine, cleaned before and after each job ([docs/hosts.md](docs/hosts.md#between-jobs)) |
 | Toolchains | many are preinstalled | only basic tools and `gh`; use `setup-*` actions (`julia-actions/setup-julia`, `actions/setup-python`, `dtolnay/rust-toolchain`, ...) |
 | Caches | some toolchains are in the tool cache | empty at the start of each job; `actions/cache` and `julia-actions/cache` work as on GitHub |
-| `sudo` | available | not available; add the packages a job needs to the host's package list |
+| `sudo` | available | not available; install the apt packages a job needs on the host yourself |
 | Jobs at once | practically unlimited | at most `max-concurrent-jobs` per host; the rest wait on GitHub |
 | CPU and memory | a fixed size per job | the host's, shared by the jobs that run at once ([docs/hosts.md](docs/hosts.md#seats-and-resources)) |
 | Network | the internet | the internet, but not your LAN ([docs/hosts.md](docs/hosts.md#network)) |
@@ -109,7 +109,7 @@ A job's name cannot say where it runs. GitHub sets the name before it picks a ru
 
 A repository that uses your hosts must stay private, even after it stops using them. Its run logs name your hosts and their paths. And in a public repository, anyone who can open a pull request could run code on your hosts.
 
-runyard refuses public repositories. If a repository it serves becomes public, its runners stop and are emptied at once, and its jobs are refused. `status`, `doctor` and `sync` all say so.
+runyard refuses public repositories. `sync` registers no runner for one, and the job hook refuses every job of one. A host with a read token also asks GitHub every 5 minutes whether a repository it serves has become public. If so, the repository's idle runners stop and their files are emptied, and a runner with a job follows when the job ends. `status`, `doctor` and `sync` all say so.
 
 To make a repository public after all:
 
@@ -119,9 +119,9 @@ To make a repository public after all:
 
 ## Day to day
 
-- `runyard status` shows your hosts, and `runyard doctor` checks them. Add `--host <host>` for one host.
-- `runyard sync` is the only command that changes hosts. It shows a plan, asks once, and ends with one line: either everything is as declared, or what to type next. A runyard you built yourself (`cargo build`) only shows the plan, unless you pass `--allow-local-build`.
-- `runyard update` updates runyard on your workstation only. Each host updates itself at night, and `runyard sync` brings it to the version your declaration names.
+- `runyard status --host <host>` shows a host, and `runyard doctor --host <host>` checks it. Both look at one host at a time.
+- `runyard sync` is how you change hosts. It shows a plan, asks once, and ends with one line: either everything is as declared, or what to type next. A runyard you built yourself (`cargo build`) only shows the plan, unless you pass `--allow-local-build`.
+- `runyard update` updates runyard on your workstation only. Each host updates itself in its maintenance window, and `runyard sync` brings it to the version your declaration names.
 - If GitHub cancels a job as "not acquired", or a runner's stop cuts a job off, `status` names the job for a day. Re-run it on GitHub ([docs/hosts.md](docs/hosts.md#jobs-that-need-a-re-run)).
 - While your hosts are down, jobs wait on GitHub. To run them on GitHub-hosted runners instead, delete `CI_RUNS_ON`.
 
@@ -144,7 +144,7 @@ Exit codes:
 
 ## License and security
 
-runyard is licensed under the MIT License ([LICENSE](LICENSE)). It started in a small research group whose office desktops had fallen out of use; it is maintained by one person for their own machines.
+runyard is licensed under the MIT License ([LICENSE](LICENSE)). It started in a small research group whose office desktops had fallen out of use. One person maintains it for their own machines.
 
 Please report security problems privately through GitHub's "Report a vulnerability" on this repository's Security tab, not in a public issue.
 

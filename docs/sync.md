@@ -1,16 +1,23 @@
 # The declaration and sync
 
-`runyard sync` makes the hosts match a declaration file kept apart from runyard, normally in a private repository of your own. Everything that belongs to your site (host names, repositories, limits, labels) lives there, not in runyard.
+`runyard sync` makes the hosts match a declaration file. The file is kept apart from runyard, normally in a private repository of your own. Everything that belongs to your site lives there, not in runyard: host names, repositories, limits and labels.
 
 ```sh
 git clone <your private configuration repository> ~/.config/runyard
 runyard sync                 # shows the plan, asks once (y/N), then changes the hosts
 runyard sync --yes           # the same without asking (scripts)
+runyard sync --host <host>   # this host of the declaration only
 runyard sync --watch         # shows the sync running on the hosts (or how the last one ended)
 runyard sync --cancel        # stops it (and an install of runyard) after the step it is in
 ```
 
-The file is `--file`, else `$RUNYARD_FILE`, else `~/.config/runyard/runyard.toml` (`$XDG_CONFIG_HOME` is honoured). `sync` is the only command that changes a host; `runyard update` changes only your workstation.
+`sync` looks for the file in this order:
+
+1. `--file <path>`
+2. `$RUNYARD_FILE`
+3. `~/.config/runyard/runyard.toml` (`$XDG_CONFIG_HOME` is honoured)
+
+`sync` is the command that makes hosts match the file. `runyard update` changes only your workstation.
 
 ## The file
 
@@ -29,13 +36,44 @@ serve = ["example/paper-2026", "example/weather-model-dev"]
 channel = "dev"                         # runyard's builds: "release" (default) or "dev"
 
 [hosts.node-gamma]
-version = "0.22.1"                      # keep this build (also an older one this runyard takes over; dev@<commit> too)
+version = "0.22.1"                      # keep this one build; "dev@<commit>" names a development build
 
 # settings of one repository, wherever it is served (optional)
 [repos."example/weather-model-dev"]
 labels = "gpu"                          # extra labels for these runners
 runs-on = true                          # set CI_RUNS_ON on the repository (default true)
 ```
+
+The keys:
+
+| Key | Where | Meaning |
+|---|---|---|
+| `config` | `[defaults]`, `[hosts.<name>]` | The host's settings ([below](#settings)). A host's own value wins over `[defaults]`. |
+| `serve` | `[defaults]`, `[hosts.<name>]` | What the host serves: `<owner>/<repo>`, or an owner alone ([below](#serving-an-owners-repositories-without-listing-them)). `[defaults]` is for the hosts without their own `serve`. |
+| `channel` | `[defaults]`, `[hosts.<name>]` | Which builds of runyard the host runs: `"release"` (the default) or `"dev"`. |
+| `version` | `[defaults]`, `[hosts.<name>]` | One build the host keeps: `"X.Y.Z"`, or `"dev@<commit>"` with the first 12 digits of the commit or more. It may be older than what the host runs, down to the oldest version this runyard takes over. |
+| `labels` | `[repos."<owner>/<repo>"]` | Extra labels for the repository's runners. |
+| `runs-on` | `[repos."<owner>/<repo>"]` | Whether `sync` sets `CI_RUNS_ON` on the repository (default `true`). |
+| `exclude` | top of the file | Repositories that are never served, even when an owner's look finds them. |
+
+`[repos."<owner>/<repo>"]` only sets the details of a repository that `serve` names or finds. Which hosts run it is said by `serve` alone. Settings of a repository that no host serves do nothing, and `sync` says so.
+
+### Settings
+
+`config` takes the settings that `runyard config list` shows on a host:
+
+`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`.
+
+`true` and `false` stand for on and off. `channel` is not one of them in the file: write `channel` or `version` in the host's table.
+
+Every key is checked when the file is read. An unknown key, a setting out of range or a repository listed twice is an error that names the line's table, and nothing is changed.
+
+A setting that runyard no longer has also stops `sync`, with the lines to delete or to write instead. One that was quietly ignored would leave the file saying what does not happen. These are:
+
+- `slot-wait-seconds` and `pause-when-full` (retired in 0.19);
+- `[[repo]]` tables (removed in 0.22): `sync` writes out the `serve` lines to put in their place.
+
+**Nothing changes behavior unseen.** For each host, the plan lists every setting that differs from runyard's defaults, with where it comes from (`[defaults.config]` or `[hosts.<name>.config]`). `runyard status` and `doctor` list the same on the host. A setting the file does not declare is the default. So a value changed on the host by hand (`runyard config set`) is planned back to the default, with a note saying so. Declare it to keep it.
 
 ### Serving an owner's repositories without listing them
 
@@ -49,70 +87,160 @@ serve = ["example"]                     # every host without its own serve
 serve = ["example", "example/shared-tool"]   # an owner, or <owner>/<repo>
 ```
 
-`serve` names what a host serves: `<owner>/<repo>` is that repository, and an owner alone is every private, unarchived repository of the owner that wants these runners. At each `sync`, runyard looks through those repositories with `gh` on your workstation and takes the ones whose workflows on the default branch send a job here, or whose variable `CI_RUNS_ON` is set:
+In `serve`, `<owner>/<repo>` is that repository. An owner alone is every private, unarchived repository of the owner that wants these runners.
+
+At each `sync`, runyard looks through the owner's repositories with `gh` on your workstation. It takes a repository when its variable `CI_RUNS_ON` is set, or when a workflow on its default branch sends a job here:
 
 - a job's `runs-on` uses the variable `CI_RUNS_ON`, or
-- a job's `runs-on` asks for `self-hosted`, for one of this site's own labels (`runyard` by default), and for nothing these runners lack (`[self-hosted, runyard]`, `[self-hosted, Linux, X64, runyard]`).
+- a job's `runs-on` asks for `self-hosted` and for one of this site's own labels (`runyard` by default), and for nothing these runners lack. Examples: `[self-hosted, runyard]`, `[self-hosted, Linux, X64, runyard]`.
 
-The plan lists what was found and why (`ci.yml: runs-on: [self-hosted, runyard]`), and `sync` asks before it adds a runner. Public repositories are never looked at. If a look fails (no network, gh signed out), nothing is changed: a missing answer must not remove a repository's runners. A repository that no longer wants these runners loses them at the next sync, while they are idle, like any repository the file stops declaring.
+What follows from a look:
 
-Only the account `gh` is signed in as can be served as a whole among people: GitHub does not list another person's private repositories.
+- The plan lists what was found and why (`ci.yml: runs-on: [self-hosted, runyard]`), and `sync` asks before it adds a runner.
+- Public repositories are never looked at.
+- If a look fails (no network, `gh` signed out), nothing is changed. A missing answer must not remove a repository's runners.
+- A repository that no longer wants these runners loses them at the next sync, while they are idle, like any repository the file stops declaring.
 
-An organization named alone (`serve = ["example-lab"]`) gets runners of the organization, not of each repository: one set per host, registered into the organization's runner group `runyard`. The group decides which repositories may use them, and sync keeps it so:
+Among people, only the account `gh` is signed in as can be served as a whole: GitHub does not list another person's private repositories.
 
-- it is created if missing, with "selected repositories" only and public repositories refused;
-- it selects exactly the organization's private repositories that want these runners (found as above), and no others; a repository that stops wanting them is taken out;
-- a group that was opened (to all repositories, or to public ones) is closed again.
+### An organization named alone
 
-These are settings of the organization, so the plan lists them first (`org     create runner group runyard in organization example-lab: ...`) and `sync` makes them only after you confirm. You need to be an owner of the organization (gh with `admin:org`). `CI_RUNS_ON` is set in each selected repository. Settings in `[repos."<org>/<repo>"]` for a repository of an organization that is served as a whole are an error (its runners are the organization's). Runners registered to an organization that the file does not serve are left alone, as before.
+An organization named alone (`serve = ["example-lab"]`) gets runners of the organization, not of each repository. There is one set per host, registered into the organization's runner group `runyard`. The group decides which repositories may use the runners, and `sync` keeps it so:
 
-On the host, the seat of the organization's runners follows the jobs queued in all repositories of its group. The host's read token for the organization needs, besides Actions: read on its repositories, the organization permission "Self-hosted runners: Read" to see the group. If the host finds the group open to other or public repositories, `status` shows it in red and `doctor` fails; the job hooks refuse jobs of public repositories in any case.
+- The group is created if it is missing, for selected repositories only and with public repositories refused.
+- It selects exactly the organization's private repositories that want these runners (found as above). A repository that stops wanting them is taken out.
+- A group that was opened, to all repositories or to public ones, is closed again.
 
-`[repos."<owner>/<repo>"]` sets the details (`labels`, `runs-on`) of a repository that `serve` names or finds; which hosts run it is said by `serve` alone. Settings of a repository that no host serves do nothing, and `sync` says so.
+These are settings of the organization, so the plan lists them first (`org     create runner group runyard in organization example-lab: ...`), and `sync` makes them only after you confirm. Also:
 
-The hosts notice what a sync has not yet seen. With a read token for the owner (`runyard token set <owner>`, given access to all of the owner's repositories), each host looks every 5 minutes for private repositories of the owner with no runner on it whose queued jobs its runners could take. `runyard status` then shows `repositories without runners: example/new-model 2 queued (oldest 300 s)` and `doctor` warns; run `runyard sync` here to add their runners. The host never registers a runner by itself: that needs administration rights on the repository, which stay with `gh` on your workstation.
+- You need to be an owner of the organization (`gh` with the scope `admin:org`).
+- `CI_RUNS_ON` is set in each selected repository.
+- `[repos."<org>/<repo>"]` for a repository of an organization that is served as a whole is an error: its runners are the organization's.
+- Runners registered to an organization that the file does not serve are left alone.
 
-Every key is checked when the file is read: an unknown key, a setting out of range or a repository listed twice are errors that name the line's table, and nothing is changed. The settings are those of `runyard config list` (`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`); `true` and `false` stand for on and off. A setting runyard no longer has stops `sync` with the lines to delete: `slot-wait-seconds` and `pause-when-full` (retired in 0.19), and `[[repo]]` (0.22), for which it writes out the `serve` lines to put in its place. One that was quietly ignored would leave the file saying what does not happen.
+On the host, the seat of the organization's runners follows the jobs queued in all repositories of its group. The host's read token for the organization needs one more permission to see the group ([Read tokens](#read-tokens)). If the host finds the group open to other or public repositories, `status` shows it in red and `doctor` fails. The job hooks refuse jobs of public repositories in any case.
 
-**Nothing changes behavior unseen.** For each host, the plan lists every setting that differs from runyard's defaults, with where it comes from (`[defaults.config]` or `[hosts.<name>.config]`); `runyard status` and `doctor` list the same on the host. A setting the file does not declare is the default: a value changed on the host by hand (`runyard config set`) is planned back to the default, with a note saying so (declare it to keep it).
+### Repositories a sync has not seen yet
 
-## The configuration repository is checked first
+The hosts notice what a sync has not yet seen. This needs a read token for the owner that has access to all of the owner's repositories (`runyard token set <owner>`).
 
-A host must not be made to match a declaration that is out of date, or that only one machine has. So `sync` (whether it changes anything or not) first fetches the git repository that holds the file from `origin`. When the checkout is only behind origin's default branch (on that branch, with no commit and no change of its own), `sync` brings it forward (a fast-forward, which loses nothing) and says so. It stops, changing nothing, when:
+Every 5 minutes, each host then looks for private repositories of the owner that have no runner on it and whose queued jobs its runners could take. `runyard status` shows them, for example `repositories without runners: example/new-model 2 queued (oldest 300 s)`, and `doctor` warns. Run `runyard sync` on your workstation to add their runners.
 
-- the checkout is behind origin's default branch and has commits or changes of its own (`git pull --ff-only` after you have dealt with them);
-- it has changes that are not committed, or the file is not tracked by git (commit and push them, or `git stash`);
-- it is not on a branch that follows origin's default branch (`git switch main`);
-- another branch of origin has commits that change the file and are not on the default branch (merge them, or delete the branch);
-- origin could not be fetched.
+The host never registers a runner by itself. That needs administration rights on the repository, which stay with `gh` on your workstation.
 
-Commits that are not pushed yet are only noted. `--no-fetch` goes on without fetching, with the checks against what was fetched before. Beyond that fast-forward, runyard never merges, commits or pushes the repository, and each message says what to run.
+## What sync does before it plans the hosts
 
-## This workstation's runyard first
+### It checks the configuration repository
 
-When a newer runyard is published for this workstation, on the line it is on (a release: the latest release; a development build: the newest development build), the plan begins with it. After a yes (or with `--yes`) it is installed, after the same checks as `runyard update`, and the sync goes on with it; without one, the hosts are planned with the runyard that runs. When the default branch has a commit whose development build is still being made, `sync` (and `runyard update --dev`) waits for it, at most 15 minutes, and says so. Ctrl-C, 15 minutes without the build, or no answer from GitHub stops it with nothing changed; a build that will not come (its checks or its build failed) is named in the plan with the newest published one in its place. A file outside a git repository with an `origin` is used with a warning that nothing was checked.
+A host must not be made to match a declaration that is out of date, or that only one machine has. So `sync` first fetches the git repository that holds the file from `origin`, whether it goes on to change anything or not.
 
-When jobs on a host reach an address past its router that `deny-networks` does not cover, `sync` asks rdap.org (from your workstation, never a host) who holds it, to suggest the line to declare. The address goes to rdap.org and on to the registry. `sync --no-rdap`, or `RUNYARD_NO_RDAP=1`, sends nothing; the plan then says that no line is suggested.
+When the checkout is only behind origin's default branch, `sync` brings it forward and says so. "Only behind" means: on that branch, with no commit and no change of its own. This is a fast-forward, which loses nothing.
 
-The first lines say which runyard runs and where it comes from: a release, a development build, or built locally (`cargo install` or `cargo build` in a checkout). A locally built runyard shows the plan and changes no host, so that a checkout's work in progress never reaches the hosts by mistake; `--allow-local-build` uses it anyway.
+`sync` stops, changing nothing, in these cases:
 
-Every run that changes something ends with one line per host (`✓ node-alpha: 0.22.0 (abc1234), as declared (3 changes made)`, `✗ node-beta: ...`), then one line that says where things stand, so that it can be acted on without reading what is above it: `✓ 2 hosts as declared`, or `✗ <what is wrong>. Next: <what to type>`. With one host, its line is the last line. `--verbose` shows what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build. The exit code agrees with it (0 for ✓, 1 for ✗). Without a terminal to ask (a script, a pipe), the plan is only shown and the last line says `Next: runyard sync --yes`.
+| The checkout | What to do |
+|---|---|
+| is behind origin's default branch and has commits or changes of its own | deal with them, then `git pull --ff-only` |
+| has changes that are not committed, or the file is not tracked by git | commit and push them, or `git stash` |
+| is not on a branch that follows origin's default branch | `git switch main` |
+| is fine, but another branch of origin has commits that change the file and are not on the default branch | merge them, or delete the branch |
+| could not fetch origin | fix the connection, or see `--no-fetch` |
+
+Also:
+
+- Commits that are not pushed yet are only noted.
+- `--no-fetch` goes on without fetching. The checks then use what was fetched before.
+- Beyond that fast-forward, runyard never merges, commits or pushes the repository. Each message says what to run.
+- A file outside a git repository with an `origin` is used with a warning that nothing was checked.
+
+### It updates this workstation's runyard
+
+When a newer runyard is published for this workstation, the plan begins with it. "Newer" follows the line the workstation is on: a release looks for the latest release, a development build for the newest development build.
+
+- After a yes (or with `--yes`), the newer runyard is installed after the same checks as `runyard update`, and the sync goes on with it.
+- Without a yes, the hosts are planned with the runyard that runs.
+
+When the default branch has a commit whose development build is still being made, `sync` and `runyard update --dev` wait for it, at most 15 minutes, and say so. Ctrl-C, 15 minutes without the build, or no answer from GitHub stops the wait with nothing changed. A build that will not come, because its checks or its build failed, is named in the plan with the newest published one in its place.
+
+### It says which runyard runs
+
+The first lines say which runyard runs and where it comes from: a release, a development build, or built locally (`cargo install`, or `cargo build` in a checkout).
+
+A locally built runyard shows the plan and changes no host, so that a checkout's work in progress never reaches the hosts by mistake. `--allow-local-build` uses it anyway.
+
+### It may ask rdap.org about an address
+
+`doctor` on a host names the first public address past the host's router that jobs reach and that `deny-networks` does not cover. For such an address, `sync` asks rdap.org who holds it, to suggest the line to declare.
+
+- The question is sent from your workstation, never from a host. The address goes to rdap.org and on to the registry.
+- `sync --no-rdap`, or `RUNYARD_NO_RDAP=1`, sends nothing. The plan then says that no line is suggested.
 
 ## What the changes are
 
-For each host the file names, in one SSH session (sudo asks for the password once per host):
+### Before the hosts are changed
 
-1. **Settings** that differ from the file are changed (`config set`). Lowering `max-concurrent-jobs` cuts no job: idle runners go offline first, a runner with a job keeps it until the job ends.
-2. **Runners the file does not declare** are removed, but only while idle. A runner in the middle of a job is kept until the job ends, at most `--job-wait` (default `6h`); then it is left for the next sync. If the removal token would expire meanwhile (GitHub's tokens last an hour), the runner is unregistered locally and its GitHub record is deleted by the next sync, which also shows it as pending.
-3. **Repositories whose runners differ from the host's seats** get runners added, or idle runners above that number removed. A repository always gets as many runners as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit), so that one busy repository can use every seat; a runner on standby costs nothing (its unit is stopped).
-4. **runyard itself** is brought to the build the file names, before the other changes run: the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`. Your workstation finds that build, checks it (SHA-256, build provenance) and sends it; the host checks it again and installs it with `runyard host install`, which drains the runners and takes the build back if it does not work. A host is never taken to an older build unless `version` says so; then the plan says `downgrade`. Between two syncs a host installs new builds of its channel in its OS maintenance window; a `version` keeps it where it is. Your workstation's own version does not matter here.
+`sync` checks that every declared repository exists, is visible to `gh`, and is private. A public repository is refused: anyone could run code on your hosts through a pull request. `sync` also stops when two declared hosts have the same machine name, because their runners would be named alike on GitHub.
 
-The work runs on the host as the transient unit `runyard-sync`, so closing your terminal or losing the connection does not stop it; `--watch` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your workstation and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).
+Then, on GitHub, `sync` handles the repository variable `CI_RUNS_ON`:
 
-On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`) to GitHub's labels and the labels of their hosts (the setting `labels`; hosts of one repository must agree), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
+- It sets the variable for the declared repositories, unless `runs-on = false`. The value is GitHub's labels (`self-hosted`, `Linux`, `X64`) and the labels of the repository's hosts (the setting `labels`). The hosts of one repository must agree on their labels.
+- It deletes the variable for repositories that lose their runners on every host. Their new jobs then go to GitHub-hosted runners while the old runners finish theirs.
 
-Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run a runyard of the minor release before this one or later (the oldest a new version takes over); `sync` names that version and stops for an older host (`runyard init --host <host>` first).
+### On each host
+
+For each host the file names, `sync` works in one SSH session. `sudo` asks for the password once per host.
+
+1. **runyard itself** is brought to the build the file names, before the other changes run. That is the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`.
+   - Your workstation finds the build, checks it (SHA-256, build provenance) and sends it. The host checks it again and installs it with `runyard host install`. The install drains the runners, and takes the build back if it does not work.
+   - A host is never taken to an older build unless `version` says so. The plan then says `downgrade`.
+   - Between two syncs, a host on a channel installs new builds of that channel in its OS maintenance window. A `version` keeps it where it is.
+   - Your workstation's own version does not matter here.
+2. **Settings** that differ from the file are changed (`config set`). Lowering `max-concurrent-jobs` cuts no job: idle runners go offline first, and a runner with a job keeps it until the job ends.
+3. **Runners the file does not declare** are removed, but only while idle.
+   - A runner in the middle of a job is kept until the job ends, at most `--job-wait` (default `6h`). After that it is left for the next sync.
+   - GitHub's removal tokens last an hour. If the token would expire meanwhile, the runner is unregistered locally, and the next sync deletes its record on GitHub. That sync also shows it as pending.
+4. **Runners are added or removed** until each repository has as many as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit). Only idle runners above that number are removed. One busy repository can then use every seat, and a runner on standby costs nothing, because its unit is stopped.
+
+The work runs on the host as the transient unit `runyard-sync`. Closing your terminal or losing the connection does not stop it. `--watch` shows it again, and `status` on the host shows its state and the last result.
+
+Tokens are fetched with `gh` on your workstation and sent into private files in `/dev/shm` on the host. They never appear on a command line.
+
+### What sync leaves alone
+
+- Hosts that are not in the file are never touched.
+- Runners registered to an organization that the file does not serve are left alone.
+- A host must run a runyard of the minor release before this one, or later. That is the oldest version a new version takes over. For an older host, `sync` names that version and stops. Install such a host again with `runyard init --host <host>`.
+
+### How a sync ends
+
+Every run that changes something ends with one line per host, for example:
+
+```
+✓ node-alpha: 0.22.0 (abc1234), as declared (3 changes made)
+✗ node-beta: ...
+```
+
+Then one line says where things stand, so that it can be acted on without reading what is above it: `✓ 2 hosts as declared`, or `✗ <what is wrong>. Next: <what to type>`. With one host, its line is the last line.
+
+- The exit code agrees with the last line: 0 for ✓, 1 for ✗.
+- `--verbose` shows what the plan sums up: each setting with its default and where it is declared, each repository, each check of a build.
+- Without a terminal to ask (a script, a pipe), the plan is only shown, and the last line says `Next: runyard sync --yes`.
 
 ## Read tokens
 
-A host asks GitHub which jobs are queued with a read token per owner: `runyard token set <owner> --host <host>` (asked for without echo, kept in `/etc/runyard/tokens/<owner>`, root only). Create a fine-grained token at <https://github.com/settings/personal-access-tokens/new> with the owner as resource owner, all its repositories (or those the host serves), and Actions: read only; for an organization served as a whole, also the organization permission Self-hosted runners: read. Give it an expiry: `status` and `doctor` say from 14 days before. A leaked token lets someone read workflow runs and their logs, nothing more.
+A host asks GitHub which jobs are queued with a read token per owner. Without one, the host's runners take turns.
+
+```sh
+runyard token set <owner> --host <host>
+```
+
+The token is asked for without echo. It is kept on the host in `/etc/runyard/tokens/<owner>`, readable by root only.
+
+Create a fine-grained token at <https://github.com/settings/personal-access-tokens/new>:
+
+- **Resource owner:** the owner.
+- **Repository access:** all of the owner's repositories, or only those the host serves. Only with all repositories does the host notice [repositories a sync has not seen yet](#repositories-a-sync-has-not-seen-yet).
+- **Permissions:** Actions: read only. For an organization served as a whole, also the organization permission Self-hosted runners: read.
+- **Expiry:** give it one. `status` and `doctor` say so from 14 days before it expires.
+
+A leaked token lets someone read workflow runs and their logs, nothing more.
