@@ -86,7 +86,7 @@ This release closes a number of security findings, changes the shape of the decl
 
 ### Known issues
 
-- GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". The cause is not known; it has been seen when many jobs of one repository are queued at once. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes.
+- GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". It has been seen when many jobs of one repository are queued at once; a likely cause is that a runner, which runs one job per start, is offered a second job just as it took one, and leaves it. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes, and, from 0.23, for a day after GitHub cancelled it.
 
 **Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.21.0...v0.22.0
 
