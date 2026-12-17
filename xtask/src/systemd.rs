@@ -2247,6 +2247,8 @@ fn isolated(c: &mut Check, unit: &str, rd: &str) -> R<()> {
     must(&format!(
         "cat > {rd}/isolated.py <<'PY'\n{ISOLATED_PY}PY\nchmod 755 {rd}/isolated.py"
     ))?;
+    // as on a host that did not forward before runyard (a container may forward already)
+    must("rm -f /var/lib/runyard/netns-router && sysctl -q -w net.ipv4.ip_forward=0")?;
     must(
         "runyard config set job-network isolated >/dev/null && RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check",
     )?;
@@ -2297,6 +2299,38 @@ fn isolated(c: &mut Check, unit: &str, rd: &str) -> R<()> {
         c.not_here(
             "a job resolves names through the gateway: this container runs no systemd-resolved",
         );
+    }
+    // a host that did not forward before runyard: the host's table drops what is not the
+    // runners', unless Docker (installed later) forwards for its own networks
+    let final_drop = || -> R<bool> {
+        Ok(must("cat /run/runyard-netns/host.nft")?.contains("\t\tcounter drop\n\t}"))
+    };
+    if must("cat /var/lib/runyard/netns-router")?.trim() == "no" {
+        if !final_drop()? {
+            return Err("job-network isolated on a host that did not forward: the host's table forwards what is not the runners'".into());
+        }
+        must(
+            "printf '[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/docker.service && systemctl daemon-reload && systemctl enable --quiet docker.service",
+        )?;
+        let net = sh(
+            "RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check >/dev/null",
+        );
+        let dropped = final_drop();
+        must(
+            "systemctl disable --quiet docker.service && rm -f /etc/systemd/system/docker.service && systemctl daemon-reload",
+        )?;
+        if !net?.0 {
+            return Err("host network-check failed with Docker set to start".into());
+        }
+        if dropped? {
+            return Err("job-network isolated with Docker set to start: the host's table drops what Docker forwards".into());
+        }
+        must(
+            "RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check >/dev/null",
+        )?;
+        c.ok("job-network isolated on a host that did not forward: the host's table forwards only the runners' traffic, and leaves what Docker forwards alone once Docker is set to start");
+    } else {
+        c.not_here("the host's table on a host that did not forward before runyard: this container forwarded already");
     }
     // back to the host's network: the runner's next start is on it, and the bridge goes
     must(
