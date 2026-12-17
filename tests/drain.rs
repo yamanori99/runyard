@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use testkit::{TempDir, fake_bin, path_with};
 
 const BIN: &str = env!("CARGO_BIN_EXE_runyard");
@@ -65,6 +65,20 @@ impl Host {
         self.get(f).trim().is_empty()
     }
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
+        let o = self
+            .command(args, env)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        Run {
+            ok: o.status.success(),
+            out: format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        }
+    }
+    fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(BIN);
         c.args(args)
             .env("FAKE", self.t.path())
@@ -81,18 +95,36 @@ impl Host {
         for (k, v) in env {
             c.env(k, v);
         }
-        let o = c.output().unwrap_or_else(|e| panic!("{e}"));
-        Run {
-            ok: o.status.success(),
-            out: format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            ),
-        }
+        c
     }
     fn drain(&self, timeout: &str) -> Run {
         self.run(&["host", "drain", "--timeout", timeout], &[])
+    }
+    /// A drain that is let go on only once it has said `seen`: then `then` runs (the job ends).
+    /// Waiting for what the drain says, not for a fixed time, keeps a slow machine from ending
+    /// the job before the drain has looked at it.
+    fn drain_until(&self, timeout: &str, seen: &str, then: impl FnOnce()) -> Run {
+        let out = fs::File::create(self.p("drain-out")).unwrap_or_else(|e| panic!("{e}"));
+        let err = out.try_clone().unwrap_or_else(|e| panic!("{e}"));
+        let mut c = self
+            .command(&["host", "drain", "--timeout", timeout], &[])
+            .stdout(out)
+            .stderr(err)
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let until = Instant::now() + Duration::from_secs(60);
+        while !self.get("drain-out").contains(seen) {
+            if Instant::now() > until || matches!(c.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            thread::sleep(ms(50));
+        }
+        then();
+        let ok = c.wait().map(|s| s.success()).unwrap_or(false);
+        Run {
+            ok,
+            out: self.get("drain-out"),
+        }
     }
     fn restore(&self) -> Run {
         self.run(&["host", "restore"], &[])
@@ -152,13 +184,7 @@ fn idle_runners_are_stopped_and_restored() {
 fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
     let h = Host::new("busy");
     h.set("busy", "user-o.r.1\n");
-    let busy = h.p("busy");
-    let t = thread::spawn(move || {
-        thread::sleep(ms(700));
-        let _ = fs::write(busy, "");
-    });
-    let r = h.drain("10");
-    let _ = t.join();
+    let r = h.drain_until("10", "waiting for o/r #1", || h.set("busy", ""));
     assert!(h.empty("active"));
     assert!(r.out.contains("waiting for o/r #1"), "{}", r.out);
     assert_eq!(
@@ -185,18 +211,13 @@ fn a_busy_runner_is_waited_for_and_the_idle_one_is_stopped_at_once() {
 fn a_job_seen_only_in_the_runners_log_counts_as_busy() {
     let h = Host::new("journal");
     h.job("runyard-runner@o.r.1.service", "build (1)", None);
-    let dir = h.t.path().to_path_buf();
-    let t = thread::spawn(move || {
-        thread::sleep(ms(700));
-        job_at(
-            &dir,
+    let r = h.drain_until("10", "waiting for o/r #1: build (1)", || {
+        h.job(
             "runyard-runner@o.r.1.service",
             "build (1)",
             Some("Succeeded"),
-        );
+        )
     });
-    let r = h.drain("10");
-    let _ = t.join();
     assert!(
         r.out.contains("waiting for o/r #1: build (1)") && r.out.contains("no job is cut off"),
         "the job's name and what the one watching can do: {}",
@@ -246,18 +267,9 @@ fn a_job_announced_while_frozen_is_seen_by_the_second_check() {
     // job 149899093775 on 2026-12-11
     let h = Host::new("race");
     h.set("announce-on-freeze", "runyard-runner@o.r.2.service\n");
-    let dir = h.t.path().to_path_buf();
-    let t = thread::spawn(move || {
-        thread::sleep(ms(1000));
-        job_at(
-            &dir,
-            "runyard-runner@o.r.2.service",
-            "slipped",
-            Some("Succeeded"),
-        );
+    let r = h.drain_until("10", "a job arrived just now; waiting for it", || {
+        h.job("runyard-runner@o.r.2.service", "slipped", Some("Succeeded"))
     });
-    let r = h.drain("10");
-    let _ = t.join();
     assert!(
         r.out.contains("a job arrived just now; waiting for it"),
         "{}",
