@@ -26,6 +26,7 @@ pub mod job_cgroup;
 pub mod job_sizes;
 pub mod keepalive;
 pub mod network;
+pub mod not_acquired;
 pub mod seats;
 pub mod share;
 pub mod stuck;

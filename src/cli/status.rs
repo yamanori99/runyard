@@ -492,6 +492,13 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
         if let Some(s) = crate::host::master::stuck::summary(&stuck) {
             rp.warn(&s);
         }
+        let lost = crate::host::master::not_acquired::read(
+            &host.p("/run/runyard-scout/not-acquired"),
+            crate::host::master::demand::now_epoch(),
+        );
+        if let Some(s) = crate::host::master::not_acquired::summary(&lost) {
+            rp.warn(&s);
+        }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
             &host.p("/run/runyard-scout/token-expiry"),
             crate::host::master::demand::now_epoch(),

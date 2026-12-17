@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Added
 
+- `status` and `doctor` name, for a day, the jobs GitHub cancelled as "not acquired by Runner of type self-hosted even after multiple attempts", so that they can be re-run. runyard-scout looks up each queued job that leaves the queue: one that ended cancelled with no runner, in a run that failed with no failed job, is taken for such a job. The journal names it too.
 - `doctor` checks everything runyard leaves on a host against what the host's runner records and its kept releases account for: unit files and loaded units, runner users and groups, runner directories, network namespaces and links, the nftables table, and the names in runyard's directories. A leftover is named (as an older version's when it has a name runyard no longer uses, such as `lab-runner`), a recorded runner that lacks one of these is named, and a runner user that lingers, has a crontab or keeps a file in `/dev/shm` fails.
 - `doctor` also looks in `/`, `/opt`, `/srv`, `/etc`, `/var/lib`, `/var/log`, `/var/cache`, `/usr/local` and `/home` for runyard's own directories and what an older version left beside them (such as a `lab-runner` directory).
 - `doctor` keeps the count of memory cgroups removed but not yet freed, the kernel memory that cannot be reclaimed, the kernel's per-CPU memory and the entries of `/tmp` and `/var/tmp` in its hourly looks, and warns when one grew every day for 6 days.
@@ -89,7 +90,7 @@ This release closes a number of security findings, changes the shape of the decl
 
 ### Known issues
 
-- GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". The cause is not known; it has been seen when many jobs of one repository are queued at once. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes.
+- GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". It has been seen when many jobs of one repository are queued at once; a likely cause is that a runner, which runs one job per start, is offered a second job just as it took one, and leaves it. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes, and, from 0.23, for a day after GitHub cancelled it.
 
 **Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.21.0...v0.22.0
 

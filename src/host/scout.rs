@@ -41,6 +41,8 @@ pub struct Scout {
     unconfirmed: BTreeMap<String, (f64, u32)>,
     /// Queued jobs already named in the journal as waiting too long (their URLs).
     stuck_said: BTreeSet<String>,
+    /// Queued jobs seen, to find those GitHub cancels as not acquired (not_acquired.rs).
+    lost: master::not_acquired::Watch,
 }
 
 /// A queued job that has waited this long while a runner of its repository is online here is
@@ -223,6 +225,33 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     demand::save(&demand::state_path(), &st);
     t.demand = Some(st);
     stuck_jobs(t, out);
+    not_acquired(t, &api, epoch, out);
+}
+
+/// The queued jobs that left the queue are looked up: one GitHub cancelled as not acquired is
+/// named in the journal and kept for status and doctor (not_acquired.rs). Only on a full look at
+/// the demand: without it, a job missing from the queue says nothing.
+fn not_acquired(t: &mut Scout, api: &dyn demand::Api, now: i64, out: &mut dyn Out) {
+    let Some(st) = t.demand.as_ref().filter(|s| s.fallback.is_none()) else {
+        return;
+    };
+    let queued: Vec<(String, String)> = st
+        .groups
+        .iter()
+        .flat_map(|(g, n)| {
+            let repo = st.repos.get(g).cloned().unwrap_or_else(|| g.clone());
+            n.jobs.iter().map(move |j| (repo.clone(), j.url.clone()))
+        })
+        .collect();
+    t.lost.saw(&queued, now);
+    let lost = t.lost.look(api, now);
+    for l in &lost {
+        out.line(&format!(
+            "{}: GitHub cancelled job \"{}\" ({}) as not acquired by a runner: no runner took it although it was offered; re-run it",
+            l.repo, l.name, l.url
+        ));
+    }
+    master::not_acquired::add(&master::not_acquired::path(), &lost, now);
 }
 
 /// Find which GitHub job `u` runs (job_link.rs), for status and the journal: the run as soon as the
