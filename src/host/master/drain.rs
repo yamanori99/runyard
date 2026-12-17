@@ -341,7 +341,7 @@ fn thaw_all(p: &Paths, out: &mut dyn Out) {
 }
 
 /// At the start of an update: take over runners left stopped by an interrupted one (they are
-/// started again at the end of this update, with the new files) and stop processes it left.
+/// started again at the end of this update, with the new files).
 pub fn adopt_leftover(p: &Paths, out: &mut dyn Out) {
     if !leftover(p) {
         return;
@@ -364,28 +364,6 @@ pub fn adopt_leftover(p: &Paths, out: &mut dyn Out) {
     let _ = fs::File::options().create(true).append(true).open(&drained);
     let _ = fs::remove_file(p.legacy_dir.join("drained"));
     let _ = fs::remove_file(p.legacy_dir.join("maintenance"));
-    // An interrupted version before 0.5 could leave its drain loop (bash) running without its parent.
-    let me = std::process::id();
-    for pid in sys::capture("pgrep", &["-f", "bootstrap.sh"])
-        .stdout
-        .split_whitespace()
-        .filter_map(|s| s.parse::<u32>().ok())
-    {
-        let ppid = fs::read_to_string(format!("/proc/{pid}/status"))
-            .ok()
-            .and_then(|t| {
-                t.lines()
-                    .find_map(|l| l.strip_prefix("PPid:").map(|v| v.trim().to_string()))
-            });
-        if pid != me && ppid.as_deref() == Some("1") {
-            // SAFETY: plain kill of a process id.
-            if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
-                out.line(&format!(
-                    "stopped process {pid} left behind by an interrupted update"
-                ));
-            }
-        }
-    }
     out.line(&format!(
         "found {n} runner(s) left stopped by an interrupted update; they are started again at the end of this one"
     ));
