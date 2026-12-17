@@ -18,6 +18,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- `sync` stops, and changes nothing, when two declared hosts have the same machine name. Their runners would be named alike on GitHub (`<name>-<n>`), and registering one would take over the other's runners (registration uses `--replace`), for example on a host cloned from another's disk.
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
 - Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
 - needrestart leaves the runners' units (`runyard-runner@`) alone again: its exception named the units of older versions. An update of runyard no longer lets needrestart restart other services either.

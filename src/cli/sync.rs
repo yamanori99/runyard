@@ -698,6 +698,9 @@ pub struct HostState {
     /// The first addresses past its router that its jobs reach (network.rs): perhaps the site's
     /// own network.
     pub beyond: Vec<std::net::IpAddr>,
+    /// The machine's own name, as its runners are named on GitHub (`<name>-<n>`); None from a
+    /// host that did not say it.
+    pub machine: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -752,6 +755,7 @@ if runyard host install --help 2>/dev/null | grep -q -- --events; then echo RUNY
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
+echo "RUNYARD-MACHINE $(uname -n 2>/dev/null)"
 echo RUNYARD-CONF
 cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
@@ -799,6 +803,14 @@ pub fn parse_state(text: &str) -> HostState {
                 .split_whitespace()
                 .filter_map(|a| a.parse().ok())
                 .collect();
+        } else if let Some(t) = line.strip_prefix("RUNYARD-MACHINE") {
+            // the short name, as crate::host::hostname gives it on the host
+            st.machine = t
+                .trim()
+                .split('.')
+                .next()
+                .filter(|n| !n.is_empty())
+                .map(str::to_string);
         } else if line == "RUNYARD-INSTALL" {
             st.can_install = true;
         } else if line == "RUNYARD-EVENTS" {
@@ -828,6 +840,27 @@ pub fn parse_state(text: &str) -> HostState {
         }
     }
     st
+}
+
+/// Hosts of the declaration whose machines say the same name (case ignored, as GitHub compares
+/// runner names): one line each. Their runners would have the same names on GitHub, and the
+/// registration of one (with --replace) would take the other's runners over.
+fn same_machine_names<'a>(hosts: impl Iterator<Item = (&'a str, &'a HostState)>) -> Vec<String> {
+    let mut by: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (h, st) in hosts {
+        if let Some(m) = &st.machine {
+            by.entry(m.to_ascii_lowercase()).or_default().push(h);
+        }
+    }
+    by.into_iter()
+        .filter(|(_, hs)| hs.len() > 1)
+        .map(|(m, hs)| {
+            format!(
+                "{} have the same machine name '{m}': their runners would be named alike on GitHub and take each other's registrations",
+                hs.join(" and ")
+            )
+        })
+        .collect()
 }
 
 /// The first development build of 0.21.0 whose `host install --detach` runs runyard.
@@ -1850,6 +1883,20 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
 
+    // Runners are named on GitHub after the machine (`<name>-<n>`) and registered with
+    // --replace: two hosts with one machine name would take each other's registrations.
+    let clashes = same_machine_names(live.iter().map(|l| (l.spec.name.as_str(), &l.state)));
+    if !clashes.is_empty() {
+        for c in &clashes {
+            rp.fail(c);
+        }
+        return Ok(rp.verdict(
+            false,
+            "nothing was changed: two hosts have the same machine name",
+            Some("give each host a name of its own (sudo hostnamectl set-hostname <name>), then runyard sync"),
+        ));
+    }
+
     // GitHub: the runner groups of organizations (settings of the organization: listed first),
     // CI_RUNS_ON of the declared repositories, and registrations to delete.
     let mut vars = vec![];
@@ -2653,6 +2700,30 @@ fn print_host(rp: &mut Report, h: &HostSpec, s: &HostState, p: &HostPlan) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hosts_with_one_machine_name_are_found() {
+        let st = |m: &str| {
+            parse_state(&format!(
+                "RUNYARD-VERSION runyard 0.22.0\nRUNYARD-MACHINE {m}\n"
+            ))
+        };
+        let (a, b, c) = (
+            st("tiny-alpha"),
+            st("Tiny-Alpha.lab.example"),
+            st("tiny-beta"),
+        );
+        assert_eq!(a.machine.as_deref(), Some("tiny-alpha"));
+        assert_eq!(
+            same_machine_names([("a", &a), ("b", &b), ("c", &c)].into_iter()),
+            vec!["a and b have the same machine name 'tiny-alpha': their runners would be named alike on GitHub and take each other's registrations".to_string()]
+        );
+        assert!(same_machine_names([("a", &a), ("c", &c)].into_iter()).is_empty());
+        // a host that does not say its name is not compared
+        let old = parse_state("RUNYARD-VERSION runyard 0.22.0\n");
+        assert_eq!(old.machine, None);
+        assert!(same_machine_names([("a", &a), ("o", &old)].into_iter()).is_empty());
+    }
+
     use super::*;
 
     #[test]
