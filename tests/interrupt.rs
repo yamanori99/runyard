@@ -96,6 +96,34 @@ fn running_b(s: &Sandbox) -> bool {
         .any(|l| l == "runyard-runner@o.r.2.service")
 }
 
+/// Wait (at most 60 s) until `ready` holds: the point a test acts at is a state of the update it
+/// can see, not a time, so that a slow machine does not make it act too early.
+fn wait_for(s: &Sandbox, what: &str, ready: impl Fn(&Sandbox) -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while !ready(s) {
+        if std::time::Instant::now() > until {
+            panic!("waited 60 s for {what}; out:\n{}", s.get("out"));
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// The drain has stopped the idle runner and waits for the busy one's job.
+fn bootstrap_log(s: &Sandbox) -> String {
+    std::fs::read_dir(s.p("logs"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("bootstrap-"))
+                .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn drain_waits(s: &Sandbox) -> bool {
+    s.get("out").contains("waiting for o/r #1")
+}
+
 fn kill(pid: i32, sig: libc::c_int) {
     // SAFETY: a process (group) this test started.
     unsafe { libc::kill(pid, sig) };
@@ -127,7 +155,7 @@ fn interrupted_while_draining(sig: libc::c_int, name: &str) {
     let s = host(name);
     s.set("busy", "user-o.r.1\n");
     let mut c = start(&s, "0");
-    sleep(Duration::from_secs(1));
+    wait_for(&s, "the drain to wait for the job", drain_waits);
     kill(c.id() as i32, sig);
     let rc = code(&mut c);
     s.set("busy", ""); // the job finishes after the interruption
@@ -169,7 +197,10 @@ fn sigterm_during_a_later_step() {
     // the runners are already stopped
     let s = host("later");
     let mut c = start(&s, "30");
-    sleep(Duration::from_millis(1500));
+    // a short step says nothing on a non-terminal until it ends; its log line comes first
+    wait_for(&s, "the step after the drain", |s| {
+        bootstrap_log(s).contains(". switch to the new release")
+    });
     kill(c.id() as i32, libc::SIGTERM);
     let _ = code(&mut c);
     assert!(all_running(&s) && no_state(&s), "{}", s.get("active"));
@@ -203,14 +234,7 @@ fn the_terminal_goes_away_while_the_drain_waits() {
     let _ = code(&mut c);
     sleep(Duration::from_millis(500));
     assert!(all_running(&s) && no_state(&s), "{}", s.get("active"));
-    let logs: String = std::fs::read_dir(s.p("logs"))
-        .map(|d| {
-            d.flatten()
-                .filter(|e| e.file_name().to_string_lossy().starts_with("bootstrap-"))
-                .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
-                .collect()
-        })
-        .unwrap_or_default();
+    let logs = bootstrap_log(&s);
     assert!(logs.contains("bringing the runners back"), "{logs}");
 }
 
@@ -229,7 +253,9 @@ fn after_kill_9_the_recover_check_brings_the_runners_back() {
         Ok(c) => c,
         Err(e) => panic!("{e}"),
     };
-    sleep(Duration::from_secs(1));
+    wait_for(&s, "b stopped and the drain recorded", |s| {
+        !running_b(s) && s.exists("state/drained")
+    });
     kill(-(c.id() as i32), libc::SIGKILL);
     let _ = code(&mut c);
     sleep(Duration::from_millis(300));
@@ -308,7 +334,7 @@ fn a_running_update_is_not_a_leftover() {
     let s = host("running");
     s.set("busy", "user-o.r.1\n");
     let mut c = start(&s, "0");
-    sleep(Duration::from_secs(1));
+    wait_for(&s, "the drain to wait for the job", drain_waits);
     let r = host_run(&s, &["host", "wreck"]);
     assert!(r.out.is_empty() && !running_b(&s), "{}", r.out);
     s.set("busy", "");
@@ -415,13 +441,11 @@ fn rollback_to_the_shell_release_drains_first() {
         "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\nrunyard-master.service\n",
     );
     s.set("busy", "user-o.r.1\n");
-    let fake = s.p("busy");
-    let job = std::thread::spawn(move || {
-        sleep(Duration::from_secs(1));
-        let _ = std::fs::write(fake, "");
-    });
-    let r = host_run(&s, &["host", "rollback", "--job-wait", "10"]);
-    let _ = job.join();
+    let mut c = s.spawn(BIN, &["host", "rollback", "--job-wait", "10"], &[], "out");
+    wait_for(&s, "the rollback's drain to wait for the job", drain_waits);
+    s.set("busy", "");
+    let rc = code(&mut c);
+    let out = s.get("out");
     let rest: String = s
         .get("active")
         .lines()
@@ -429,7 +453,7 @@ fn rollback_to_the_shell_release_drains_first() {
         .map(|l| format!("{l}\n"))
         .collect();
     s.set("active", &rest);
-    assert!(r.ok() && r.out.contains("waiting for o/r #1"), "{}", r.out);
+    assert!(rc == 0 && out.contains("waiting for o/r #1"), "{out}");
     let current = std::fs::read_link(s.p("opt/current")).unwrap_or_default();
     assert_eq!(current.to_string_lossy(), old);
     assert!(all_running(&s) && no_state(&s));
