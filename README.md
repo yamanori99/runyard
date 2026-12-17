@@ -7,58 +7,73 @@
 [![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Rust v1.100+](https://img.shields.io/badge/rust-v1.100%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-runyard runs self-hosted GitHub Actions runners on bare-metal Linux machines of your own, with no virtual machines, containers or Kubernetes, so that the CI of **your private repositories** can run there with the workflows you already have for GitHub-hosted runners.
+runyard runs self-hosted GitHub Actions runners on Linux machines that you own. Jobs run directly on the machine, not in a virtual machine, a container or Kubernetes.
+
+It is made for the CI of **your private repositories**. The workflows you already have for GitHub-hosted runners run there with one change, to `runs-on`.
 
 > [!CAUTION]
-> - Experimental, by one person for their own machines; 0.x versions may break compatibility.
-> - For research and development: the CI of your own private repositories, not production infrastructure. Public repositories and pull requests from forks never run on these runners.
-> - For hosts that someone keeps up to date, not for long unattended operation: a host left alone for weeks may need `runyard sync` to catch up.
-> - For hosts given to runyard alone: what else runs on a host shares its memory with the jobs and is not waited for before a nightly reboot ([docs/hosts.md](docs/hosts.md#a-host-for-runyard-alone)).
-> - It runs as root on its hosts, and jobs run on the host itself in a systemd sandbox, not in a virtual machine. Some failure modes are tested only in containers ([docs/design.md](docs/design.md#not-verified-on-a-real-host)).
-> - Language-agnostic, but tested mainly with CI jobs for Julia, Rust, Python and Lean: problems seen only with other toolchains may take longer to fix.
+> runyard is experimental. One person wrote it for their own machines, and a 0.x release may break compatibility.
+>
+> - **Private repositories only.** Public repositories and pull requests from forks never run on your hosts.
+> - **Jobs run on the host itself.** runyard runs as root, and each job runs in a systemd sandbox, not in a virtual machine. Some failures have been tested only in containers, not on a real host ([docs/design.md](docs/design.md#not-verified-on-a-real-host)).
+> - **Give each host to runyard alone.** Other programs on a host share its memory with the jobs, and the nightly OS update may reboot the host without waiting for them ([docs/hosts.md](docs/hosts.md#a-host-for-runyard-alone)).
+> - **Keep hosts on.** A host updates itself every night. A host that was off or offline for more than 2 days takes no job until its next night or until you run `runyard sync`.
+> - **Several hosts are new.** So far runyard has run on a single host. Several hosts sharing the same repositories have not been tried on real machines yet.
+> - **Mostly used with Julia.** runyard does not depend on the language, but its day-to-day use has been Julia CI. There are workflow examples for Rust, Python and Lean.
+> - **Known issue.** When many jobs are queued at once, GitHub sometimes cancels one as "not acquired". `runyard status` names it, so that you can re-run it.
+
+## How it works
 
 <p align="center"><a href="docs/images/overview.svg"><img src="docs/images/overview.svg" width="100%" alt="Your workstation, GitHub and runner hosts 1 to n, with the steps 0 to 4 listed below; arrows point where things go"></a></p>
 
-0. **Install** runyard on your workstation (the machine you work at) from its GitHub releases (checked before it is installed).
+0. **Install** runyard on your workstation, the machine you work at. The installer checks the release before it installs it.
 1. **`runyard init`** prepares each host over SSH.
-2. **Declare** hosts and repositories in `runyard.toml`, ideally in a private repository of your own.
-3. **`runyard sync`** reads the declaration on your workstation, checks with `git fetch` that it is that repository's latest (a checkout that is only behind is brought forward; one with changes of its own stops the sync), and makes the hosts match it over SSH; hosts never read the repository. Through `gh` it registers their runners with your repositories and sets `CI_RUNS_ON`. Your admin rights stay on your workstation; a host holds at most a read-only token.
-4. **Each host works on its own.** `runyard-scout` asks GitHub which jobs wait, the runners take them and send back their logs and results, and the host installs new runyard builds from the releases in its maintenance window. All of it connects out to GitHub; a host needs no open port.
+2. **Declare** your hosts and repositories in `runyard.toml`. Keep this file in a private repository of your own.
+3. **`runyard sync`** makes the hosts match the file, over SSH. It registers the runners with your repositories and sets the repository variable `CI_RUNS_ON`.
+4. **Each host then works on its own.** It asks GitHub for queued jobs, runs them, and installs new runyard releases at night.
 
-Once that is done, this is what happens each time you push:
+Your admin rights on GitHub stay on your workstation. A host holds at most a read-only token. It only connects out to GitHub, so it needs no open port, and it never reads your configuration repository.
+
+Each time you push:
 
 <p align="center"><a href="docs/images/job-flow.svg"><img src="docs/images/job-flow.svg" width="100%" alt="How a job reaches a host, in the five steps listed below"></a></p>
 
-1. You push (a pull request from a fork always runs on GitHub-hosted runners).
-2. GitHub queues the job for the labels in `CI_RUNS_ON`. `runyard-scout` gets the queue with a read-only token, and `runyard-master` gives the host's seats by it (a seat is a place for one job; a host has `max-concurrent-jobs` of them). Without a token, the runners take turns.
-3. `runyard-master` gives a free seat to a runner of that repository, which comes online.
-4. The runner gets the job from GitHub and runs it; `runyard-clerk` checks it first and cleans up after.
-5. The log and the result appear on GitHub, as for a GitHub-hosted runner.
+1. You push. (A pull request from a fork always runs on GitHub-hosted runners.)
+2. GitHub queues the job for the labels in `CI_RUNS_ON`. On the host, `runyard-scout` sees the queue with its read-only token. Without a token, the runners take turns.
+3. `runyard-master` gives a free seat to a runner of that repository, and the runner comes online. A seat is a place for one job; a host has `max-concurrent-jobs` seats.
+4. The runner takes the job and runs it. `runyard-clerk` checks the job before it starts and cleans up after it.
+5. The log and the result appear on GitHub, as with a GitHub-hosted runner.
 
 ## Getting started
 
-You need Ubuntu Server machines that you reach with `ssh <host>` and may use `sudo` on, the GitHub CLI `gh` signed in on your workstation (Linux or macOS), and private repositories.
+You need:
 
-1. Install runyard on your workstation (the latest release, checked against its `SHA256SUMS` and its build provenance, which `gh` verifies):
+- **Hosts:** machines with Ubuntu Server (x86-64) that you reach with `ssh <host>` and may use `sudo` on.
+- **A workstation:** macOS (Apple silicon) or Linux (x86-64), with the GitHub CLI `gh` signed in.
+- **Private repositories** on GitHub.
+
+Then:
+
+1. Install runyard on your workstation. The script takes the latest release and checks it against its `SHA256SUMS` and its build provenance (with `gh`):
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
    ```
 
-2. Set up each host (key login, what runners need, then `doctor`):
+2. Set up each host. This sets up key login, installs what runners need, and runs `doctor`:
 
    ```sh
    runyard init --host <host>
    ```
 
-3. Declare what each host serves, in `~/.config/runyard/runyard.toml` (keep it in a private repository of your own; [docs/sync.md](docs/sync.md) has every option):
+3. Declare what each host serves, in `~/.config/runyard/runyard.toml`. Keep the file in a private repository of your own. Every option is in [docs/sync.md](docs/sync.md).
 
    ```toml
    [hosts.<host>]
    serve = ["<owner>/<repo>"]
    ```
 
-4. Apply it. `sync` shows the plan, asks once, registers the runners and sets the repository variable `CI_RUNS_ON`:
+4. Apply it. `sync` shows the plan and asks once. Then it registers the runners and sets `CI_RUNS_ON`:
 
    ```sh
    runyard sync
@@ -70,48 +85,62 @@ You need Ubuntu Server machines that you reach with `ssh <host>` and may use `su
    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
    ```
 
-Jobs then run on your hosts while `CI_RUNS_ON` is set, and on GitHub otherwise; pull requests from forks always run on GitHub. Delete the variable and every job goes back to GitHub-hosted runners. Workflow examples are in [templates/workflows/](templates/workflows/).
+Jobs now run on your hosts while `CI_RUNS_ON` is set. Delete the variable, and every job goes back to GitHub-hosted runners. Pull requests from forks always run on GitHub. There are workflow examples in [templates/workflows/](templates/workflows/).
 
 ## Workflows on these runners
 
-Most workflows run unchanged. What differs from `ubuntu-latest`:
+Most workflows run unchanged. These are the differences from `ubuntu-latest`:
 
 | | GitHub-hosted (`ubuntu-latest`) | runyard host |
 |---|---|---|
-| OS | the Ubuntu release behind `ubuntu-latest` | what the host's administrator installed; the same release is recommended |
-| Machine | a fresh virtual machine per job | the same machine, put back to a clean state before and after each job ([docs/hosts.md](docs/hosts.md#between-jobs)) |
-| Toolchains | many preinstalled | basic tools and `gh` only; toolchains come from `setup-*` actions (`julia-actions/setup-julia`, `actions/setup-python`, `dtolnay/rust-toolchain`, ...) |
-| Caches | the tool cache holds some toolchains | empty at the start of every job; workflow caches (`actions/cache`, `julia-actions/cache`) work as on GitHub |
-| `sudo` | available without a password | not available: add the packages a job needs to the host's package list |
-| Concurrency | practically unlimited | at most `max-concurrent-jobs` jobs per host; further jobs wait on GitHub, not on the host |
-| CPU and memory | a fixed size per job | the host's own, shared by the jobs that run at once ([docs/hosts.md](docs/hosts.md#seats-and-resources)) |
-| Network | the internet | the internet, not the LAN ([docs/hosts.md](docs/hosts.md#network)) |
+| OS | the Ubuntu release behind `ubuntu-latest` | what you installed on the host (the same release is recommended) |
+| Machine | a new virtual machine for each job | the same machine, cleaned before and after each job ([docs/hosts.md](docs/hosts.md#between-jobs)) |
+| Toolchains | many are preinstalled | only basic tools and `gh`; use `setup-*` actions (`julia-actions/setup-julia`, `actions/setup-python`, `dtolnay/rust-toolchain`, ...) |
+| Caches | some toolchains are in the tool cache | empty at the start of each job; `actions/cache` and `julia-actions/cache` work as on GitHub |
+| `sudo` | available | not available; add the packages a job needs to the host's package list |
+| Jobs at once | practically unlimited | at most `max-concurrent-jobs` per host; the rest wait on GitHub |
+| CPU and memory | a fixed size per job | the host's, shared by the jobs that run at once ([docs/hosts.md](docs/hosts.md#seats-and-resources)) |
+| Network | the internet | the internet, but not your LAN ([docs/hosts.md](docs/hosts.md#network)) |
 | Forks and public repositories | run | never run on your hosts |
 
-A job's name cannot say where it runs: GitHub evaluates the name before a runner is chosen, so a name such as `test - ubuntu-latest` (often from a matrix) stays as it is. Name jobs after what they do; the first lines of a job's log say that it runs self-hosted, on which OS.
+A job's name cannot say where it runs. GitHub sets the name before it picks a runner, so a name such as `test - ubuntu-latest` (often from a matrix) stays as it is. Name jobs after what they do. The first lines of a job's log say that it runs self-hosted, and on which OS.
 
 ## Keep your repositories private
 
-A repository with runners on your hosts must stay private, also after it stops using them: its run logs name your hosts and their paths, and anyone who can open a pull request in a public repository could run code there. runyard refuses public repositories. When one it serves becomes public, its runners stop and are emptied at once, its jobs are refused, and `status`, `doctor` and `sync` say so; before a repository leaves the declaration, `sync` says what to do first (delete its workflow runs).
+A repository that uses your hosts must stay private, even after it stops using them. Its run logs name your hosts and their paths. And in a public repository, anyone who can open a pull request could run code on your hosts.
 
-To make one public after all, take it off your hosts first: remove it from `runyard.toml` and run `runyard sync`. Sync deletes its variable `CI_RUNS_ON` first, so its new jobs go to GitHub-hosted runners, then removes its runners as soon as they are idle. Then delete its workflow runs (`gh run list -R <owner>/<repo>`, `gh run delete`), remove the badge, and make it public.
+runyard refuses public repositories. If a repository it serves becomes public, its runners stop and are emptied at once, and its jobs are refused. `status`, `doctor` and `sync` all say so.
+
+To make a repository public after all:
+
+1. Remove it from `runyard.toml` and run `runyard sync`. Sync first deletes its `CI_RUNS_ON`, so that new jobs go to GitHub-hosted runners, and removes its runners once they are idle.
+2. Delete its workflow runs (`gh run list -R <owner>/<repo>`, then `gh run delete`).
+3. Remove the badge ([below](#the-keep-private-badge)), and make the repository public.
 
 ## Day to day
 
-- `runyard status` and `runyard doctor` (with `--host <host>`) show and check the hosts.
-- `runyard sync` is the one command that changes hosts: it shows a plan, asks once, and ends with one line that says whether everything is as declared and, if not, what to type next. A runyard you built yourself (`cargo build`) only shows the plan: it changes no host unless you pass `--allow-local-build`.
-- `runyard update` installs the latest release on your workstation, and nothing else. Each host follows its channel by itself in its nightly maintenance window, and `runyard sync` brings it to the build your declaration names.
-- When GitHub cancels a job as "not acquired by Runner", or a runner's stop cuts one off, `status` names it for a day: re-run it on GitHub ([docs/hosts.md](docs/hosts.md#jobs-that-need-a-re-run)).
-- While your hosts are down, jobs wait on GitHub. Delete `CI_RUNS_ON` to send them to GitHub-hosted runners.
-- Exit codes: 0 done, or all is well; 1 something was found wrong (a `doctor` failure, a `sync` that ends with ✗); 2 the command could not run (its arguments, a file, SSH, GitHub); 3 not now: a runner was busy (`remove --idle-only`) or a person has to change something first (`host check-upgrade`).
+- `runyard status` shows your hosts, and `runyard doctor` checks them. Add `--host <host>` for one host.
+- `runyard sync` is the only command that changes hosts. It shows a plan, asks once, and ends with one line: either everything is as declared, or what to type next. A runyard you built yourself (`cargo build`) only shows the plan, unless you pass `--allow-local-build`.
+- `runyard update` updates runyard on your workstation only. Each host updates itself at night, and `runyard sync` brings it to the version your declaration names.
+- If GitHub cancels a job as "not acquired", or a runner's stop cuts a job off, `status` names the job for a day. Re-run it on GitHub ([docs/hosts.md](docs/hosts.md#jobs-that-need-a-re-run)).
+- While your hosts are down, jobs wait on GitHub. To run them on GitHub-hosted runners instead, delete `CI_RUNS_ON`.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | done, or all is well |
+| 1 | something is wrong (a `doctor` failure, or a `sync` that ends with ✗) |
+| 2 | the command could not run (its arguments, a file, SSH or GitHub) |
+| 3 | not now: a runner was busy (`remove --idle-only`), or a person has to change something first (`host check-upgrade`) |
 
 ## Further reading
 
 - [docs/sync.md](docs/sync.md): the declaration file, every setting, and what `sync` changes.
-- [docs/hosts.md](docs/hosts.md): what runs on a host, how jobs share it, what they may reach, how a host stays clean and up to date.
-- [docs/design.md](docs/design.md): the principles and the reasons behind the decisions, and what is not verified on a real host.
+- [docs/hosts.md](docs/hosts.md): what runs on a host, how jobs share it, what they may reach, and how a host stays clean and up to date.
+- [docs/design.md](docs/design.md): the principles, the reasons behind the decisions, and what has not been verified on a real host.
 - [docs/development.md](docs/development.md): building, testing and the layout of the code.
-- [CHANGELOG.md](CHANGELOG.md): releases and their changes.
+- [CHANGELOG.md](CHANGELOG.md): the releases and their changes.
 
 ## License and security
 
