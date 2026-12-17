@@ -894,7 +894,7 @@ fn same_machine_ids<'a>(hosts: impl Iterator<Item = (&'a str, &'a HostState)>) -
 }
 
 /// The machine's own name when it is not the name the declaration reaches the host by (the part
-/// of `user@name.domain` between `@` and the first dot, case ignored). An address says nothing.
+/// after a user and `@`, up to the first dot, case ignored). An address says nothing.
 fn other_machine_name<'a>(declared: &str, st: &'a HostState) -> Option<&'a str> {
     let m = st.machine.as_deref()?;
     let d = declared.rsplit('@').next().unwrap_or(declared);
@@ -2837,7 +2837,8 @@ mod tests {
         for same in [
             "node-a",
             "Node-A",
-            "ops@node-a.local",
+            "ops@node-a",
+            "ops@node-a.lab.example",
             "192.0.2.7",
             "ops@192.0.2.7",
             "::1",
@@ -2845,7 +2846,7 @@ mod tests {
             assert_eq!(other_machine_name(same, &st), None, "{same}");
         }
         assert_eq!(other_machine_name("node-b", &st), Some("node-a"));
-        assert_eq!(other_machine_name("ops@node-b.local", &st), Some("node-a"));
+        assert_eq!(other_machine_name("ops@node-b", &st), Some("node-a"));
         let old = parse_state("RUNYARD-VERSION runyard 0.22.0\n");
         assert_eq!(other_machine_name("node-b", &old), None);
     }
