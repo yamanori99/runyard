@@ -145,6 +145,20 @@ mod tests {
     }
 
     #[test]
+    fn needrestart_leaves_the_runner_units_alone() {
+        // the pattern names the units runyard makes (its "@" escaped for Perl)
+        let unit = crate::runner_names::UNIT_PREFIX;
+        let want = format!(
+            "$nrconf{{override_rc}}{{qr(^{}.+\\.service$)}} = 0;",
+            unit.replace('@', "\\@")
+        );
+        assert!(
+            super::NEEDRESTART_CONF.lines().any(|l| l == want),
+            "needrestart-runyard.conf lacks {want}"
+        );
+    }
+
+    #[test]
     fn runyard_master_is_watched_for_hangs() {
         // the loop pings after every stage (master.rs); a hang is caught by systemd, not only an
         // end (runyard-wreck sees only whether it is active)
