@@ -9,10 +9,13 @@
 //! as a user of its own that systemd makes for it (DynamicUser), reads the tokens as credentials
 //! systemd hands it, writes only its directory, and has no capabilities. What it needs from the
 //! host it reads: the settings, the runner records, the units' states, and the name of each
-//! running job, which runyard-observe writes (job_sizes::name_file). What jobs may reach is
+//! running job and the run its job-started hook noted, which runyard-observe writes
+//! (job_sizes::name_file, job_link::run_file), and which runners have a job, from runyard-observe's
+//! look (look.rs). What jobs may reach is
 //! checked by root (runyard-probe, network.rs).
 
 use crate::host::master::{self, demand, seats};
+use crate::host::observe::look;
 use crate::host::{Out, Paths};
 use crate::sys;
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +61,9 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
     let states = seats::unit_states();
     let holders = seats::holders(&d, &states);
     let held_back = fs::read_to_string(d.join("held-back")).unwrap_or_default();
+    // which runners run a job: runyard-observe's look (this process cannot see the runners'
+    // processes, journals or files); without a fresh one no runner is called idle
+    let busy = busy_units();
     let mut queued_now = BTreeSet::new();
     let mut stuck = vec![];
     for (group, need) in &st.groups {
@@ -78,7 +84,7 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
             }
             let idle: Vec<&&String> = online
                 .iter()
-                .filter(|u| !master::drain::busy_now(u))
+                .filter(|u| busy.as_ref().is_some_and(|b| !b.contains(**u)))
                 .collect();
             let m = j.waited / 60;
             if !idle.is_empty() {
@@ -294,14 +300,24 @@ fn identify(t: &mut Scout, u: &str, out: &mut dyn Out) {
     }
 }
 
+/// The runner units with a job, as runyard-observe's last look saw them; None without a fresh
+/// look. runyard-scout runs as a user of its own with the runners' processes, journals and homes
+/// hidden from it (runyard-scout.service), so it cannot tell by itself.
+fn busy_units() -> Option<BTreeSet<String>> {
+    let seen = look::load(&look::path())?.fresh(demand::now_epoch())?;
+    Some(
+        seen.units
+            .iter()
+            .filter(|(_, s)| s.busy)
+            .map(|(u, _)| u.clone())
+            .collect(),
+    )
+}
+
 /// The runners with a job now: their job is looked up on GitHub. A unit whose job ended is
-/// forgotten (runyard-master forgets its job link).
+/// forgotten (runyard-observe forgets its job link).
 fn jobs(t: &mut Scout, out: &mut dyn Out) {
-    let busy: Vec<String> = seats::unit_states()
-        .into_iter()
-        .filter(|(u, st)| st == "active" && master::drain::busy_now(u))
-        .map(|(u, _)| u)
-        .collect();
+    let busy: Vec<String> = busy_units().unwrap_or_default().into_iter().collect();
     t.unconfirmed.retain(|u, _| busy.contains(u));
     for u in &busy {
         identify(t, u, out);
