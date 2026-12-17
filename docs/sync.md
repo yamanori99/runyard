@@ -29,7 +29,7 @@ serve = ["example/paper-2026", "example/weather-model-dev"]
 channel = "dev"                         # runyard's builds: "release" (default) or "dev"
 
 [hosts.node-gamma]
-version = "0.21.0"                      # keep this build (also an older one; dev@<commit> too)
+version = "0.22.1"                      # keep this build (also an older one this runyard takes over; dev@<commit> too)
 
 # settings of one repository, wherever it is served (optional)
 [repos."example/weather-model-dev"]
@@ -105,13 +105,13 @@ For each host the file names, in one SSH session (sudo asks for the password onc
 1. **Settings** that differ from the file are changed (`config set`). Lowering `max-concurrent-jobs` cuts no job: idle runners go offline first, a runner with a job keeps it until the job ends.
 2. **Runners the file does not declare** are removed, but only while idle. A runner in the middle of a job is kept until the job ends, at most `--job-wait` (default `6h`); then it is left for the next sync. If the removal token would expire meanwhile (GitHub's tokens last an hour), the runner is unregistered locally and its GitHub record is deleted by the next sync, which also shows it as pending.
 3. **Repositories whose runners differ from the host's seats** get runners added, or idle runners above that number removed. A repository always gets as many runners as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit), so that one busy repository can use every seat; a runner on standby costs nothing (its unit is stopped).
-4. **runyard itself** is brought to the build the file names, before the other changes run: the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`. Your workstation finds that build, checks it (SHA-256, build provenance) and sends it; the host checks it again and installs it with `runyard host install`, which drains the runners and takes the build back if it does not work. A host is never taken to an older build unless `version` says so; then the plan says `downgrade`. Between two syncs a host installs new builds of its channel in its OS maintenance window; a `version` keeps it where it is. Your workstation's own version does not matter here. A host before 0.21 is updated by its bootstrap, as before.
+4. **runyard itself** is brought to the build the file names, before the other changes run: the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`. Your workstation finds that build, checks it (SHA-256, build provenance) and sends it; the host checks it again and installs it with `runyard host install`, which drains the runners and takes the build back if it does not work. A host is never taken to an older build unless `version` says so; then the plan says `downgrade`. Between two syncs a host installs new builds of its channel in its OS maintenance window; a `version` keeps it where it is. Your workstation's own version does not matter here.
 
 The work runs on the host as the transient unit `runyard-sync`, so closing your terminal or losing the connection does not stop it; `--watch` shows it again, `status` on the host shows its state and the last result. Tokens are fetched with `gh` on your workstation and sent into private files in `/dev/shm` on the host; they never appear on a command line. Before anything is changed, `sync` checks that every declared repository exists, is visible to `gh`, and is private (a public repository is refused: anyone could run code on your hosts through a pull request).
 
 On GitHub, before the hosts are changed, `sync` sets the repository variable `CI_RUNS_ON` for the declared repositories (unless `runs-on = false`) to GitHub's labels and the labels of their hosts (the setting `labels`; hosts of one repository must agree), and deletes it for repositories that lose their runners on every host, so that their new jobs go to GitHub-hosted runners while the old runners finish theirs.
 
-Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run runyard 0.21.0 or later (the oldest a new version takes over); `sync` says so and stops for an older host (`runyard init --host <host>` first).
+Hosts that are not in the file are never touched. Runners registered to an organization that the file does not serve are left alone. A host must run a runyard of the minor release before this one or later (the oldest a new version takes over); `sync` names that version and stops for an older host (`runyard init --host <host>` first).
 
 ## Read tokens
 

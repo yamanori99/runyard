@@ -41,7 +41,7 @@ systemd
                                        (runyard-runner@owner.repo.2.service)
 ```
 
-`runyard-master`, `runyard-scout`, `runyard-observe`, `runyard-probe`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles.
+`runyard-master`, `runyard-scout`, `runyard-observe`, `runyard-probe`, `runyard-wreck` and `runyard-clerk` are the one `runyard` program under the names of their roles. Timers also start, for a moment, the OS maintenance (`runyard-os-update`, checked every 15 minutes), the check for a new actions/runner (`runyard-runner-update`, hourly), the clock check (`runyard-clock`, at boot and hourly) and a daily cleanup (`runyard-cleanup`); with `job-network = isolated`, each runner's network is set up by `runyard-netns@`.
 
 ## Seats and resources
 
@@ -49,7 +49,7 @@ The host decides what each job may use; a workflow asks for nothing and cannot t
 
 <p align="center"><a href="images/sharing.svg"><img src="images/sharing.svg" width="100%" alt="Seats held by runners of three repositories, memory shares with one job borrowing from the share of a runner without a job, CPU and disk I/O shared by weight, and the free disk space a host keeps"></a></p>
 
-- **Seats.** At most `max-concurrent-jobs` jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online on GitHub; the others are on standby, with no process. `runyard-master` gives a free seat to a repository whose jobs are waiting (with a read-only token; without one, the runners take turns). A runner with a job keeps its seat until the job ends.
+- **Seats.** At most `max-concurrent-jobs` jobs run at once. Each repository has one runner per seat, and only a runner holding a seat is online on GitHub; the others are on standby, with no process. `runyard-master` gives a free seat to a repository whose jobs are waiting (with a read-only token; without one, the runners take turns). A runner with a job keeps its seat until the job ends. An idle runner of a repository with nothing queued gives its seat to a repository with jobs queued, also while memory holds the free seats back.
 - **Memory.** The host keeps a reserve for the OS, the runners' listeners and runyard, and divides the rest into one share per seat. `runyard-master` keeps to four rules:
   1. *Admission.* A runner goes online only if what the running jobs are known to need (from their past runs) and what the queued job it may take is known to need (a share at least) fit, and enough memory is free.
   2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares; a runner without a job holds only what it uses.
@@ -73,7 +73,7 @@ GitHub announced a per-minute charge for self-hosted runners in private reposito
 
 Jobs reach the internet, not the LAN. The runner units carry systemd's IP access lists: private and shared (CGNAT) ranges, link-local, multicast and broadcast, and the host's own subnets are denied, and so are the ranges in `deny-networks` (for example a site's own network beyond its router; `doctor` names the first public address past the router that jobs reach, and `sync` suggests the line to declare; to find who holds that address, `sync` on your workstation (never a host) asks rdap.org, which passes the address to the registry, and keeps the answer for 30 days in `~/.cache/runyard/rdap`). `allow-networks` opens a range on the LAN, each with its reason. Jobs see neither the system bus nor Avahi's socket.
 
-`runyard-probe` (as root, after boot and every 10 minutes) writes the lists and tries them in a unit of its own; until a check has passed since boot, no runner goes online. A list that does not hold keeps every runner offline (fail closed).
+`runyard-probe` (as root, after boot and then every 10 minutes; its timer looks each minute whether a check is due) writes the lists and tries them in a unit of its own; until a check has passed since boot, no runner goes online. A list that does not hold keeps every runner offline (fail closed).
 
 `job-network` decides where a job's localhost is:
 
@@ -85,6 +85,13 @@ Jobs reach the internet, not the LAN. The runner units carry systemd's IP access
 Every job starts on a clean runner. A runner takes one job per start (`--once`), and before each start root puts it back: its home keeps only the runner and an emptied work area, the shell files come again from `/etc/skel`, and processes of its user outside the runner's unit are killed; the runner's journal names what was removed. The job hooks (`runyard-clerk`) also clean at the start and the end of each job, as the job's user. A runner that cannot be put back does not start.
 
 A job that `runyard-clerk` refuses (a public repository, a pull request from a fork, a full disk) ends at once with the reason in its log; no job waits in a hook.
+
+## Jobs that need a re-run
+
+Two kinds of job end without having run to their end, and `runyard status` names each for a day, so that someone re-runs it on GitHub:
+
+- **Cut off by a stop.** A runner's service stopped while it ran a job (the host's record keeps these lines for 30 days). Updates and maintenance wait for running jobs, so this is rare.
+- **Not acquired.** GitHub cancelled the job as "not acquired by Runner of type self-hosted even after multiple attempts". A runner takes one job per start, and when many jobs are queued at once, GitHub may keep offering a job to a runner that has already taken another, until it gives up. runyard cannot see this happen, only the result: `runyard-scout` looks up each queued job that leaves the queue, and takes one that ended cancelled with no runner, in a run that failed with no failed job, for such a job. `doctor` names these jobs too.
 
 ## Updates and maintenance
 
