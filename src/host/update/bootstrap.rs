@@ -31,7 +31,10 @@ fn apt(args: &[&str]) -> Command {
     let mut c = Command::new("apt-get");
     c.args(APT)
         .args(args)
-        .env("DEBIAN_FRONTEND", "noninteractive");
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        // needrestart lists the services that use replaced libraries, and restarts none: not the
+        // runners, nor the services of whatever else runs on the host (as OS maintenance does).
+        .env("NEEDRESTART_MODE", "l");
     c
 }
 
