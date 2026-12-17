@@ -2,6 +2,15 @@
 
 What runs on a runner host, how its jobs share it, what they may reach, and how the host stays clean and up to date. The settings named here are declared in `runyard.toml` ([sync.md](sync.md)) and listed by `runyard config list` on a host.
 
+## A host for runyard alone
+
+runyard assumes that a host is given to it alone: you log in to look and to fix, but you do not run other work there. runyard keeps to its own (it stops and removes only its own units, users, files and processes), but it shares the host as its own, and what else runs is not taken into account:
+
+- **Memory.** The jobs together may use the host's memory less the reserve described below; what else runs has the reserve, less 512 MiB that runyard's own services keep. Another program that needs more makes the kernel reclaim from everything, and when memory runs out, the kernel may end that program rather than a job.
+- **Reboots.** OS maintenance waits for running jobs, not for people logged in or for programs of their own: when an update needs it, the host reboots in its window.
+- **The host's settings.** Each update of runyard sets the time zone to UTC and the hardware clock to UTC, and gives the root file system the free space of its LVM volume group. Each day, the journal is cut to its last 30 days and apt's cache is cleared.
+- **The network.** With `job-network = isolated`, the host forwards its runners' traffic; on a host that did not forward before, it forwards nothing else, apart from Docker's networks.
+
 ## What runs
 
 Each repository gets a few runners on each host, each with its own Unix user. A host has `max-concurrent-jobs` seats, one for each job that may run at once: that many runners are online on GitHub, and the others are on standby, offline and with no process. `runyard-master` decides which runners hold the seats, giving them to the repositories whose jobs are waiting.
