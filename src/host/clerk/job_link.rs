@@ -5,12 +5,15 @@
 //! allowlisted keys (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_REPOSITORY, ...) to steps and
 //! hooks, and the job's check run id stays in the `job` context. So:
 //!
-//! 1. The job-started hook notes the run (`actions-runner/.runyard-job`: repository, run id,
-//!    attempt). The job can rewrite that file, so it is only a hint.
-//! 2. runyard-master asks GitHub with the host's read token for the jobs of that run attempt and
+//! 1. The job-started hook notes the run (`actions-runner/_diag/.runyard-job`: repository, run
+//!    id, attempt). The job can rewrite that file, so it is only a hint. runyard-observe (root)
+//!    copies it, checked and rewritten, to `/run/runyard-seats/run.<unit>` while the unit is busy
+//!    ([`note_run`]): runyard-scout cannot read the runners' homes (ProtectHome, and they are
+//!    0750 to the runner's user).
+//! 2. runyard-scout asks GitHub with the host's read token for the jobs of that run attempt and
 //!    takes the one in progress on this runner (its GitHub name, which runyard derives from the
 //!    host and the runner's number). Only the unit's own repository is asked.
-//! 3. The result goes to `/run/runyard-seats/job.<unit>` (root's). With the job confirmed it
+//! 3. The result goes to `/run/runyard-scout/job.<unit>` (runyard-scout's). With the job confirmed it
 //!    names the job's page; without (no token, GitHub unreachable, no such job on this runner) it
 //!    names the run's page and says that the job could not be confirmed.
 
@@ -144,26 +147,58 @@ pub enum Found {
     Job(JobRef),
 }
 
-/// Which job `unit` runs: the hook's hint, checked with GitHub (`api`). `name`: the job's name as
-/// the runner logged it, used until GitHub confirms one.
-pub fn resolve(unit: &str, api: &dyn Api, host: &str, name: Option<String>) -> Found {
-    let Some(key) = unit
+/// The key and runner name of `unit` (runyard-runner@<key>.service), if it is one of runyard's.
+fn runner_of(unit: &str) -> Option<(&str, crate::runner_names::RunnerName)> {
+    let key = unit
         .strip_prefix(crate::runner_names::UNIT_PREFIX)
         .and_then(|r| r.strip_suffix(".service"))
-        .filter(|k| crate::target::valid_key(k))
-    else {
+        .filter(|k| crate::target::valid_key(k))?;
+    Some((key, crate::runner_names::RunnerName::from_key(key)?))
+}
+
+/// `<seat dir>/run.<unit>`: the run `unit`'s job belongs to, as runyard-observe copied it from
+/// the job-started hook's hint (readable by runyard-scout).
+pub fn run_file(unit: &str) -> PathBuf {
+    crate::host::master::seats::dir().join(format!("run.{unit}"))
+}
+
+/// As root (runyard-observe), for a unit with a job: copy the hook's hint from the runner's home
+/// to [`run_file`], checked against the repository the runner serves and written anew in the
+/// form [`hint_text`] gives; without a valid hint the copy is removed.
+pub fn note_run(unit: &str) {
+    let hint = runner_of(unit).and_then(|(key, rn)| {
+        let home = super::hooks::passwd_home(&crate::instance::user_of(key))?;
+        let t = crate::instance::read_untrusted(&home.join("actions-runner/_diag").join(HINT), 512)
+            .ok()?;
+        let (repo, run, attempt) = parse_hint(&t, &rn.target)?;
+        hint_text(&repo, &run.to_string(), &attempt.to_string())
+    });
+    let f = run_file(unit);
+    match hint {
+        Some(t) if fs::read_to_string(&f).ok().as_deref() != Some(t.as_str()) => {
+            let _ = crate::host::write_atomic(&f, t.as_bytes(), 0o644);
+        }
+        Some(_) => {}
+        None => {
+            let _ = fs::remove_file(&f);
+        }
+    }
+}
+
+/// Which job `unit` runs: the hook's hint as runyard-observe copied it ([`note_run`]), checked
+/// with GitHub (`api`). `name`: the job's name as the runner logged it, used until GitHub confirms
+/// one.
+pub fn resolve(unit: &str, api: &dyn Api, host: &str, name: Option<String>) -> Found {
+    resolve_from(&run_file(unit), unit, api, host, name)
+}
+
+fn resolve_from(hint: &Path, unit: &str, api: &dyn Api, host: &str, name: Option<String>) -> Found {
+    let Some((_, rn)) = runner_of(unit) else {
         return Found::NoHint;
     };
-    let Some(rn) = crate::runner_names::RunnerName::from_key(key) else {
-        return Found::NoHint;
-    };
-    let Some(home) = super::hooks::passwd_home(&crate::instance::user_of(key)) else {
-        return Found::NoHint;
-    };
-    let Some((repo, run_id, attempt)) =
-        crate::instance::read_untrusted(&home.join("actions-runner/_diag").join(HINT), 512)
-            .ok()
-            .and_then(|t| parse_hint(&t, &rn.target))
+    let Some((repo, run_id, attempt)) = crate::instance::read_untrusted(hint, 512)
+        .ok()
+        .and_then(|t| parse_hint(&t, &rn.target))
     else {
         return Found::NoHint;
     };
@@ -348,6 +383,40 @@ mod tests {
         );
         let down = Fake(Err(()));
         assert!(confirm(&down, "example/A.jl", 123, 2, "host-1").is_err());
+    }
+
+    /// The hint is read from the copy runyard-observe made (not the runner's home, which
+    /// runyard-scout cannot read), and only for the repository the unit serves.
+    #[test]
+    fn the_job_is_resolved_from_the_copied_hint() {
+        let d = std::env::temp_dir().join(format!("runyard-joblink-{}", std::process::id()));
+        let _ = fs::create_dir_all(&d);
+        let f = d.join("run.u");
+        let unit = "runyard-runner@example.A.jl.1.service";
+        let reply = serde_json::json!({"jobs": [
+            {"id": 456, "name": "test", "runner_name": "host-1", "status": "in_progress"}
+        ]});
+        assert_eq!(
+            resolve_from(&f, unit, &Fake(Ok(reply.clone())), "host", None),
+            Found::NoHint,
+            "no copy yet"
+        );
+        fs::write(
+            &f,
+            hint_text("example/A.jl", "123", "2").unwrap_or_default(),
+        )
+        .expect("write hint");
+        match resolve_from(&f, unit, &Fake(Ok(reply.clone())), "host", None) {
+            Found::Job(j) => assert_eq!(j.job_id, Some(456)),
+            other => panic!("expected the job, got {other:?}"),
+        }
+        let other = "runyard-runner@example.other.1.service";
+        assert_eq!(
+            resolve_from(&f, other, &Fake(Ok(reply)), "host", None),
+            Found::NoHint,
+            "a hint of another repository is ignored"
+        );
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
