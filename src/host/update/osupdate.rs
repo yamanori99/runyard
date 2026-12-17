@@ -54,7 +54,7 @@ pub fn parse_days(s: &str) -> Option<Vec<&'static str>> {
     (!v.is_empty()).then_some(v)
 }
 
-/// This host's start offset in the window: hosts named like host-a, host-b, ... get 0, 20,
+/// This host's start offset in the window: hosts named like node-alpha, node-beta, ... get 0, 20,
 /// 40, ... minutes (so that no two reboot together); other names a stable value from the name.
 pub fn auto_offset(host: &str, window_len: i64) -> i64 {
     const GREEK: [&str; 12] = [

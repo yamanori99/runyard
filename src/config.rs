@@ -149,7 +149,7 @@ pub const KEYS: &[Key] = &[
         min: 0,
         max: 0,
         kind: Kind::Window,
-        about: "quiet window for it, HH:MM-HH:MM in UTC (18:00-21:00 = 03:00-06:00 JST)",
+        about: "quiet window for it and for the host's own update of runyard, HH:MM-HH:MM in UTC (it may pass midnight)",
     },
     Key {
         name: "os-update-days",
@@ -167,7 +167,7 @@ pub const KEYS: &[Key] = &[
         min: 0,
         max: 0,
         kind: Kind::Offset,
-        about: "this host's start in the window, minutes (auto: host-a 0, host-b 20, ...)",
+        about: "this host's start in the window, minutes (auto: a host named like node-alpha, node-beta, ... starts 0, 20, ... minutes in; another name gets a fixed value from the name)",
     },
 ];
 
