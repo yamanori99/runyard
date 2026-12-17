@@ -18,6 +18,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- While memory held the free seats back, an idle runner of a repository with nothing queued kept its seat, and the jobs queued for another repository waited until a running job ended. That runner now gives its seat to the repository with jobs queued, as it does when every seat is taken.
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
 - Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
 - needrestart leaves the runners' units (`runyard-runner@`) alone again: its exception named the units of older versions. An update of runyard no longer lets needrestart restart other services either.
