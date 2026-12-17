@@ -6,6 +6,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Fixed
+
+- With `job-network = isolated` on a host that did not forward before runyard, the host's table no longer drops what Docker forwards for its containers (Docker installed or started after runyard), and turning `isolated` off no longer turns forwarding off while Docker runs.
+
 ## [0.22.1] - 2026-12-16
 
 ### Fixed
