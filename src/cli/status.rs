@@ -532,7 +532,7 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
     if !cancelled.is_empty() {
         let skip = cancelled.len().saturating_sub(3);
         rp.warn(
-            "jobs cancelled because a runner was stopped as it took them (re-run them on GitHub):",
+            "jobs cancelled in the last 24 hours because a runner was stopped as it took them (re-run them on GitHub):",
         );
         for c in cancelled.iter().skip(skip) {
             fact(rp, &format!("  {c}"));

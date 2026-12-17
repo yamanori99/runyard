@@ -51,6 +51,7 @@ fn forget_ended(seen: &Observation) {
         if let Some(u) = name
             .strip_prefix("expect.")
             .or_else(|| name.strip_prefix("name."))
+            .or_else(|| name.strip_prefix("run."))
             && !seen.busy(u)
         {
             let _ = fs::remove_file(e.path());
@@ -64,6 +65,8 @@ fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, ou
     for (u, s) in &seen.units {
         let current = s.working_set.unwrap_or(0);
         if s.busy {
+            // the run its job-started hook noted, for runyard-scout to find the job (job_link.rs)
+            crate::host::clerk::job_link::note_run(u);
             let r = t.running.entry(u.clone()).or_insert_with(|| {
                 let job = job_sizes::running_job(u);
                 if let Some(j) = &job {
@@ -121,6 +124,7 @@ fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, ou
     for u in ended {
         let _ = fs::remove_file(job_sizes::expect_file(&u));
         let _ = fs::remove_file(job_sizes::name_file(&u));
+        let _ = fs::remove_file(crate::host::clerk::job_link::run_file(&u));
         crate::host::clerk::job_link::forget(&u);
         if let Some(r) = t.running.remove(&u)
             && let Some(k) = r.key
