@@ -18,6 +18,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- While memory held the free seats back, an idle runner of a repository with nothing queued kept its seat, and the jobs queued for another repository waited until a running job ended. That runner now gives its seat to the repository with jobs queued, as it does when every seat is taken.
 - `status` names a job that a runner's stop cut off for 24 hours, no longer for as long as the host runs; the record keeps such lines for 30 days.
 - `status` names the GitHub job each busy runner runs again, and runyard-scout no longer takes busy runners for idle ones when it warns of queued jobs that wait. Since 0.22.0, runyard-scout runs as a user of its own and could not see the runners' processes or files: every running job stayed at "no address yet".
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.

@@ -272,6 +272,19 @@ pub fn decide(
     }
 }
 
+/// One look while free seats stay empty because memory, disk or the network say no: [`keepalive`],
+/// and, with the demand known, [`by_demand`]. An idle runner of a repository with nothing queued
+/// (or more idle runners than queued jobs) gives its seat to a repository with jobs queued: M1
+/// counts every idle runner as a share at least, so its seat is what keeps the queued job out.
+/// Without the demand nothing else moves: no repository is known to need the seat.
+pub fn held_back(
+    look: &Look,
+    demand: Option<&Fresh<BTreeMap<String, Need>>>,
+    dwell: f64,
+) -> Option<Decision> {
+    keepalive(look, demand, dwell).or_else(|| by_demand(look, demand?))
+}
+
 /// A runner on standby for [`KEEPALIVE`] or longer (the longest first) gets the seat of the
 /// runner idle longest, from a repository that does not need it: with the demand, one with more
 /// idle runners online than jobs queued; without, any idle at least `dwell`. A runner with a job
@@ -580,6 +593,28 @@ mod tests {
         c.last_busy.insert(s("a-1"), 290.0);
         c.last_busy.insert(s("b-1"), 295.0);
         assert_eq!(decide(&c.look(300.0), 1, Some(&f(&n)), 30.0), None);
+    }
+
+    #[test]
+    fn with_free_seats_held_back_an_idle_runner_without_demand_gives_its_seat_to_queued_jobs() {
+        // a-1 runs a heavy job, a-2 is idle with nothing of a queued; b has jobs queued and its
+        // runners wait, the free seats held back for memory: a-2's seat goes to b
+        let mut c = case();
+        c.holders = vec![seat("a-1", 0.0), seat("a-3", 0.0)];
+        c.started = c.holders.iter().map(|h| h.unit.clone()).collect();
+        c.busy.insert(s("a-1"));
+        c.waiters = vec![seat("b-1", 1.0), seat("b-2", 2.0)];
+        let n = need(&[("b", 2)]);
+        let d = held_back(&c.look(1000.0), Some(&f(&n)), 30.0);
+        assert!(
+            matches!(&d, Some(Decision::Demand { unit, to, queued: 2 }) if *unit == s("a-3") && *to == s("b-1")),
+            "{d:?}"
+        );
+        // a job of a is queued too: a-3 may take it, so it keeps its seat
+        let n = need(&[("a", 1), ("b", 2)]);
+        assert_eq!(held_back(&c.look(1000.0), Some(&f(&n)), 30.0), None);
+        // without the demand nothing moves
+        assert_eq!(held_back(&c.look(1000.0), None, 30.0), None);
     }
 
     #[test]
