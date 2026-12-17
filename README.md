@@ -48,7 +48,7 @@ Each time you push:
 
 You need:
 
-- **Hosts:** machines with Ubuntu Server 26.04 (x86-64) that you reach with `ssh <host>` and may use `sudo` on.
+- **Hosts:** machines with Ubuntu Server 26.04 (x86-64) that you reach with `ssh <host>` and may use `sudo` on. Install each from the installer, with a host name of its own. Do not copy one host's disk to another.
 - **A workstation:** macOS (Apple silicon) or Linux (x86-64), with the GitHub CLI `gh` signed in.
 - **Private repositories** on GitHub.
 
@@ -79,7 +79,13 @@ Then:
    runyard sync
    ```
 
-5. In each workflow, replace `runs-on: ubuntu-latest` with:
+5. Give each host a read token ([docs/sync.md](docs/sync.md#read-tokens)). With it the host sees which jobs are queued, and installs new releases by itself. `doctor` warns while a host has none:
+
+   ```sh
+   runyard token set <owner> --host <host>
+   ```
+
+6. In each workflow, replace `runs-on: ubuntu-latest` with:
 
    ```yaml
    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"' || vars.CI_RUNS_ON || '"ubuntu-latest"') }}

@@ -62,7 +62,7 @@ The keys:
 
 `config` takes the settings that `runyard config list` shows on a host:
 
-`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`.
+`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `maintenance-window`, `maintenance-days`, `maintenance-offset`.
 
 `true` and `false` stand for on and off. `channel` is not one of them in the file: write `channel` or `version` in the host's table.
 
@@ -179,7 +179,7 @@ A locally built runyard shows the plan and changes no host, so that a checkout's
 
 ### Before the hosts are changed
 
-`sync` checks that every declared repository exists, is visible to `gh`, and is private. A public repository is refused: anyone could run code on your hosts through a pull request. `sync` also stops when two declared hosts have the same machine name, because their runners would be named alike on GitHub.
+`sync` checks that every declared repository exists, is visible to `gh`, and is private. A public repository is refused: anyone could run code on your hosts through a pull request. `sync` also stops when two declared hosts have the same machine name, because their runners would be named alike on GitHub. It stops as well when two hosts have the same `/etc/machine-id`, which means that one was copied from the other's disk. With `--host`, the other declared hosts are asked for both too. A machine that calls itself by another name than the file does is a warning.
 
 Then, on GitHub, `sync` handles the repository variable `CI_RUNS_ON`:
 
@@ -228,7 +228,7 @@ Then one line says where things stand, so that it can be acted on without readin
 
 ## Read tokens
 
-A host asks GitHub which jobs are queued with a read token per owner. Without one, the host's runners take turns.
+A host asks GitHub which jobs are queued with a read token per owner. Without one, the host's runners take turns. The host also checks the build provenance of a new runyard with it. Without any read token it installs none by itself, and waits for `runyard sync`. Neither `init` nor `sync` gives a host a token, and `doctor` warns while one is missing.
 
 ```sh
 runyard token set <owner> --host <host>

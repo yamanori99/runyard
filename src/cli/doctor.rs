@@ -142,6 +142,7 @@ pub fn collect(host: &Host, opts: &Options) -> Vec<Check> {
     out.extend(check_os_update(host, &conf));
     out.push(check_inventory(host, &conf));
     out.push(check_master(host, &conf));
+    out.extend(check_read_tokens(host, &conf));
     out.push(check_roles(host));
     out.push(check_auto_upgrades(host));
     out.push(check_unit_active("runyard-cleanup.timer", "cleanup timer"));
@@ -678,6 +679,50 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
         );
     }
     chk
+}
+
+/// Read tokens: nothing gives a host one but `runyard token set`, and without one the host
+/// neither sees the queue nor installs a new runyard by itself. Nothing is said when the
+/// directory cannot be read (doctor without sudo): what is there cannot be told.
+fn check_read_tokens(host: &Host, conf: &sys::Conf) -> Option<Check> {
+    let name = "read tokens";
+    let dir = host.p("/etc/runyard/tokens");
+    if let Err(e) = std::fs::read_dir(&dir)
+        && e.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return None;
+    }
+    let have = crate::host::master::demand::token_owners(&dir);
+    let how = "runyard token set OWNER --host <host>";
+    if have.is_empty() {
+        return Some(c(
+            Level::Warn,
+            name,
+            format!(
+                "none on this host: seats go by turns, not to the repositories whose jobs wait, and the host installs no new runyard by itself in its maintenance window (it cannot check a build's provenance); {how}"
+            ),
+        ));
+    }
+    let mut lacking: Vec<String> = crate::host::master::demand::served(&host.p(sys::RECORDS), conf)
+        .values()
+        .map(|s| s.owner.clone())
+        .filter(|o| !have.iter().any(|h| h.eq_ignore_ascii_case(o)))
+        .collect();
+    lacking.sort();
+    lacking.dedup();
+    Some(if lacking.is_empty() {
+        c(Level::Ok, name, format!("for {}", have.join(", ")))
+    } else {
+        c(
+            Level::Warn,
+            name,
+            format!(
+                "for {}, but none for {}, whose repositories this host serves: their queued jobs are not seen; {how}",
+                have.join(", "),
+                lacking.join(", ")
+            ),
+        )
+    })
 }
 
 /// OS maintenance: its timer, its last result, and that nothing else reboots the host.

@@ -701,6 +701,8 @@ pub struct HostState {
     /// The machine's own name, as its runners are named on GitHub (`<name>-<n>`); None from a
     /// host that did not say it.
     pub machine: Option<String>,
+    /// /etc/machine-id; None from a host that did not say it.
+    pub machine_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -756,6 +758,7 @@ echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
 echo "RUNYARD-MACHINE $(uname -n 2>/dev/null)"
+echo "RUNYARD-MACHINE-ID $(head -c 64 /etc/machine-id 2>/dev/null | tr -d '\n')"
 echo RUNYARD-CONF
 cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
@@ -803,6 +806,12 @@ pub fn parse_state(text: &str) -> HostState {
                 .split_whitespace()
                 .filter_map(|a| a.parse().ok())
                 .collect();
+        } else if let Some(t) = line.strip_prefix("RUNYARD-MACHINE-ID") {
+            // systemd's id of the installation: the same on two machines only when one disk
+            // was copied to the other
+            let t = t.trim();
+            st.machine_id = (t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| t.to_ascii_lowercase());
         } else if let Some(t) = line.strip_prefix("RUNYARD-MACHINE") {
             // the short name, as crate::host::hostname gives it on the host
             st.machine = t
@@ -861,6 +870,39 @@ fn same_machine_names<'a>(hosts: impl Iterator<Item = (&'a str, &'a HostState)>)
             )
         })
         .collect()
+}
+
+/// Hosts of the declaration with the same /etc/machine-id: one line each. Only a disk copied
+/// from one machine to another gives two machines one id, and with it the same SSH host keys
+/// and, after runyard was installed, the same runner registrations and read tokens.
+fn same_machine_ids<'a>(hosts: impl Iterator<Item = (&'a str, &'a HostState)>) -> Vec<String> {
+    let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (h, st) in hosts {
+        if let Some(m) = &st.machine_id {
+            by.entry(m.as_str()).or_default().push(h);
+        }
+    }
+    by.into_values()
+        .filter(|hs| hs.len() > 1)
+        .map(|hs| {
+            format!(
+                "{} have the same /etc/machine-id: one was copied from the other's disk, so they share what identifies a machine (SSH host keys, and runner registrations if runyard was installed before the copy)",
+                hs.join(" and ")
+            )
+        })
+        .collect()
+}
+
+/// The machine's own name when it is not the name the declaration reaches the host by (the part
+/// after a user and `@`, up to the first dot, case ignored). An address says nothing.
+fn other_machine_name<'a>(declared: &str, st: &'a HostState) -> Option<&'a str> {
+    let m = st.machine.as_deref()?;
+    let d = declared.rsplit('@').next().unwrap_or(declared);
+    if d.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let d = d.split('.').next().unwrap_or(d);
+    (!d.eq_ignore_ascii_case(m)).then_some(m)
 }
 
 /// The first development build of 0.21.0 whose `host install --detach` runs runyard.
@@ -1868,6 +1910,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
                 let plan = plan_host(&fleet, h, &state, want.as_ref().ok());
                 print_host(&mut rp, h, &state, &plan);
                 past_the_router(&mut rp, h, &state, !rdap_off(o));
+                if let Some(m) = other_machine_name(&h.name, &state) {
+                    rp.warn(&format!(
+                        "the machine calls itself '{m}', not '{}': its runners are named {m}-<n> on GitHub (is this the machine you mean?)",
+                        h.name
+                    ));
+                }
                 live.push(Live {
                     spec: h,
                     state,
@@ -1885,16 +1933,51 @@ pub fn run(o: &Opts) -> Result<i32, String> {
 
     // Runners are named on GitHub after the machine (`<name>-<n>`) and registered with
     // --replace: two hosts with one machine name would take each other's registrations.
-    let clashes = same_machine_names(live.iter().map(|l| (l.spec.name.as_str(), &l.state)));
-    if !clashes.is_empty() {
-        for c in &clashes {
+    // With --host, the other hosts of the file are asked their names too: the one host must
+    // not be named like one of them. One that cannot be reached is said, and not compared.
+    let mut others: Vec<(&str, HostState)> = vec![];
+    if o.only_host.is_some() {
+        for h in fleet
+            .hosts
+            .iter()
+            .filter(|h| !live.iter().any(|l| l.spec.name == h.name))
+        {
+            if unreached.contains(&h.name) {
+                continue;
+            }
+            match read_state(&h.name) {
+                Ok(st) => others.push((h.name.as_str(), st)),
+                Err(e) => rp.warn(&format!(
+                    "{}: {e}; its machine name could not be compared with this host's",
+                    h.name
+                )),
+            }
+        }
+    }
+    let named = || {
+        live.iter()
+            .map(|l| (l.spec.name.as_str(), &l.state))
+            .chain(others.iter().map(|(n, st)| (*n, st)))
+    };
+    let clashes = same_machine_names(named());
+    let copies = same_machine_ids(named());
+    if !clashes.is_empty() || !copies.is_empty() {
+        for c in clashes.iter().chain(&copies) {
             rp.fail(c);
         }
-        return Ok(rp.verdict(
-            false,
-            "nothing was changed: two hosts have the same machine name",
-            Some("give each host a name of its own (sudo hostnamectl set-hostname <name>), then runyard sync"),
-        ));
+        return Ok(if clashes.is_empty() {
+            rp.verdict(
+                false,
+                "nothing was changed: two hosts are copies of one disk",
+                Some("install the copy again from the installer (not from the other's disk), then runyard init --host <host> and runyard sync"),
+            )
+        } else {
+            rp.verdict(
+                false,
+                "nothing was changed: two hosts have the same machine name",
+                Some("give each host a name of its own (sudo hostnamectl set-hostname <name>), then runyard sync"),
+            )
+        });
     }
 
     // GitHub: the runner groups of organizations (settings of the organization: listed first),
@@ -2722,6 +2805,50 @@ mod tests {
         let old = parse_state("RUNYARD-VERSION runyard 0.22.0\n");
         assert_eq!(old.machine, None);
         assert!(same_machine_names([("a", &a), ("o", &old)].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn hosts_copied_from_one_disk_are_found() {
+        let st = |id: &str| {
+            parse_state(&format!(
+                "RUNYARD-VERSION runyard 0.22.0\nRUNYARD-MACHINE m\nRUNYARD-MACHINE-ID {id}\n"
+            ))
+        };
+        let (a, b, c) = (
+            st("0123456789abcdef0123456789abcdef"),
+            st("0123456789ABCDEF0123456789abcdef"),
+            st("fedcba9876543210fedcba9876543210"),
+        );
+        assert_eq!(a.machine.as_deref(), Some("m"));
+        let found = same_machine_ids([("a", &a), ("b", &b), ("c", &c)].into_iter());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("a and b have the same /etc/machine-id"));
+        assert!(same_machine_ids([("a", &a), ("c", &c)].into_iter()).is_empty());
+        // no id, or something that is none (an older host, an empty file): not compared
+        let (none, bad) = (st(""), st("uninitialized"));
+        assert!(none.machine_id.is_none() && bad.machine_id.is_none());
+        assert!(same_machine_ids([("n", &none), ("x", &bad)].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_machine_named_otherwise_than_declared_is_said() {
+        let st =
+            parse_state("RUNYARD-VERSION runyard 0.22.0\nRUNYARD-MACHINE node-a.lab.example\n");
+        for same in [
+            "node-a",
+            "Node-A",
+            "ops@node-a",
+            "ops@node-a.lab.example",
+            "192.0.2.7",
+            "ops@192.0.2.7",
+            "::1",
+        ] {
+            assert_eq!(other_machine_name(same, &st), None, "{same}");
+        }
+        assert_eq!(other_machine_name("node-b", &st), Some("node-a"));
+        assert_eq!(other_machine_name("ops@node-b", &st), Some("node-a"));
+        let old = parse_state("RUNYARD-VERSION runyard 0.22.0\n");
+        assert_eq!(other_machine_name("node-b", &old), None);
     }
 
     use super::*;

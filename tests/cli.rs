@@ -399,6 +399,40 @@ fn doctor_reports_each_check() {
 }
 
 #[test]
+fn doctor_says_which_read_tokens_a_host_lacks() {
+    let f = Fake::new("doctor-tokens");
+    f.host();
+    let run = || f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
+    // none: a warning, not a failure, with what follows from it and the command
+    let (code, out, _) = run();
+    assert!(
+        out.contains("[WARN   ] read tokens") && out.contains("none on this host"),
+        "{out}"
+    );
+    assert!(out.contains("installs no new runyard by itself"), "{out}");
+    assert!(
+        out.contains("runyard token set OWNER --host <host>"),
+        "{out}"
+    );
+    assert_eq!(code, 0, "{out}");
+    // one for another owner than the host serves: that owner is named
+    f.write(
+        "etc/runyard/instances/example.paper-2026.1.json",
+        "{\"url\":\"https://github.com/example/paper-2026\"}\n",
+    );
+    f.write("etc/runyard/tokens/other", "x\n");
+    let (_, out, _) = run();
+    assert!(
+        out.contains("[WARN   ] read tokens") && out.contains("for other, but none for example"),
+        "{out}"
+    );
+    f.write("etc/runyard/tokens/example", "x\n");
+    let (_, out, _) = run();
+    assert!(out.contains("[OK     ] read tokens"), "{out}");
+    assert!(out.contains("for example, other"), "{out}");
+}
+
+#[test]
 fn doctor_flags_wrong_os_and_missing_hooks_and_heat() {
     let f = Fake::new("doctor-bad");
     f.host();

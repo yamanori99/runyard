@@ -15,8 +15,8 @@
 //!
 //! No GitHub credentials are needed.
 //!
-//! Settings (runyard config): os-update (on|off), os-update-window (HH:MM-HH:MM, UTC, the
-//! host's clock), os-update-days (daily or mon,tue,...), os-update-offset (auto or minutes).
+//! Settings (runyard config): os-update (on|off), maintenance-window (HH:MM-HH:MM, UTC, the
+//! host's clock), maintenance-days (daily or mon,tue,...), maintenance-offset (auto or minutes).
 
 use super::steps::Ui;
 use crate::host::{Out, Paths, cmd, master::drain, retry, run, say, update::timers};
@@ -54,7 +54,7 @@ pub fn parse_days(s: &str) -> Option<Vec<&'static str>> {
     (!v.is_empty()).then_some(v)
 }
 
-/// This host's start offset in the window: hosts named like host-a, host-b, ... get 0, 20,
+/// This host's start offset in the window: hosts named like node-alpha, node-beta, ... get 0, 20,
 /// 40, ... minutes (so that no two reboot together); other names a stable value from the name.
 pub fn auto_offset(host: &str, window_len: i64) -> i64 {
     const GREEK: [&str; 12] = [
@@ -85,21 +85,25 @@ pub struct Plan {
 }
 
 pub fn plan(conf: &sys::Conf, host: &str) -> Result<Plan, String> {
-    let get = |k: &str, d: &str| conf.values.get(k).cloned().unwrap_or_else(|| d.to_string());
+    let get = |k: &str, d: &str| {
+        crate::config::value(conf, k)
+            .cloned()
+            .unwrap_or_else(|| d.to_string())
+    };
     let enabled = match get("RUNYARD_OS_UPDATE", "on").as_str() {
         "on" => true,
         "off" => false,
         v => return Err(format!("os-update must be on or off, not '{v}'")),
     };
-    let window = get("RUNYARD_OS_UPDATE_WINDOW", DEFAULT_WINDOW);
+    let window = get("RUNYARD_MAINTENANCE_WINDOW", DEFAULT_WINDOW);
     let (start_min, len_min) = parse_window(&window).ok_or_else(|| {
-        format!("os-update-window must be HH:MM-HH:MM (UTC, at least 30 minutes), not '{window}'")
+        format!("maintenance-window must be HH:MM-HH:MM (UTC, at least 30 minutes), not '{window}'")
     })?;
-    let days = get("RUNYARD_OS_UPDATE_DAYS", "daily");
+    let days = get("RUNYARD_MAINTENANCE_DAYS", "daily");
     parse_days(&days).ok_or_else(|| {
-        format!("os-update-days must be daily or a list like sat,sun, not '{days}'")
+        format!("maintenance-days must be daily or a list like sat,sun, not '{days}'")
     })?;
-    let offset_min = match get("RUNYARD_OS_UPDATE_OFFSET", "auto").as_str() {
+    let offset_min = match get("RUNYARD_MAINTENANCE_OFFSET", "auto").as_str() {
         "auto" => auto_offset(host, len_min),
         v => v
             .parse::<i64>()
@@ -107,7 +111,7 @@ pub fn plan(conf: &sys::Conf, host: &str) -> Result<Plan, String> {
             .filter(|m| *m >= 0 && *m < len_min)
             .ok_or_else(|| {
                 format!(
-                    "os-update-offset must be auto or minutes below the window length, not '{v}'"
+                    "maintenance-offset must be auto or minutes below the window length, not '{v}'"
                 )
             })?,
     };

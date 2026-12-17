@@ -839,4 +839,26 @@ mod tests {
         let t = "RUNYARD_CHANNEL=dev";
         assert_eq!(migrated(t, &mut said), t);
     }
+
+    #[test]
+    fn the_maintenance_window_keeps_what_was_set_as_os_update() {
+        let mut said = Said(vec![]);
+        let t = "RUNYARD_OS_UPDATE=on\nRUNYARD_OS_UPDATE_WINDOW=15:00-17:00\nRUNYARD_OS_UPDATE_DAYS=sat,sun\nRUNYARD_OS_UPDATE_OFFSET=40\n";
+        let new = migrated(t, &mut said);
+        assert_eq!(
+            new,
+            "RUNYARD_OS_UPDATE=on\nRUNYARD_MAINTENANCE_WINDOW=15:00-17:00\nRUNYARD_MAINTENANCE_DAYS=sat,sun\nRUNYARD_MAINTENANCE_OFFSET=40\n"
+        );
+        assert!(said.0.iter().any(|l| {
+            l.contains("renamed the setting os-update-window to maintenance-window (15:00-17:00)")
+        }));
+        // and the plan reads the same from the file before and after
+        let (a, b) = (sys::Conf::parse(t), sys::Conf::parse(&new));
+        let plan = |c: &sys::Conf| {
+            let p = super::super::osupdate::plan(c, "node-beta").unwrap();
+            (p.window, p.days, p.offset_min)
+        };
+        assert_eq!(plan(&a), plan(&b));
+        assert_eq!(plan(&b), ("15:00-17:00".into(), "sat,sun".into(), 40));
+    }
 }
