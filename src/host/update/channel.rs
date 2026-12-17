@@ -286,9 +286,7 @@ pub fn fresh_in(history: &Path, current: &Path, conf: &sys::Conf) -> Result<(), 
         .get("RUNYARD_STALE_AFTER_HOURS")
         .and_then(|v| v.parse().ok())
         .unwrap_or(48);
-    let days = conf
-        .values
-        .get("RUNYARD_OS_UPDATE_DAYS")
+    let days = crate::config::value(conf, "RUNYARD_MAINTENANCE_DAYS")
         .map(String::as_str)
         .unwrap_or("daily");
     fresh(

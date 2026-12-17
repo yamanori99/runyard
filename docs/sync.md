@@ -62,7 +62,7 @@ The keys:
 
 `config` takes the settings that `runyard config list` shows on a host:
 
-`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `os-update-window`, `os-update-days`, `os-update-offset`.
+`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `maintenance-window`, `maintenance-days`, `maintenance-offset`.
 
 `true` and `false` stand for on and off. `channel` is not one of them in the file: write `channel` or `version` in the host's table.
 

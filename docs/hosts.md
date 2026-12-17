@@ -151,7 +151,7 @@ While a queued job keeps waiting for 10 minutes although a runner of its reposit
 
 ## Updates and maintenance
 
-Each host has a maintenance window, once a day (`os-update-window`, in UTC; `os-update-days` limits it to some days). The default window is 18:00 to 21:00 UTC. Set it to the hours when your hosts are least used.
+Each host has a maintenance window, once a day (`maintenance-window`, in UTC; `maintenance-days` limits it to some days). The default window is 18:00 to 21:00 UTC. Set it to the hours when your hosts are least used.
 
 - **runyard itself.** A host follows its channel, `release` (the default) or `dev`.
   - It installs a new build in its maintenance window, with its runners drained. The checks are the same as for `runyard update`: SHA-256, build provenance, `--version`. A build that does not work is taken back.
@@ -164,5 +164,5 @@ Each host has a maintenance window, once a day (`os-update-window`, in UTC; `os-
 
   A host that follows no channel (a `version` in the declaration) is not checked.
 - **actions/runner.** Runners are registered with `--disableupdate`. runyard installs new versions itself, one runner first, after checking the download.
-- **The OS.** Each host runs `apt full-upgrade` once in each window, with its runners drained, and reboots only when an update needs it. Hosts with the same window start at different minutes (`os-update-offset`). `os-update = off` turns this off.
+- **The OS.** Each host runs `apt full-upgrade` once in each window, with its runners drained, and reboots only when an update needs it. Hosts with the same window start at different minutes (`maintenance-offset`). `os-update = off` turns this off.
 - **No cut jobs.** Updates and OS maintenance wait until running jobs end. They run to their end on the host even if your terminal closes. While a host is down, its jobs wait on GitHub.

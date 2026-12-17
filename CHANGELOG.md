@@ -18,6 +18,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Changed
 
+- **Breaking:** the settings `os-update-window`, `os-update-days` and `os-update-offset` are now `maintenance-window`, `maintenance-days` and `maintenance-offset`. The window is when a host does all its maintenance, its own update of runyard included, not the OS update alone. `os-update` (on or off) keeps its name. A host's settings are renamed by its update, with their values. A declaration that still has an old name stops `sync` with the new name to write; nothing is changed until it is renamed.
 - `doctor`'s check `placed files` is part of `unexpected`, which now also covers everything runyard leaves on the host.
 
 ### Fixed

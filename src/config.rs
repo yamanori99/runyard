@@ -143,26 +143,26 @@ pub const KEYS: &[Key] = &[
         about: "OS maintenance: apt full-upgrade with the runners drained, reboot only if required",
     },
     Key {
-        name: "os-update-window",
-        var: "RUNYARD_OS_UPDATE_WINDOW",
+        name: "maintenance-window",
+        var: "RUNYARD_MAINTENANCE_WINDOW",
         default: crate::host::update::osupdate::DEFAULT_WINDOW,
         min: 0,
         max: 0,
         kind: Kind::Window,
-        about: "quiet window for it and for the host's own update of runyard, HH:MM-HH:MM in UTC (it may pass midnight)",
+        about: "the host's quiet window, for the OS maintenance and for its own update of runyard: HH:MM-HH:MM in UTC (it may pass midnight)",
     },
     Key {
-        name: "os-update-days",
-        var: "RUNYARD_OS_UPDATE_DAYS",
+        name: "maintenance-days",
+        var: "RUNYARD_MAINTENANCE_DAYS",
         default: "daily",
         min: 0,
         max: 0,
         kind: Kind::Days,
-        about: "days it may run: daily, or a list like sat,sun (the day the window starts, UTC)",
+        about: "days the window opens: daily, or a list like sat,sun (the day the window starts, UTC)",
     },
     Key {
-        name: "os-update-offset",
-        var: "RUNYARD_OS_UPDATE_OFFSET",
+        name: "maintenance-offset",
+        var: "RUNYARD_MAINTENANCE_OFFSET",
         default: "auto",
         min: 0,
         max: 0,
@@ -198,13 +198,49 @@ pub const RETIRED: &[(&str, &str, &str)] = &[
 
 /// Settings that were renamed: (old name, old variable, new name, new variable, since). An update
 /// moves the value to the new name by itself (bootstrap's migrate_conf).
-pub const RENAMED: &[(&str, &str, &str, &str, &str)] = &[(
-    "follow",
-    "RUNYARD_FOLLOW",
-    "channel",
-    "RUNYARD_CHANNEL",
-    "0.21",
-)];
+pub const RENAMED: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "follow",
+        "RUNYARD_FOLLOW",
+        "channel",
+        "RUNYARD_CHANNEL",
+        "0.21",
+    ),
+    // The window is the host's for all its maintenance (its own update of runyard too), not
+    // the OS update's alone; os-update (on or off) is still about the OS.
+    (
+        "os-update-window",
+        "RUNYARD_OS_UPDATE_WINDOW",
+        "maintenance-window",
+        "RUNYARD_MAINTENANCE_WINDOW",
+        "0.23",
+    ),
+    (
+        "os-update-days",
+        "RUNYARD_OS_UPDATE_DAYS",
+        "maintenance-days",
+        "RUNYARD_MAINTENANCE_DAYS",
+        "0.23",
+    ),
+    (
+        "os-update-offset",
+        "RUNYARD_OS_UPDATE_OFFSET",
+        "maintenance-offset",
+        "RUNYARD_MAINTENANCE_OFFSET",
+        "0.23",
+    ),
+];
+
+/// The value of the setting `var` in `conf`: under its name, else under the name it had before
+/// it was renamed (a file that the update has not rewritten yet).
+pub fn value<'a>(conf: &'a crate::sys::Conf, var: &str) -> Option<&'a String> {
+    conf.values.get(var).or_else(|| {
+        RENAMED
+            .iter()
+            .filter(|(_, _, _, new, _)| *new == var)
+            .find_map(|(_, old, ..)| conf.values.get(*old))
+    })
+}
 
 /// The renamed setting of this old name or variable: (new name, new variable, since).
 pub fn renamed(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
@@ -558,14 +594,29 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_setting_is_refused_by_its_old_name_with_the_new_one() {
+        for (old, new) in [
+            ("os-update-window", "maintenance-window"),
+            ("os-update-days", "maintenance-days"),
+            ("os-update-offset", "maintenance-offset"),
+        ] {
+            let e = key(old).err().unwrap_or_default();
+            assert_eq!(e, format!("{old} was renamed to {new} in 0.23"));
+            assert!(key(new).is_ok());
+        }
+        // os-update itself (on or off) keeps its name
+        assert!(key("os-update").is_ok());
+    }
+
+    #[test]
     fn values_are_checked() {
         let k = key("max-concurrent-jobs").unwrap();
         assert_eq!(check(k, "3"), Ok("3".into()));
-        let w = key("os-update-window").unwrap();
+        let w = key("maintenance-window").unwrap();
         assert!(check(w, "18:00-21:00").is_ok() && check(w, "18:00").is_err());
         assert!(check(key("os-update").unwrap(), "maybe").is_err());
         assert_eq!(
-            check(key("os-update-days").unwrap(), "Sat,Sun"),
+            check(key("maintenance-days").unwrap(), "Sat,Sun"),
             Ok("sat,sun".into())
         );
         assert!(check(k, "17").is_err());
