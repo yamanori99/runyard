@@ -661,6 +661,16 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             }
             chk.detail = format!("{}; {s}", chk.detail);
         }
+        let lost = crate::host::master::not_acquired::read(
+            &host.p("/run/runyard-scout/not-acquired"),
+            crate::host::master::demand::now_epoch(),
+        );
+        if let Some(s) = crate::host::master::not_acquired::summary(&lost) {
+            if chk.level == Level::Ok {
+                chk.level = Level::Warn;
+            }
+            chk.detail = format!("{}; {s}", chk.detail);
+        }
     } else if chk.level == Level::Warn {
         chk.detail = format!(
             "{}; runners still wait for seats, but idle ones do not take turns, so some repositories may stay offline. runyard-wreck.timer starts it within 2 minutes; or update the host (runyard sync)",
