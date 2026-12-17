@@ -19,7 +19,7 @@ It is made for the CI of **your private repositories**. The workflows you alread
 > - **Give each host to runyard alone.** Other programs on a host share its memory with the jobs, and the nightly OS update may reboot the host without waiting for them ([docs/hosts.md](docs/hosts.md#a-host-for-runyard-alone)).
 > - **Keep hosts on.** A host updates itself every night. A host that was off or offline for more than 2 days takes no job until its next night or until you run `runyard sync`.
 > - **Several hosts are new.** So far runyard has run on a single host. Several hosts sharing the same repositories have not been tried on real machines yet.
-> - **Mostly used with Julia.** runyard does not depend on the language, but its day-to-day use has been Julia CI. There are workflow examples for Rust, Python and Lean.
+> - **Used mainly with Julia and Python.** runyard does not depend on the language, but its day-to-day use has been CI for Julia and Python. Problems seen only with other toolchains may take longer to fix. There are workflow examples for Julia, Python, Rust and Lean.
 > - **Known issue.** When many jobs are queued at once, GitHub sometimes cancels one as "not acquired". `runyard status` names it, so that you can re-run it.
 
 ## How it works
