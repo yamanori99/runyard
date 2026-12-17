@@ -317,9 +317,11 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     };
     // While free seats stay empty (memory, disk or network say no), a runner on standby for 7 days
     // still gets an idle runner's seat for a while, so that GitHub does not remove it: a swap of
-    // two runners without a job changes what the online runners need by nothing.
+    // two runners without a job changes what the online runners need by nothing. And an idle
+    // runner of a repository with nothing queued gives its seat to one with jobs queued: M1 counts
+    // it as a share, which is what keeps the queued job out.
     let decision = if held_back {
-        runyard_scheduler::seats::keepalive(&look, known.as_ref(), dwell)
+        runyard_scheduler::seats::held_back(&look, known.as_ref(), dwell)
     } else {
         runyard_scheduler::seats::decide(&look, limit as usize, known.as_ref(), dwell)
     };
