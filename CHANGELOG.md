@@ -18,6 +18,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- `status` names a job that a runner's stop cut off for 24 hours, no longer for as long as the host runs; the record keeps such lines for 30 days.
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
 - Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
 - needrestart leaves the runners' units (`runyard-runner@`) alone again: its exception named the units of older versions. An update of runyard no longer lets needrestart restart other services either.
