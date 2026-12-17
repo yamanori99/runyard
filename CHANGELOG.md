@@ -11,6 +11,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - With `job-network = isolated` on a host that did not forward before runyard, the host's table no longer drops what Docker forwards for its containers (Docker installed or started after runyard), and turning `isolated` off no longer turns forwarding off while Docker runs.
 - needrestart leaves the runners' units (`runyard-runner@`) alone again: its exception named the units of older versions. An update of runyard no longer lets needrestart restart other services either.
 - An update that takes over from an interrupted one no longer sends SIGTERM to processes named `bootstrap.sh` that are not runyard's (it looked for a script of versions before 0.5).
+- `sync` stops, and changes nothing, when two declared hosts have the same machine name. Their runners would be named alike on GitHub (`<name>-<n>`), and registering one would take over the other's runners (registration uses `--replace`), for example on a host cloned from another's disk.
 
 ## [0.22.1] - 2026-12-16
 
