@@ -20,6 +20,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
 - Removing the last runner of a repository (or an update that drops its slice) stops the repository's slice; it stayed loaded, empty, until the next boot.
+- With `job-network = isolated` on a host that did not forward before runyard, the host's table no longer drops what Docker forwards for its containers (Docker installed or started after runyard), and turning `isolated` off no longer turns forwarding off while Docker runs.
 - An update that takes over from an interrupted one no longer sends SIGTERM to processes named `bootstrap.sh` that are not runyard's (it looked for a script of versions before 0.5).
 
 ## [0.22.0] - 2026-12-15

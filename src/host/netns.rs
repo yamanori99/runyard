@@ -80,7 +80,7 @@ pub fn resolv(stub: &str) -> String {
 
 /// The host's table: the gateway answers DNS only; the runners' traffic is forwarded out and
 /// back, never between them; out through NAT. `router`: whether this host forwarded before
-/// runyard turned forwarding on (else nothing else is forwarded).
+/// runyard turned forwarding on, or runs Docker (else nothing else is forwarded).
 pub fn host_rules(router: bool) -> String {
     let net = format!("{GATEWAY}/{PREFIX}");
     format!(
@@ -294,7 +294,9 @@ fn host_side(p: &Paths) -> Result<(), String> {
         ],
     )?;
     run("ip", &["link", "set", BRIDGE, "up"])?;
-    // forwarding: was this host a router before runyard? (asked once, kept)
+    // forwarding: was this host a router before runyard? (asked once, kept) Or does it run a
+    // container engine that forwards for its own networks, as Docker installed after it: asked at
+    // every start, so that the host's table does not drop what the engine forwards.
     let mark = p.var_lib.join("netns-router");
     let router = match fs::read_to_string(&mark) {
         Ok(t) => t.trim() == "yes",
@@ -305,7 +307,7 @@ fn host_side(p: &Paths) -> Result<(), String> {
             put(&mark, if was { "yes\n" } else { "no\n" })?;
             was
         }
-    };
+    } || docker_forwards();
     put(
         Path::new(SYSCTL),
         "# runyard: job-network isolated goes out through NAT (src/host/netns.rs)\nnet.ipv4.ip_forward = 1\n",
@@ -324,6 +326,15 @@ fn host_side(p: &Paths) -> Result<(), String> {
     let stub = fs::read_to_string("/run/systemd/resolve/stub-resolv.conf").unwrap_or_default();
     put(&dir().join("resolv.conf"), &resolv(&stub))?;
     Ok(())
+}
+
+/// Docker forwards for its own networks (it turns forwarding on itself): its chain DOCKER-USER
+/// is there, or its service is set to start (before boot it has not made its chains yet).
+fn docker_forwards() -> bool {
+    sys::capture("iptables", &["-S", "DOCKER-USER"]).ok
+        || ["docker.service", "docker.socket"]
+            .iter()
+            .any(|u| sys::capture("systemctl", &["is-enabled", "-q", u]).ok)
 }
 
 /// Docker sets the forward policy of iptables to drop, and a drop in any table is final: where
@@ -495,7 +506,8 @@ pub fn host_down_if_unused() -> Result<(), String> {
         fs::remove_file(SYSCTL).map_err(|e| e.to_string())?;
         let router = fs::read_to_string(crate::host::Paths::get().var_lib.join("netns-router"))
             .map(|t| t.trim() == "yes")
-            .unwrap_or(true);
+            .unwrap_or(true)
+            || docker_forwards();
         if !router {
             run("sysctl", &["-q", "-w", "net.ipv4.ip_forward=0"])?;
         }
