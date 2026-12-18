@@ -145,6 +145,9 @@ pub fn uninstall_unit(p: &Paths, root: &Path, inst: &str, out: &mut dyn crate::h
     let _ = sys::capture("systemctl", &["daemon-reload"]);
     // a unit that ended in "failed" stays listed (not-found failed) until this
     let _ = sys::capture("systemctl", &["reset-failed", &u]);
+    // what the seats keep about it: a standby left behind was given the free seat again and
+    // again, for a unit that can no longer start (seen 2026-12-18)
+    crate::host::master::seats::forget(&crate::host::master::seats::dir(), &u);
 }
 
 /// Install the unit of a registered runner with the drop-in of the release in use, and start it.
