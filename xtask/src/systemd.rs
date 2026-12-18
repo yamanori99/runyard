@@ -1482,9 +1482,11 @@ fn names(c: &mut Check) -> R<()> {
     must(&format!(
         "mkdir -p /srv/runyard && useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {home}/actions-runner/bin {home}/work && printf '#!/bin/sh\nexec sleep infinity\n' > {home}/actions-runner/bin/Runner.Listener && chmod 755 {home}/actions-runner/bin/Runner.Listener && printf '#!/bin/sh\nrm -f .runner .credentials\n' > {home}/actions-runner/config.sh && chmod 755 {home}/actions-runner/config.sh && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Delta.jl\"}}' > {home}/actions-runner/.runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > {home}/actions-runner/.env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Delta.jl\", \"runner_name\": \"h-1\", \"labels\": \"\"}}\n' > /etc/runyard/instances/{key}.json"
     ))?;
-    // the stand-ins of the scenarios before are removed, so that the seat stays with this runner
+    // the stand-ins of the scenarios before are removed, so that the seat stays with this runner;
+    // by hand, as `runyard remove` would: their files, units and users, and all the seats keep about
+    // them (doctor's `unexpected` reads the seats too)
     must(
-        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/wait.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.* /etc/systemd/system/runyard-acme_$g.slice; systemctl stop runyard-acme_$g.slice; for u in $(cut -d: -f1 /etc/passwd | grep \"^ry-$g-\"); do userdel $u; done; done; systemctl daemon-reload; true",
+        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/*.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.* /etc/systemd/system/runyard-acme_$g.slice; systemctl stop runyard-acme_$g.slice; for u in $(cut -d: -f1 /etc/passwd | grep \"^ry-$g-\"); do userdel $u; done; done; systemctl daemon-reload; true",
     )?;
     // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
     // in its queue ("inactive (dead)", nothing in its journal), which is no failure

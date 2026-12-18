@@ -26,7 +26,7 @@ pub fn admit(free: u64, min_gib: u64) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "disk: {} GiB free under the runners' root, less than min-free-gib ({min_gib} GiB) that a job needs to start; runyard-cleanup.service and finished jobs free space",
+        "disk: {} GiB free under the runners' root, less than min-free-gib ({min_gib} GiB) that a job needs to start; the daily cleanup (now: sudo runyard host cleanup) and finished jobs free space",
         free / GIB
     ))
 }
