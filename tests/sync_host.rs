@@ -446,7 +446,11 @@ fn events_followed_on_a_terminal_are_not_wrapped() {
     assert_eq!(rc, 0, "openpty");
     // SAFETY: both descriptors were just opened and are owned here only.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    let mut c = h.s.command(BIN, &["host", "sync-follow", "--events"], &[("COLUMNS", "60")]);
+    let mut c = h.s.command(
+        BIN,
+        &["host", "sync-follow", "--events"],
+        &[("COLUMNS", "60")],
+    );
     let out = slave.try_clone().unwrap_or_else(|e| panic!("{e}"));
     c.stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(slave));

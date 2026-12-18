@@ -377,9 +377,7 @@ fn bootstrap(a: &[String]) -> u8 {
 fn is_started_unit(unit: &str) -> bool {
     let args = fs::read_to_string(fake("sdargs")).unwrap_or_default();
     match args.lines().find_map(|l| l.strip_prefix("--unit=")) {
-        Some(started) => {
-            started.trim_end_matches(".service") == unit.trim_end_matches(".service")
-        }
+        Some(started) => started.trim_end_matches(".service") == unit.trim_end_matches(".service"),
         None => true,
     }
 }
