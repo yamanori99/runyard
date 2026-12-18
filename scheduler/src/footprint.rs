@@ -50,8 +50,8 @@ pub enum Kind {
     Crontab,
     /// An entry of /dev/shm, by its owner and name (`owner name`).
     Shm,
-    /// What the seats keep about a runner (its seat, standby, grant, ...), by the runner's unit:
-    /// the files of /run/runyard-seats that end in a runner unit's name.
+    /// A file of /run/runyard-seats about one runner (its seat, standby, grant, ...): its name
+    /// ends in the runner unit's name, after its kind (`wait.<unit>`).
     SeatRecord,
 }
 
@@ -71,7 +71,7 @@ impl Kind {
             Kind::Linger => "lingering user",
             Kind::Crontab => "crontab",
             Kind::Shm => "shared memory",
-            Kind::SeatRecord => "seat record of",
+            Kind::SeatRecord => "seat file",
         }
     }
 }
@@ -372,15 +372,16 @@ mod tests {
             "runyard-runner@acme.app.1.service",
             "runyard-runner@acme.old.2.service",
         );
+        let (kept, gone) = (format!("wait.{kept}"), format!("queue.{gone}"));
         let mut e = Expected::default();
-        e.allow(Kind::SeatRecord, kept);
+        e.allow(Kind::SeatRecord, kept.clone());
         let f = sort(
-            &host(&[(Kind::SeatRecord, kept), (Kind::SeatRecord, gone)]),
+            &host(&[(Kind::SeatRecord, &kept), (Kind::SeatRecord, &gone)]),
             &e,
         );
         assert_eq!(
             keys(&f),
-            vec![(Class::Unknown, format!("seat record of {gone}"))]
+            vec![(Class::Unknown, format!("seat file {gone}"))]
         );
         assert!(f[0].why.contains("a leftover"), "{}", f[0].why);
     }

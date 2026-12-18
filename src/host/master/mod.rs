@@ -114,7 +114,6 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     drain::thaw_stray(out);
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let d = seats::dir();
-    seats::forget_removed(&d, p);
     let Some(limit) = enabled(&conf) else {
         // No limit: every runner on standby goes online again (it was kept back by an update or
         // OS maintenance, or by a network check that had not passed yet).
