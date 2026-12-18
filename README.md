@@ -18,7 +18,7 @@ It is made for the CI of **your private repositories**. The workflows you alread
 > - **Jobs run on the host itself.** runyard runs as root, and each job runs in a systemd sandbox, not in a virtual machine. Some failures have been tested only in containers, not on a real host ([docs/design.md](docs/design.md#not-verified-on-a-real-host)).
 > - **Give each host to runyard alone.** Other programs on a host share its memory with the jobs, and the daily OS update may reboot the host without waiting for them ([docs/hosts.md](docs/hosts.md#a-host-for-runyard-alone)).
 > - **Keep hosts on.** A host updates itself once a day, in its maintenance window. A host that was off or offline for more than 2 days takes no job until its next window or until you run `runyard sync`.
-> - **Several hosts are new.** So far runyard has run on a single host. Several hosts sharing the same repositories have not been tried on real machines yet.
+> - **Several hosts are new.** runyard ran on a single host for most of its life. Two hosts that share the same repositories have run together for a short time only.
 > - **Used mainly with Julia and Python.** runyard does not depend on the language, but its day-to-day use has been CI for Julia and Python. Problems seen only with other toolchains may take longer to fix. The workflow examples for Julia, Python, Rust and Lean in this repository were checked with actionlint only, not run on a host.
 > - **Known issue.** When many jobs are queued at once, GitHub sometimes cancels one as "not acquired". `runyard status` names it, so that you can re-run it.
 
@@ -60,7 +60,7 @@ Then:
    curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
    ```
 
-2. Set up each host. This sets up key login, installs what runners need, and runs `doctor`:
+2. Set up each host. This sets up key login, installs what runners need, and runs `doctor` ([docs/hosts.md](docs/hosts.md#setting-up-a-host) says what it expects and changes):
 
    ```sh
    runyard init --host <host>
