@@ -1,5 +1,5 @@
 [Unit]
-Description=Lab runner periodic cleanup (disk, tool cache, Julia depots)
+Description=runyard daily cleanup (old runner logs, apt cache)
 
 [Service]
 Slice=runyard-system.slice

@@ -155,11 +155,17 @@ fn startable(load_state: &str) -> bool {
     load_state == "loaded"
 }
 
-/// Everything the seats keep about `unit` (its runner is removed): the seat, the standby, the
-/// grant, the mark to go first, and the environment of its jobs.
+/// Everything the seats keep about `unit` (its runner is removed): every file of the directory
+/// named `<kind>.<unit>`. The seat, the standby, the grant, the mark to go first and the
+/// environment of its jobs are written here; the job's size and name, its run and the mark of a
+/// stop elsewhere (job_sizes.rs, job_link.rs, share.rs). A kind added later goes with them.
 pub fn forget(d: &Path, unit: &str) {
-    for prefix in ["seat.", "wait.", "grant.", "first.", "env."] {
-        let _ = fs::remove_file(d.join(format!("{prefix}{unit}")));
+    let end = format!(".{unit}");
+    let Ok(rd) = fs::read_dir(d) else { return };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy().ends_with(&end) {
+            let _ = fs::remove_file(e.path());
+        }
     }
 }
 
@@ -619,7 +625,9 @@ mod tests {
             "runyard-runner@acme.app.3.service",
         );
         for u in [gone, stays] {
-            for prefix in ["seat.", "wait.", "grant.", "first.", "env."] {
+            for prefix in [
+                "seat.", "wait.", "grant.", "first.", "env.", "name.", "run.", "queue.",
+            ] {
                 fs::write(d.join(format!("{prefix}{u}")), "1.0\n").unwrap();
             }
         }
@@ -629,7 +637,7 @@ mod tests {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(left.len(), 5, "{left:?}");
+        assert_eq!(left.len(), 8, "{left:?}");
         assert!(left.iter().all(|n| n.ends_with(stays)), "{left:?}");
         let _ = fs::remove_dir_all(&d);
     }

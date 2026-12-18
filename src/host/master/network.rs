@@ -552,6 +552,15 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
     let (subnets, more, allow, gw) = observe(&conf)?;
     look_beyond(&subnets);
     let isolated = crate::host::netns::isolated(&conf);
+    if isolated {
+        // before anything of the runners' network is made: it must not take a range this host
+        // already uses or reaches
+        let addrs = sys::capture("ip", &["-j", "addr", "show"]);
+        let routes = sys::capture("ip", &["-j", "route", "show"]);
+        if let Some(why) = crate::host::netns::clash(&addrs.stdout, &routes.stdout) {
+            return Err(why);
+        }
+    }
     let mut text = dropin(&subnets, &more, &allow);
     if isolated {
         // the runners' gateway, for DNS (the host's table lets nothing else in from the bridge)

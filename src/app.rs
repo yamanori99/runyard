@@ -271,8 +271,13 @@ enum HostCmd {
     },
     /// Set the clock from GitHub when it is wrong (runyard-clock.timer).
     Clock,
-    /// Remove what jobs left behind (runyard-cleanup.timer).
-    Cleanup,
+    /// Trim old runner logs and the apt cache (runyard-cleanup.timer).
+    Cleanup {
+        /// Only at this host's start in its maintenance window, once a day (the timer asks
+        /// every 15 minutes); without it, now.
+        #[arg(long = "when-due")]
+        when_due: bool,
+    },
     /// OS maintenance in the window (runyard-os-update.timer).
     OsUpdate {
         #[arg(long)]
@@ -979,7 +984,7 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
         }
         HostCmd::Rollback { drain_timeout } => host::update::bootstrap::rollback(drain_timeout),
         HostCmd::Clock => host::update::timers::clock(),
-        HostCmd::Cleanup => host::update::timers::cleanup(),
+        HostCmd::Cleanup { when_due } => host::update::timers::cleanup(when_due),
         HostCmd::OsUpdate {
             scheduled,
             drain_timeout,

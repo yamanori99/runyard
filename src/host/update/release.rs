@@ -33,7 +33,7 @@ pub const ENTRY_POINTS: &[(&str, &str, &str, &str)] = &[
         "maintenance",
         "runyard-cleanup.sh",
         "runyard",
-        "host cleanup",
+        "host cleanup --when-due",
     ),
     ("maintenance", "runyard-clock.sh", "runyard", "host clock"),
     (
