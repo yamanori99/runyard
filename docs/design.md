@@ -60,7 +60,7 @@ What runyard itself leaves on a host is defined in one place, the footprint (`sc
 
 Amounts that should not grow are kept hourly. They are reported when they grow hour after hour with no job, or every day for 6 days.
 
-**Several hosts.** No host is in charge. `sync` gives each host its part of one declaration, and each host follows GitHub's state. A host that is down is reported, not waited for. Hosts may not share a machine name, and `sync` stops if two do: their runners would be named alike on GitHub, and registering one would take over the other's. Several hosts that serve the same repositories have not been tried on real machines.
+**Several hosts.** No host is in charge. `sync` gives each host its part of one declaration, and each host follows GitHub's state. A host that is down is reported, not waited for. Hosts may not share a machine name, and `sync` stops if two do: their runners would be named alike on GitHub, and registering one would take over the other's. Two hosts that serve the same repositories have run together on real machines for a short time only.
 
 ## Not verified on a real host
 
@@ -69,6 +69,6 @@ Among others:
 - memory pressure that ends in the kernel's OOM kill;
 - a reboot after OS maintenance;
 - a self-update that rolls back;
-- several hosts, and GitHub's routing of jobs between them.
+- more than two hosts, and GitHub's routing of jobs between hosts under load.
 
 The host side is tested against the real systemd of Ubuntu in a container (`cargo xtask systemd-test`), which is not a host.

@@ -13,6 +13,33 @@ runyard stops and removes only its own units, users, files and processes. But it
 - **The host's settings.** Each update of runyard sets the time zone and the hardware clock to UTC, and gives the root file system the free space of its LVM volume group. Each day, the journal is cut to its last 30 days and apt's cache is cleared.
 - **The network.** With `job-network = isolated`, the host forwards its runners' traffic. On a host that did not forward before, it forwards nothing else, apart from Docker's networks.
 
+## Setting up a host
+
+`runyard init --host <host>` prepares a machine, from your workstation. The steps around it are in the README's [Getting started](../README.md#getting-started). This section says what each step expects.
+
+**Before `init`:**
+
+- Install Ubuntu Server 26.04 from the installer, with a host name of its own and a user that may use `sudo`. Do not copy one host's disk to another: `sync` stops when two hosts have the same machine name or the same `/etc/machine-id`.
+- Make `ssh <host>` reach the machine by the name you will write in the declaration, for example with an entry in `~/.ssh/config`. Use the machine's own host name: its runners are named `<machine name>-<n>` on GitHub, and `sync` warns when the two names differ.
+- Decide which builds the host is to run. `init` installs the build your workstation runs, and a host never goes to an older build by itself. So a workstation on a development build gives the host a development build, and the host keeps it until a newer release comes out, unless its `version` in the declaration says otherwise.
+
+**What `init` does:**
+
+1. It sets up key login. If key login does not work yet, it runs `ssh-copy-id`, which asks for the password once.
+2. It installs runyard, the apt packages that the main actions expect (`host/packages.txt`) and the GitHub CLI.
+3. It changes these settings of the host: the time zone and the hardware clock go to UTC, and the root file system takes the free space of its LVM volume group.
+4. It runs `doctor`.
+
+`doctor` ends with several warnings on a new host: it has no runners and no read token yet, among other things. Read them once. A failure is something to fix before going on, and a warning that is still there after the first `sync` deserves a look.
+
+**After `init`:**
+
+1. Give the host its read token: `runyard token set <owner> --host <host>` ([sync.md](sync.md#read-tokens)). Each host needs its own copy. Without one, the host's seats go by turns, and it installs no new runyard by itself.
+2. Add the host to the declaration, then run `runyard sync`. Add it only after `init` has ended: a declared host without runyard stops `sync` for every host, with nothing changed.
+3. Check it: `runyard doctor --host <host>`.
+
+Settings that every host of your site needs belong in `[defaults]` of the declaration, not in one host's table. A new host gets only `[defaults]` and what its own table says ([sync.md](sync.md#settings)).
+
 ## What runs
 
 Each repository gets one runner per seat on each host that serves it, and each runner has its own Unix user. A host has `max-concurrent-jobs` seats, one for each job that may run at once. That many runners are online on GitHub. The others are on standby: offline, and with no process. `runyard-master` decides which runners hold the seats, and gives them to the repositories whose jobs are waiting.

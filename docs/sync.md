@@ -66,6 +66,8 @@ The keys:
 
 `true` and `false` stand for on and off. `channel` is not one of them in the file: write `channel` or `version` in the host's table.
 
+A host's `config` and that of `[defaults]` are put together key by key: the host's value wins for a key it names, and the other keys come from `[defaults]`. So a setting that every host needs, such as `deny-networks` for your site's network, belongs in `[defaults]`. Written in one host's table, it does not reach a host you add later.
+
 Every key is checked when the file is read. An unknown key, a setting out of range or a repository listed twice is an error that names the line's table, and nothing is changed.
 
 A setting that runyard no longer has also stops `sync`, with the lines to delete or to write instead. One that was quietly ignored would leave the file saying what does not happen. These are:
@@ -208,6 +210,7 @@ Tokens are fetched with `gh` on your workstation and sent into private files in 
 ### What sync leaves alone
 
 - Hosts that are not in the file are never touched.
+- A declared host that cannot be reached is skipped, and said so. The other hosts are changed, and the run ends with ✗ and exit code 1.
 - Runners registered to an organization that the file does not serve are left alone.
 - A host must run a runyard of the minor release before this one, or later. That is the oldest version a new version takes over. For an older host, `sync` names that version and stops. Install such a host again with `runyard init --host <host>`.
 
