@@ -79,6 +79,22 @@ pub struct Job {
     /// to a host that says it can (RUNYARD-EVENTS): one of before refuses the job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub events: bool,
+    /// A build of runyard to install before the steps (set by sync-start from --install): the
+    /// steps then run with it. sync-start returns at once, so that your machine can start the
+    /// next host's sync, with its sudo password, while this one drains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<JobInstall>,
+}
+
+/// What `host install` is given: the build (vX.Y.Z or dev@<commit>), the directory it was
+/// delivered to, and whether it may be older than what runs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct JobInstall {
+    pub build: String,
+    pub from: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_older: bool,
 }
 
 impl JobStep {
@@ -257,7 +273,7 @@ pub fn deregister_pending() -> Vec<(String, String, String)> {
 }
 
 /// `host sync-start FILE`.
-pub fn start(file: &Path, follow: bool) -> i32 {
+pub fn start(file: &Path, follow: bool, install: Option<JobInstall>) -> i32 {
     if !sys::is_root() && !super::testing() {
         crate::out::error("runyard: host sync-start must run as root");
         return 1;
@@ -294,6 +310,19 @@ pub fn start(file: &Path, follow: bool) -> i32 {
         return 1;
     }
     let mut problem = None;
+    if let Some(i) = &install {
+        let ok = crate::builds::Build::parse(&i.build).is_some()
+            && i.from.starts_with('/')
+            && !i.from.contains('$')
+            && !i.from.contains("..");
+        if !ok {
+            problem = Some(format!(
+                "--install {} --from {}: not a build and an absolute directory",
+                i.build, i.from
+            ));
+        }
+        job.install = install;
+    }
     let mut n = 0;
     for s in job.steps.iter_mut() {
         if let Err(e) = s.check() {
@@ -431,6 +460,10 @@ fn last_rc(sp: &SyncPaths) -> i32 {
 /// `host sync-follow`.
 pub fn follow(events: bool) -> i32 {
     let host = super::hostname();
+    // a sync that installs runyard first says the install itself
+    if running() {
+        return follow_here(&host, events);
+    }
     // runyard is installed before the sync's job starts: that comes first
     if let Some(c) = crate::host::update::channel::follow_running()
         && (c != 0 || !running())
@@ -559,7 +592,7 @@ pub fn run(file: &Path) -> i32 {
     super::guard_signals();
     let p = Paths::get();
     let sp = paths();
-    let job: Job = match fs::read_to_string(file)
+    let mut job: Job = match fs::read_to_string(file)
         .map_err(|e| e.to_string())
         .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
     {
@@ -572,6 +605,9 @@ pub fn run(file: &Path) -> i32 {
     };
     if job.events {
         super::write_events();
+    }
+    if let Some(i) = job.install.take() {
+        return install_then_run(&p, &sp, file, job, &i);
     }
     let events = job.events;
     let started = format!(
@@ -720,6 +756,75 @@ pub fn run(file: &Path) -> i32 {
     }
     finish(&sp, rc, &text);
     rc
+}
+
+/// The job's install first, as `host install --detach` does it (the update drains the host and
+/// switches; its lines are the step's output), then the steps, by the program now installed.
+fn install_then_run(p: &Paths, sp: &SyncPaths, file: &Path, job: Job, i: &JobInstall) -> i32 {
+    let what = format!("install runyard {}", i.build);
+    if job.events {
+        super::tell(Event::Step { text: what.clone() });
+    } else {
+        say(&format!("==> {what}"));
+    }
+    set_state(sp, &what);
+    let mut a = vec!["host", "install", &i.build, "--from", &i.from, "--detach"];
+    if job.events {
+        a.push("--events");
+    }
+    if i.allow_older {
+        a.push("--allow-older");
+    }
+    let ok = run_step(&a) == Some(0);
+    if job.events {
+        super::tell(if ok {
+            Event::Ok { text: what.clone() }
+        } else {
+            Event::Fail { text: what.clone() }
+        });
+    }
+    if !ok {
+        let text = "runyard was not installed; nothing else was changed";
+        if job.events {
+            super::tell(Event::Detail {
+                text: format!("sync {text}"),
+            });
+        } else {
+            say(&format!("sync {text}"));
+        }
+        let _ = fs::remove_dir_all(&sp.run);
+        finish(sp, 1, text);
+        return 1;
+    }
+    if job.steps.is_empty() {
+        let _ = fs::remove_dir_all(&sp.run);
+        finish(sp, 0, "done");
+        return 0;
+    }
+    // the rest of the job, without the install, by the program installed now
+    let text = serde_json::to_string_pretty(&job).unwrap_or_default();
+    if super::write_atomic(file, text.as_bytes(), 0o600).is_err() {
+        let text =
+            "runyard was installed, but the rest of the job could not be kept; run sync again";
+        say(text);
+        let _ = fs::remove_dir_all(&sp.run);
+        finish(sp, 1, text);
+        return 1;
+    }
+    let mut c = match super::test_env("RUNYARD_SYNC_PROGRAM") {
+        Some(t) => Command::new(t),
+        None => Command::new(&p.usr_bin),
+    };
+    c.args(["host", "sync-run"]).arg(file);
+    let e = std::os::unix::process::CommandExt::exec(&mut c);
+    let text = format!(
+        "runyard was installed, but {} could not be run for the rest of the job ({e}); run sync again",
+        p.usr_bin.display()
+    );
+    say(&text);
+    let _ = fs::remove_dir_all(&sp.run);
+    finish(sp, 1, &text);
+    1
 }
 
 fn finish(sp: &SyncPaths, rc: i32, text: &str) {

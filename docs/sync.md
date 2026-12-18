@@ -190,7 +190,7 @@ Then, on GitHub, `sync` handles the repository variable `CI_RUNS_ON`:
 
 ### On each host
 
-For each host the file names, `sync` works in one SSH session. `sudo` asks for the password once per host.
+For each host the file names, `sync` works in one SSH session. `sudo` asks for the password once per host. Every host's job is started before any is followed, so the passwords are asked one after another at the start, also when a host updates runyard and waits for its running jobs. A host of 0.23.0-DEV.27 or older still installs runyard before its job starts, so the next host's password is asked only after that.
 
 1. **runyard itself** is brought to the build the file names, before the other changes run. That is the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`.
    - Your workstation finds the build, checks it (SHA-256, build provenance) and sends it. The host checks it again and installs it with `runyard host install`. The install drains the runners, and takes the build back if it does not work.

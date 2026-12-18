@@ -1913,7 +1913,12 @@ fn sync_apply_starts_one_job_per_host_with_tokens_in_files() {
         calls.contains("ssh -t -o LogLevel=ERROR -- host-a runyard host sync-follow"),
         "{calls}"
     );
-    assert_eq!(calls.matches("sync-start").count(), 1, "{calls}");
+    // (the state script asks `sync-start --help` what the host can do)
+    assert_eq!(
+        calls.matches("sudo runyard host sync-start").count(),
+        1,
+        "{calls}"
+    );
     // the job: the last upload
     let ups: Vec<String> = (0..10)
         .map(|n| f.dir.join(format!("up-{n}")))
@@ -2552,4 +2557,69 @@ fn doctor_fails_a_runner_whose_env_was_changed() {
             && out.contains("sudo runyard remove example.paper-2026.1 --purge, then runyard sync"),
         "{out}"
     );
+}
+
+/// Hosts whose sync installs runyard itself are all started before any is followed: each start
+/// returns at once, so every sudo password is asked at the beginning, not after the hosts before
+/// have drained.
+#[test]
+fn hosts_that_install_in_their_sync_are_all_started_before_one_is_followed() {
+    let f = Fake::new("sync-install-first");
+    fake_sync(
+        &f,
+        &SYNC_STATE
+            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.24")
+            .replace(
+                "RUNYARD-CONF",
+                "RUNYARD-INSTALL\nRUNYARD-EVENTS\nRUNYARD-INSTALL-EVENTS\nRUNYARD-SYNC-INSTALL\nRUNYARD-CONF",
+            ),
+    );
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
+  *" runyard --version") cat "$FAKE_DIR/after" 2>/dev/null || exit 1 ;;
+  *mktemp*) n=$(ls "$FAKE_DIR" | grep -c '^up-'); cat > "$FAKE_DIR/up-$n"; printf /dev/shm/runyard-token.UP$n ;;
+  *"cat > "*) cat > /dev/null ;;
+  *"sync-follow --events"*)
+    printf '{"event":"step","text":"install runyard"}\r\n'
+    printf '{"event":"ok","text":"install runyard"}\r\n' ;;
+esac
+exit 0"#,
+    );
+    f.published_dev();
+    let c = head();
+    fs::write(
+        f.dir.join("after"),
+        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+    )
+    .unwrap();
+    f.write(
+        "runyard.toml",
+        &format!(
+            "[defaults]\nversion = \"dev@{c}\"\nserve = [\"acme/BetaRun-dev\"]\n\n[hosts.host-a]\n\n[hosts.host-b]\n"
+        ),
+    );
+    let file = f.root().join("runyard.toml");
+    let (code, out, err) = f.run_dev(&["sync", "--file", file.to_str().unwrap(), "--yes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let starts: Vec<usize> = calls
+        .match_indices("sudo runyard host sync-start ")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(starts.len(), 2, "{calls}");
+    for s in &starts {
+        let line = calls[*s..].lines().next().unwrap_or("");
+        assert!(
+            line.contains(&format!(
+                "--no-follow --install dev@{c} --from \"$HOME/.runyard-incoming\""
+            )),
+            "{line}"
+        );
+    }
+    assert!(!calls.contains("sudo sh -c"), "{calls}");
+    let first_follow = calls.find("sync-follow --events").expect(&calls);
+    assert!(starts.iter().all(|s| *s < first_follow), "{calls}");
 }
