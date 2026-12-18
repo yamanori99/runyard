@@ -506,7 +506,7 @@ fn a_job_installs_runyard_first_and_the_installed_program_runs_the_rest() {
                 "--install",
                 &build,
                 "--from",
-                "/home/ops/.runyard-incoming",
+                "/var/tmp/runyard-incoming",
             ],
             &[],
         );
@@ -517,10 +517,8 @@ fn a_job_installs_runyard_first_and_the_installed_program_runs_the_rest() {
         assert_eq!(
             lines.first().copied(),
             Some(
-                format!(
-                    "host install {build} --from /home/ops/.runyard-incoming --detach --events"
-                )
-                .as_str()
+                format!("host install {build} --from /var/tmp/runyard-incoming --detach --events")
+                    .as_str()
             ),
             "{steps}"
         );
