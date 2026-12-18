@@ -453,8 +453,8 @@ fn systemctl_unit(a: &[String]) -> bool {
 
 /// The commands sync's steps run (RUNYARD_SYNC_PROGRAM): each call goes to $FAKE/steps.log
 /// with the content of every token file after it; a successful remove deletes the runner's
-/// record; a runner with $FAKE/busy-<name> stays busy (exit 3) that many more tries; STEP_RC is
-/// the exit code otherwise.
+/// record; a runner with $FAKE/busy-<name> stays busy (exit 3) that many more tries; `host
+/// install` fails when $FAKE/fail-install exists; STEP_RC is the exit code otherwise.
 fn sync_step(a: &[String]) -> u8 {
     let mut line = a.join(" ");
     for w in a.windows(2) {
@@ -471,6 +471,12 @@ fn sync_step(a: &[String]) -> u8 {
         a.first().map(String::as_str).unwrap_or(""),
         a.get(1).map(String::as_str).unwrap_or("")
     );
+    // $FAKE/fail-install: `host install` fails
+    if a.get(..2) == Some(&["host".to_string(), "install".to_string()][..])
+        && fake("fail-install").exists()
+    {
+        return 1;
+    }
     // $FAKE/fail-add names a repository whose `add` fails
     if a.first().map(String::as_str) == Some("add")
         && fs::read_to_string(fake("fail-add"))

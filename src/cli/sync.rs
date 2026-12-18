@@ -690,6 +690,8 @@ pub struct HostState {
     pub events: bool,
     /// Its `host install --detach` can say it as events too.
     pub install_events: bool,
+    /// Its `host sync-start` can install a build first (--install): it returns at once.
+    pub sync_install: bool,
     /// Every repository the host has served (owner/repo, lower case).
     pub served: BTreeSet<String>,
     /// The repositories whose jobs warn that their README lacks the keep-private badge; None:
@@ -757,6 +759,7 @@ echo "RUNYARD-FOLLOW $(head -c 2000 /var/lib/runyard/follow/last 2>/dev/null | t
 if runyard host install --help >/dev/null 2>&1; then echo RUNYARD-INSTALL; fi
 if runyard host sync-follow --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-EVENTS; fi
 if runyard host install --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-INSTALL-EVENTS; fi
+if runyard host sync-start --help 2>/dev/null | grep -q -- --install; then echo RUNYARD-SYNC-INSTALL; fi
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
@@ -837,6 +840,8 @@ pub fn parse_state(text: &str) -> HostState {
             st.events = true;
         } else if line == "RUNYARD-INSTALL-EVENTS" {
             st.install_events = true;
+        } else if line == "RUNYARD-SYNC-INSTALL" {
+            st.sync_install = true;
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
         } else if line == "RUNYARD-CONF" {
@@ -2588,26 +2593,38 @@ fn start_host(
     // The build is checked here and sent; the host checks it again and installs it with
     // `host install` (the version in use watches the new one and takes it back if it fails).
     let mut install = String::new();
+    // a host whose sync can install it starts at once and drains in its own time: the next
+    // host's sudo password is asked now, not after this host's running jobs have ended
+    let mut in_job = String::new();
     if let Some((to, name, down)) = update.filter(|_| l.state.can_install) {
         remote::deliver(host, to, name, rp)?;
-        install = format!(
-            "runyard host install {} --from '$HOME/.runyard-incoming' --detach{}{} || exit {INSTALL_FAILED}; ",
-            sh_quote(&to.token()),
-            if down { " --allow-older" } else { "" },
-            if l.state.install_events {
-                " --events"
-            } else {
-                ""
-            }
-        );
+        if l.state.sync_install {
+            in_job = format!(
+                " --install {} --from \"$HOME/.runyard-incoming\"{}",
+                sh_quote(&to.token()),
+                if down { " --allow-older" } else { "" }
+            );
+        } else {
+            install = format!(
+                "runyard host install {} --from '$HOME/.runyard-incoming' --detach{}{} || exit {INSTALL_FAILED}; ",
+                sh_quote(&to.token()),
+                if down { " --allow-older" } else { "" },
+                if l.state.install_events {
+                    " --events"
+                } else {
+                    ""
+                }
+            );
+        }
     }
-    let rest = !steps.is_empty();
+    let rest = !steps.is_empty() || !in_job.is_empty();
     let job = Job {
         steps,
         wait_timeout,
         received: 0,
         // a host updated in this sync is newer still; one of before gets text
         events: l.state.events,
+        install: None,
     };
     let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
     let path = remote::upload_private(host, &text)?;
@@ -2641,7 +2658,7 @@ fn start_host(
         };
     }
     let start = format!(
-        "{} host sync-start {} --no-follow",
+        "{} host sync-start {} --no-follow{in_job}",
         l.state.program(),
         sh_quote(&path)
     );
@@ -3729,8 +3746,11 @@ runs-on = false
             wait_timeout: 60,
             received: 0,
             events: false,
+            install: None,
         };
-        assert!(!serde_json::to_string(&job).unwrap().contains("events"));
+        // a job for a host of before carries neither (it refuses unknown fields)
+        let text = serde_json::to_string(&job).unwrap();
+        assert!(!text.contains("events") && !text.contains("install"));
     }
 
     #[test]

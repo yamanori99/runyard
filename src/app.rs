@@ -301,6 +301,16 @@ enum HostCmd {
         file: PathBuf,
         #[arg(long)]
         no_follow: bool,
+        /// A build of runyard (vX.Y.Z or dev@<commit>) for the job to install first, from
+        /// --from; this returns at once and the steps run with it.
+        #[arg(long, requires = "from")]
+        install: Option<String>,
+        /// The directory the build was delivered to (absolute).
+        #[arg(long, requires = "install")]
+        from: Option<String>,
+        /// The build may be older than what runs.
+        #[arg(long, requires = "install")]
+        allow_older: bool,
     },
     /// The names runyard derives for runner N of a repository (or organization): key, unit,
     /// slice, user and the name on GitHub.
@@ -1047,7 +1057,23 @@ fn run_host(what: HostCmd) -> Result<i32, String> {
                 a => return Err(format!("unknown action {a}")),
             }
         }
-        HostCmd::SyncStart { file, no_follow } => host::sync_job::start(&file, !no_follow),
+        HostCmd::SyncStart {
+            file,
+            no_follow,
+            install,
+            from,
+            allow_older,
+        } => host::sync_job::start(
+            &file,
+            !no_follow,
+            install
+                .zip(from)
+                .map(|(build, from)| host::sync_job::JobInstall {
+                    build,
+                    from,
+                    allow_older,
+                }),
+        ),
         HostCmd::SeatCheck { unit } => host::master::seats::check(&unit),
         HostCmd::SyncRun { file } => host::sync_job::run(&file),
         HostCmd::SyncFollow { events } => host::sync_job::follow(events),

@@ -480,3 +480,92 @@ fn events_followed_on_a_terminal_are_not_wrapped() {
         );
     }
 }
+
+/// `sync-start --install`: the start returns at once (so that your machine asks the next host's
+/// sudo password now), the job installs the build first, and the rest of the job is run by the
+/// program installed then. A build that could not be installed stops the job.
+#[test]
+fn a_job_installs_runyard_first_and_the_installed_program_runs_the_rest() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let build = format!("dev@{commit}");
+    for fails in [false, true] {
+        let mut h = H::new(if fails { "install-fails" } else { "install" });
+        if fails {
+            h.s.set("fail-install", "");
+        }
+        let job = h.tok(
+            "ijob",
+            r#"{"steps":[{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":60,"events":true}"#,
+        );
+        let r = h.host(
+            &[
+                "host",
+                "sync-start",
+                &job,
+                "--no-follow",
+                "--install",
+                &build,
+                "--from",
+                "/var/tmp/runyard-incoming",
+            ],
+            &[],
+        );
+        assert!(r.ok(), "{}", r.out);
+        h.wait_unit();
+        let steps = h.steps();
+        let lines: Vec<&str> = steps.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some(
+                format!("host install {build} --from /var/tmp/runyard-incoming --detach --events")
+                    .as_str()
+            ),
+            "{steps}"
+        );
+        let out = h.s.get("log/sync.out");
+        if fails {
+            assert_eq!(lines.len(), 1, "{steps}");
+            assert_eq!(h.result_rc(), "1");
+            assert!(out.contains("runyard was not installed"), "{out}");
+            continue;
+        }
+        // the rest of the job, without the install, goes to the installed program
+        let run = h.s.s("run/sync/job.json");
+        assert_eq!(
+            lines.get(1).copied(),
+            Some(format!("host sync-run {run}").as_str()),
+            "{steps}"
+        );
+        let rest = h.s.get("run/sync/job.json");
+        assert!(
+            rest.contains("max-concurrent-jobs") && !rest.contains("install"),
+            "{rest}"
+        );
+        assert!(
+            out.contains(r#""event":"ok","text":"install runyard dev@"#),
+            "{out}"
+        );
+    }
+    // a build that does not parse is refused before anything runs
+    let mut h = H::new("install-bad");
+    let job = h.tok("bjob", r#"{"steps":[],"wait_timeout":60,"events":true}"#);
+    let r = h.host(
+        &[
+            "host",
+            "sync-start",
+            &job,
+            "--no-follow",
+            "--install",
+            "latest",
+            "--from",
+            "/x",
+        ],
+        &[],
+    );
+    assert!(
+        !r.ok() && r.out.contains("the job was refused"),
+        "{}",
+        r.out
+    );
+    assert!(h.steps().is_empty());
+}
