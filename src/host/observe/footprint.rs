@@ -68,6 +68,23 @@ pub const SYSTEM_DIRS: &[&str] = &[
     "/home",
 ];
 
+/// Where runyard-master and the runners' units keep the seats (host/master/seats.rs).
+const SEATS: &str = "/run/runyard-seats";
+
+/// The runner units the seats keep something about: each name of the seats' directory that ends
+/// in a runner unit's name (`wait.<unit>`, `grant.<unit>`, `env.<unit>`, ...), once per unit.
+/// A removed runner's files held the host's free seat for a day (2026-12-18).
+fn seat_units(names: &[String]) -> Vec<String> {
+    let units: std::collections::BTreeSet<String> = names
+        .iter()
+        .filter_map(|n| {
+            let u = &n[n.find(crate::runner_names::UNIT_PREFIX)?..];
+            crate::instance::valid_unit(u).then(|| u.to_string())
+        })
+        .collect();
+    units.into_iter().collect()
+}
+
 /// The keys of the runners recorded on the host (`<key>.unit` in /etc/runyard/instances).
 pub fn recorded(host: &Host) -> Vec<String> {
     names(&host.p("/etc/runyard/instances"))
@@ -135,6 +152,7 @@ pub fn expected(host: &Host, conf: &sys::Conf) -> Expected {
         e.require(Kind::RunnerDir, key.clone());
         let unit = crate::instance::unit_for(&key);
         e.require(Kind::UnitFile, format!("{unit}.d"));
+        e.allow(Kind::SeatRecord, unit.clone());
         e.allow(Kind::Unit, unit);
         e.allow(Kind::Unit, format!("runyard-netns@{key}.service"));
         if let Some(name) = crate::runner_names::RunnerName::from_key(&key) {
@@ -214,6 +232,7 @@ pub fn seen(host: &Host, conf: &sys::Conf) -> Vec<Seen> {
                 .collect(),
         );
     }
+    add(Kind::SeatRecord, seat_units(&names(&host.p(SEATS))));
     add(Kind::Linger, names(&host.p("/var/lib/systemd/linger")));
     add(Kind::Crontab, names(&host.p("/var/spool/cron/crontabs")));
     add(Kind::Netns, names(&host.p("/run/netns")));
@@ -279,6 +298,66 @@ mod tests {
             fs::create_dir_all(d).unwrap_or_default();
         }
         fs::write(f, text).unwrap_or_default();
+    }
+
+    #[test]
+    fn the_seats_files_are_read_by_the_runner_they_name() {
+        let names: Vec<String> = [
+            "wait.runyard-runner@example.old.2.service",
+            "grant.runyard-runner@example.old.2.service",
+            "env.runyard-runner@example.old.1.service",
+            "seat.runyard-runner@example.paper.1.service",
+            // not about one runner
+            "observation.json",
+            "held-back",
+            "lock",
+            "wait.ssh.service",
+        ]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+        assert_eq!(
+            seat_units(&names),
+            [
+                "runyard-runner@example.old.1.service",
+                "runyard-runner@example.old.2.service",
+                "runyard-runner@example.paper.1.service"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_removed_runners_seat_files_are_found() {
+        let root = std::env::temp_dir().join(format!("runyard-seatfp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let host = Host::new(Some(root.clone()));
+        let conf = sys::Conf::parse("RUNYARD_ROOT=/srv/runyard\n");
+        write(&host, "/etc/runyard/instances/example.paper.1.unit", "x\n");
+        write(
+            &host,
+            &format!("{SEATS}/wait.runyard-runner@example.paper.1.service"),
+            "1.0\n",
+        );
+        write(
+            &host,
+            &format!("{SEATS}/wait.runyard-runner@example.old.2.service"),
+            "1.0\n",
+        );
+        write(
+            &host,
+            &format!("{SEATS}/grant.runyard-runner@example.old.2.service"),
+            "1.0\n",
+        );
+        let found: Vec<String> = look(&host, &conf)
+            .into_iter()
+            .filter(|f| f.key.starts_with("seat record"))
+            .map(|f| f.key)
+            .collect();
+        assert_eq!(
+            found,
+            ["seat record of runyard-runner@example.old.2.service"]
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
