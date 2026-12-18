@@ -372,6 +372,16 @@ fn bootstrap(a: &[String]) -> u8 {
     code
 }
 
+/// Whether `unit` (with or without .service) is the one systemd_run started (its --unit=); any
+/// unit when it was started without a name.
+fn is_started_unit(unit: &str) -> bool {
+    let args = fs::read_to_string(fake("sdargs")).unwrap_or_default();
+    match args.lines().find_map(|l| l.strip_prefix("--unit=")) {
+        Some(started) => started.trim_end_matches(".service") == unit.trim_end_matches(".service"),
+        None => true,
+    }
+}
+
 fn unit_alive() -> Option<i32> {
     let pid: i32 = fs::read_to_string(fake("unitpid"))
         .ok()?
@@ -393,7 +403,9 @@ fn unit_alive() -> Option<i32> {
 fn systemctl_unit(a: &[String]) -> bool {
     match a.first().map(String::as_str) {
         Some("is-active") => {
-            if unit_alive().is_some() {
+            // as systemd: only the unit that was started is active, not every unit asked about
+            let asked = a.iter().skip(1).find(|x| !x.starts_with('-'));
+            if unit_alive().is_some() && asked.is_none_or(|u| is_started_unit(u)) {
                 println!("active");
                 true
             } else {
