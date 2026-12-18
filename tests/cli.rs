@@ -1184,7 +1184,9 @@ fn update_builds_nothing_here() {
 fn doctor_and_status_show_job_slots() {
     let f = Fake::new("slots");
     f.host();
-    // the seats are the limit (0.19): one runner holds one of the 2
+    // the seats are the limit (0.19): one runner holds one of the 2 (max-concurrent-jobs auto,
+    // 0.23: the host's 19 GiB have room for 4 jobs, its 2 CPUs for 2)
+    f.write("proc/cpuinfo", "processor\t: 0\nprocessor\t: 1\n");
     f.write(
         "run/runyard-seats/seat.runyard-runner@example.paper-2026.1.service",
         "12.000\n",
@@ -1192,7 +1194,7 @@ fn doctor_and_status_show_job_slots() {
     let (_, out, err) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[OK     ] seats held"), "{out}{err}");
     assert!(
-        out.contains("1 of 2 (max-concurrent-jobs, not set: the default); a runner holding a seat is online and may take a job"),
+        out.contains("1 of 2 (max-concurrent-jobs auto: from this host's memory and CPUs); a runner holding a seat is online and may take a job"),
         "{out}"
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
@@ -1232,7 +1234,7 @@ fn doctor_and_status_show_job_slots() {
     );
     let (code, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("[WARN   ] seats held"), "{out}");
-    assert!(out.contains("must be a number"), "{out}");
+    assert!(out.contains("must be auto or a number"), "{out}");
     let _ = code;
 }
 
@@ -1552,7 +1554,18 @@ fn config_set_changes_the_limit_atomically_and_status_shows_it() {
         "{out}"
     );
     let (_, out, _) = f.run(&["--root", &r, "config", "list"]);
-    assert!(out.contains("max-concurrent-jobs  3"), "{out}");
+    // the names are in one column, as wide as the longest (0.23: 26)
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("max-concurrent-jobs        3 ")),
+        "{out}"
+    );
+    // what auto comes to on this host is said beside it (0.23): an eighth of its 19 GiB
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("memory-reserve ") && l.contains(" auto (2.4G) ")),
+        "{out}"
+    );
     assert!(
         out.lines().any(|l| l.starts_with("memory-per-job ")
             && l.contains(" auto ")
@@ -2294,7 +2307,9 @@ fn doctor_refuses_unknown_and_invalid_settings() {
         "{line}"
     );
     assert!(
-        line.contains("RUNYARD_MIN_FREE_GIB: min-free-gib must be between 1 and 10000, not 0"),
+        line.contains(
+            "RUNYARD_MIN_FREE_GIB: min-free-gib must be auto or between 1 and 10000, not 0"
+        ),
         "{line}"
     );
     fs::write(

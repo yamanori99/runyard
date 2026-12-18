@@ -93,7 +93,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     let count = match o.count {
         Some(n) if (1..=16).contains(&n) => n,
         Some(n) => return Err(format!("--count must be between 1 and 16, not {n}")),
-        None => match crate::seat_limit::limit(&conf) {
+        None => match crate::seat_limit::limit_on(host, &conf) {
             Ok(0) | Err(_) => 2,
             Ok(n) => n.min(16),
         },
@@ -311,7 +311,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
     crate::host::say(&format!(
         "runyard: done. {} has {count} runner(s) here; at most {} job(s) run at once on this host (runyard config get max-concurrent-jobs).",
         o.target.display(),
-        crate::seat_limit::limit(&conf).unwrap_or(2)
+        crate::seat_limit::limit_on(host, &conf).unwrap_or(2)
     ));
     if let Target::Repo { owner, repo } = &o.target
         && !o.from_sync

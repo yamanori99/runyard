@@ -205,6 +205,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
         // method E: each idle runner, and each runner given a seat, is counted as the queued
         // job it may take next, the heaviest of its repository first (job_sizes.rs)
         let mut plan = QueuePlan::new(p, &conf, known.as_ref());
+        let tuning = crate::config::tuning(&conf);
         let mut jobs = 0;
         let now = crate::host::uptime();
         if let Some(seen) = &seen {
@@ -214,7 +215,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
                 plan.idle(u, busy);
             }
             // CPU admission: how much the runners' tasks wait for CPU (runyard.slice)
-            t.cpu.look(now, seen.cpu);
+            t.cpu.look(now, seen.cpu, &tuning.cpu);
         }
         plan.forget_others(&online, &granted);
         let mut starting: Vec<(String, u64)> = granted
@@ -230,7 +231,7 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
                     Err(look::why_not(t.observed.as_ref(), demand::now_epoch()))
                 }
                 (self::network::State::Ok, Some(seen)) => {
-                    let mut said = t.cpu.admit(now, jobs);
+                    let mut said = t.cpu.admit(now, jobs, &tuning.cpu);
                     let ranked = if said.is_ok() {
                         seats::first_ranked(&d, seats::ranked(&waiters, &holders, known.as_ref()))
                     } else {
@@ -394,9 +395,14 @@ impl<'a> QueuePlan<'a> {
     ) -> Self {
         let known = known.map(|k| &**k);
         let q = match (known, self::share::of_host(conf).budget) {
-            (Some(k), Some(budget)) if k.values().any(|n| !n.names.is_empty()) => Some(
-                self::job_sizes::Queue::new(self::job_sizes::load(&p.var_lib), budget, k),
-            ),
+            (Some(k), Some(budget)) if k.values().any(|n| !n.names.is_empty()) => {
+                Some(self::job_sizes::Queue::new(
+                    self::job_sizes::load(&p.var_lib),
+                    budget,
+                    crate::config::tuning(conf),
+                    k,
+                ))
+            }
             _ => None,
         };
         QueuePlan { q }
@@ -508,7 +514,7 @@ fn shed(p: &Paths, t: &Turns, conf: &sys::Conf, online: &[String], out: &mut dyn
     let (Some(share), Some(budget)) = (s.memory, s.budget) else {
         return;
     };
-    let jobs = self::share::observe(online);
+    let jobs = self::share::observe(online, crate::config::tuning(conf).memory_stop_pressure);
     let handing = handing(t);
     let Some(j) = runyard_scheduler::memory::shed(budget, &jobs, share, &handing) else {
         return;
@@ -568,7 +574,9 @@ pub fn main(once: bool) -> i32 {
     let mut refused_at: Option<f64> = None;
     loop {
         if guarded_at.is_none_or(|t| crate::host::uptime() - t >= 300.0) {
-            if let Some(said) = self::share::guard_host() {
+            // with the host's settings as they are now (memory-reserve, swap-per-job)
+            let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+            if let Some(said) = self::share::guard_host(&conf) {
                 out.line(&said);
             }
             guarded_at = Some(crate::host::uptime());

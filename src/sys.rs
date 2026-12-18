@@ -74,11 +74,27 @@ impl Conf {
             .unwrap_or_else(|| "/srv/runyard".into())
     }
 
-    pub fn min_free_gib(&self) -> u64 {
+    /// The free disk space (GiB) a job needs to start (`min-free-gib`): the number set, or
+    /// with auto (also: not set, or a value that does not read) a tenth of the file system the
+    /// runners work on, whose size in bytes is `fs_total` (runyard_scheduler::disk).
+    pub fn min_free_gib(&self, fs_total: Option<u64>) -> u64 {
+        let set = self
+            .values
+            .get("RUNYARD_MIN_FREE_GIB")
+            .and_then(|v| v.trim().parse().ok());
+        runyard_scheduler::disk::min_free_gib(set, fs_total)
+    }
+
+    /// [`Conf::min_free_gib`] for the file system of `path` on this machine.
+    pub fn min_free_gib_at(&self, path: &Path) -> u64 {
+        self.min_free_gib(disk_space(path).map(|(_, total)| total))
+    }
+
+    /// Is `min-free-gib` worked out from the disk (auto, or not set)?
+    pub fn min_free_is_auto(&self) -> bool {
         self.values
             .get("RUNYARD_MIN_FREE_GIB")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20)
+            .is_none_or(|v| v.trim().parse::<u64>().is_err())
     }
 }
 
@@ -261,10 +277,17 @@ mod tests {
     fn conf_parsing() {
         let c = Conf::parse("# c\nRUNYARD_ROOT=/srv/x\nRUNYARD_MIN_FREE_GIB=\"30\"\n\n");
         assert_eq!(c.runner_root(), "/srv/x");
-        assert_eq!(c.min_free_gib(), 30);
+        assert_eq!(c.min_free_gib(None), 30);
+        assert_eq!(c.min_free_gib(Some(1 << 40)), 30);
+        assert!(!c.min_free_is_auto());
         let d = Conf::parse("");
         assert_eq!(d.runner_root(), "/srv/runyard");
-        assert_eq!(d.min_free_gib(), 20);
+        // not set: auto, from the size of the disk (20 when that is not known)
+        assert_eq!(d.min_free_gib(None), 20);
+        assert_eq!(d.min_free_gib(Some(100 << 30)), 10);
+        assert!(d.min_free_is_auto());
+        let a = Conf::parse("RUNYARD_MIN_FREE_GIB=auto\n");
+        assert_eq!(a.min_free_gib(Some(300 << 30)), 30);
     }
 
     #[test]
