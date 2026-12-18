@@ -192,7 +192,7 @@ When a newer runyard is published for this workstation, the plan begins with it.
 - After a yes (or with `--yes`), the newer runyard is installed after the same checks as `runyard update`, and the sync goes on with it.
 - Without a yes, the hosts are planned with the runyard that runs.
 
-When the default branch has a commit whose development build is still being made, `sync` and `runyard update --dev` wait for it, at most 15 minutes, and say so. Ctrl-C, 15 minutes without the build, or no answer from GitHub stops the wait with nothing changed. A build that will not come, because its checks or its build failed, is named in the plan with the newest published one in its place.
+When the default branch has a commit whose development build is still being made, `sync` and `runyard update --dev` wait for it, at most 15 minutes, and say so. While they wait, a line says where the build's run is, as GitHub reports it (the job and its step), and how long they have waited, with a link to the run. Ctrl-C, 15 minutes without the build, or no answer from GitHub stops the wait with nothing changed. A build that will not come, because its checks or its build failed, is named in the plan with the newest published one in its place.
 
 ### It says which runyard runs
 

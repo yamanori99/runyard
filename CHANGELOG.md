@@ -25,6 +25,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `doctor`'s check `placed files` is part of `unexpected`, which now also covers everything runyard leaves on the host.
 - **Breaking:** the default of `max-concurrent-jobs` is `auto`, no longer 2, and the default of `min-free-gib` is `auto`, no longer 20. A host keeps the values in its settings file, where an installation wrote 2 and 20. `sync` plans a value that the declaration does not name back to the default, as for any setting, and shows that in its plan: declare the number to keep it.
 - With `memory-per-job = off`, a runner may use the host's memory less its reserve, no longer 85 % of the host.
+- While `update --dev` or `sync` waits for the development build of the default branch, a line says where its run is, as GitHub reports it (the workflow, the job and its step, such as `step 4 of 8 (Build)`), and how long it has waited of the 15 minutes, with a link to the run. On a terminal the line is rewritten in place; elsewhere a line is added each time the step changes. Before, one line was printed and nothing more until the wait ended.
 
 ### Fixed
 
@@ -37,6 +38,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - An update removes `/var/lib/runyard/token-expiry`, left on hosts updated from 0.21; it no longer has to be removed by hand.
 - needrestart leaves the runners' units (`runyard-runner@`) alone again: its exception named the units of older versions. An update of runyard no longer lets needrestart restart other services either.
 - With `job-network = isolated` on a host that did not forward before runyard, the host's table no longer drops what Docker forwards for its containers (Docker installed or started after runyard), and turning `isolated` off no longer turns forwarding off while Docker runs.
+- `sync` shows a host's output laid out again, not as raw JSON lines (`{"event":"output","text":"runyard: ..."}`). The host wrapped the long lines of its events for the terminal that `ssh -t` gives it, so this machine could not read them.
 - An update that takes over from an interrupted one no longer sends SIGTERM to processes named `bootstrap.sh` that are not runyard's (it looked for a script of versions before 0.5).
 
 ## [0.22.1] - 2026-12-16

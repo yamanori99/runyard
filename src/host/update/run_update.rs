@@ -133,6 +133,24 @@ pub fn follow_unit(unit: &str, out: &Path, from: u64, closed: &str) -> Result<()
     r
 }
 
+/// [`follow_unit`] for a machine that lays the lines out itself (they are events, JSON lines):
+/// the file's bytes as they are, never wrapped or rewritten for this terminal, which may be
+/// `ssh -t`'s; on a signal, `closed` as a warning event.
+pub fn follow_unit_events(unit: &str, out: &Path, from: u64, closed: &str) -> Result<(), i32> {
+    let r = follow_unit_with(unit, out, from, &mut |b| {
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(b);
+        let _ = o.flush();
+    });
+    if r.is_err() {
+        crate::host::write_events();
+        crate::host::tell(crate::report::Event::Warn {
+            text: closed.into(),
+        });
+    }
+    r
+}
+
 /// [`follow_unit`], each new piece of the file to `shown`.
 pub fn follow_unit_with(
     unit: &str,

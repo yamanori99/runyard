@@ -208,12 +208,116 @@ fn api_json(path: &str) -> Result<serde_json::Value, String> {
 pub enum MainDev {
     /// It has (or it cannot be told: then what is published is used).
     Published,
-    /// Its checks or its build still run: its commit, and the seconds since they began.
-    Pending { commit: String, since: u64 },
+    /// Its checks or its build still run: its commit, the seconds since they began, the run
+    /// that is waited for (none: none has begun yet), and in words where it is.
+    Pending {
+        commit: String,
+        since: u64,
+        run: Option<RunRef>,
+        phase: String,
+    },
     /// They ended without one: its commit, and how (`Lint failed`, `its build was cancelled`).
     NotMade { commit: String, why: String },
     /// GitHub did not answer: the commit if it said that much, and what went wrong.
     Unknown { commit: Option<String>, why: String },
+}
+
+/// A workflow run as GitHub lists it: enough to say where it is and to link to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRef {
+    pub id: u64,
+    /// The workflow's name: `Lint`, `Development build`.
+    pub workflow: String,
+    pub url: Option<String>,
+    /// `queued`, `in_progress`, `completed`, ...
+    pub status: String,
+    pub conclusion: Option<String>,
+}
+
+impl RunRef {
+    fn of(run: &serde_json::Value) -> Option<RunRef> {
+        let text = |k: &str| run.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        Some(RunRef {
+            id: run.get("id")?.as_u64()?,
+            workflow: text("name")?,
+            url: text("html_url"),
+            status: text("status").unwrap_or_default(),
+            conclusion: text("conclusion"),
+        })
+    }
+}
+
+/// Where a run is, in words, from the run and GitHub's list of its jobs (none: not asked): which
+/// job and which of its steps runs, as GitHub reports them. Nothing is guessed: a run that GitHub
+/// says is queued is queued, and a run without its jobs is said by its status only.
+pub fn phase_of(run: &RunRef, jobs: Option<&serde_json::Value>) -> String {
+    let w = &run.workflow;
+    if run.status == "completed" {
+        return match run.conclusion.as_deref() {
+            Some("cancelled") => format!("{w} was cancelled; waiting in case it is run again"),
+            Some(c) => format!("{w} ended: {c}"),
+            None => format!("{w} ended"),
+        };
+    }
+    if run.status != "in_progress" {
+        return format!(
+            "{w} is {} (GitHub has not started it on a machine yet)",
+            run.status.replace('_', " ")
+        );
+    }
+    let jobs: Vec<&serde_json::Value> = jobs
+        .and_then(|j| j.get("jobs"))
+        .and_then(|j| j.as_array())
+        .map(|j| j.iter().collect())
+        .unwrap_or_default();
+    if jobs.is_empty() {
+        return format!("{w} runs");
+    }
+    fn status(j: &serde_json::Value) -> &str {
+        j.get("status").and_then(|s| s.as_str()).unwrap_or("")
+    }
+    let name = |j: &serde_json::Value| {
+        j.get("name")
+            .and_then(|s| s.as_str())
+            .unwrap_or("a job")
+            .to_string()
+    };
+    let done = jobs.iter().filter(|j| status(j) == "completed").count();
+    let of_jobs = if jobs.len() > 1 {
+        format!(" ({done} of {} jobs done)", jobs.len())
+    } else {
+        String::new()
+    };
+    let running: Vec<&&serde_json::Value> =
+        jobs.iter().filter(|j| status(j) == "in_progress").collect();
+    let Some(first) = running.first() else {
+        return format!("{w}: no job runs at this moment{of_jobs}");
+    };
+    let steps: Vec<&serde_json::Value> = first
+        .get("steps")
+        .and_then(|s| s.as_array())
+        .map(|s| s.iter().collect())
+        .unwrap_or_default();
+    let step = steps
+        .iter()
+        .position(|s| status(s) == "in_progress")
+        .and_then(|i| Some((i + 1, steps.get(i)?)));
+    let mut text = format!("{w}, job {}", name(first));
+    if let Some((n, s)) = step {
+        text.push_str(&format!(
+            ", step {n} of {} ({})",
+            steps.len(),
+            s.get("name").and_then(|x| x.as_str()).unwrap_or("unnamed")
+        ));
+    }
+    if running.len() > 1 {
+        text.push_str(&format!(
+            " and {} running",
+            crate::report::count(running.len() - 1, "more job", "more jobs")
+        ));
+    }
+    text.push_str(&of_jobs);
+    text
 }
 
 /// [`MainDev`] from the default branch's newest commit and the workflow runs of that commit
@@ -263,18 +367,34 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
         .collect();
     let commit = head.to_string();
     // a cancelled run (a job that found no machine in time) is likely run again: wait for it
-    let running = runs
+    // the run waited for: one that has not ended (the build rather than the checks, which it
+    // follows), else a cancelled one; since the first of them began
+    let waited: Vec<&&serde_json::Value> = runs
         .iter()
         .filter(|r| {
             r.get("status").and_then(|s| s.as_str()) != Some("completed")
                 || r.get("conclusion").and_then(|c| c.as_str()) == Some("cancelled")
         })
-        .filter_map(|r| time_of(r, "created_at"))
-        .min();
+        .collect();
+    let running = waited.iter().filter_map(|r| time_of(r, "created_at")).min();
+    let current = waited
+        .iter()
+        .max_by_key(|r| {
+            (
+                r.get("status").and_then(|s| s.as_str()) != Some("completed"),
+                r.get("name").and_then(|n| n.as_str()) == Some("Development build"),
+            )
+        })
+        .and_then(|r| RunRef::of(r));
     match running {
         Some(t) => MainDev::Pending {
             commit,
             since: (now - t).max(0) as u64,
+            phase: current
+                .as_ref()
+                .map(|r| phase_of(r, None))
+                .unwrap_or_else(|| "its runs have not started".into()),
+            run: current,
         },
         // the build starts when Lint has passed: a moment when neither runs
         None if runs.iter().any(|r| {
@@ -284,9 +404,19 @@ pub fn main_dev_of(head: &str, runs: &serde_json::Value, published: &str, now: i
             .iter()
             .any(|r| r.get("name").and_then(|n| n.as_str()) == Some("Development build")) =>
         {
-            MainDev::Pending { commit, since: 0 }
+            MainDev::Pending {
+                commit,
+                since: 0,
+                run: None,
+                phase: "its checks passed; its build has not started yet".into(),
+            }
         }
-        None if runs.is_empty() => MainDev::Pending { commit, since: 0 },
+        None if runs.is_empty() => MainDev::Pending {
+            commit,
+            since: 0,
+            run: None,
+            phase: "no run has started for it yet".into(),
+        },
         None => MainDev::NotMade {
             commit,
             why: why_not_made(&runs),
@@ -344,7 +474,27 @@ fn main_dev_with(
     match get(&format!(
         "repos/{r}/actions/runs?head_sha={sha}&per_page=20"
     )) {
-        Ok(runs) => main_dev_of(sha, &runs, published, now),
+        Ok(runs) => match main_dev_of(sha, &runs, published, now) {
+            // where the run is: its jobs and their steps (without them, its status says it)
+            MainDev::Pending {
+                commit,
+                since,
+                run: Some(run),
+                phase,
+            } if run.status == "in_progress" => {
+                let phase = match get(&format!("repos/{r}/actions/runs/{}/jobs", run.id)) {
+                    Ok(jobs) => phase_of(&run, Some(&jobs)),
+                    Err(_) => phase,
+                };
+                MainDev::Pending {
+                    commit,
+                    since,
+                    run: Some(run),
+                    phase,
+                }
+            }
+            other => other,
+        },
         Err(why) => MainDev::Unknown {
             commit: Some(sha.to_string()),
             why,
@@ -354,10 +504,13 @@ fn main_dev_with(
 
 /// When the default branch has a commit whose development build is still being made, wait for it
 /// (at most 15 minutes), saying so: this machine and the hosts are then on what is on the default
-/// branch, not one build behind. A build that will not come (its checks or its build failed, or
-/// the commit makes none) is said, and the newest published one is used and returned: which
-/// commit it stands in for, and why. A wait that ends before the build (Ctrl-C, 15 minutes, no
-/// answer from GitHub) is an error: nothing is to be changed, and the caller stops.
+/// branch, not one build behind. While it waits, one line says where the run is as GitHub
+/// reports it (the job and its step) and how long this has waited, with a link to the run: on a
+/// terminal the line is rewritten in place, elsewhere a line is added each time the step
+/// changes. A build that will not come (its checks or its build failed, or the commit makes
+/// none) is said at once, and the newest published one is used and returned: which commit it
+/// stands in for, and why. A wait that ends before the build (Ctrl-C, 15 minutes, no answer from
+/// GitHub) is an error: nothing is to be changed, and the caller stops.
 pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Result<Option<String>, String> {
     const MOST: u64 = 15 * 60;
     if base().0.starts_with("file://") {
@@ -367,12 +520,17 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Result<Option<String>, St
     let mut said = false;
     let mut waiting_for: String;
     let mut unanswered = 0;
+    let mut live = Live::new();
+    // what was said last: the run linked, and (not on a terminal) the phase
+    let mut linked: Option<u64> = None;
+    let mut last_phase = String::new();
     let _guard = CtrlC::catch();
     loop {
         // a build published meanwhile is the newest now
         let published = match latest_dev() {
             Ok((p, _)) => p,
             Err(e) => {
+                live.clear();
                 return Err(format!(
                     "cannot tell whether the default branch has a newer development build ({e}); nothing was changed"
                 ));
@@ -383,14 +541,20 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Result<Option<String>, St
             .get(..7)
             .unwrap_or("")
             .to_string();
+        let phase: String;
         match main_dev(&published) {
             MainDev::Published => {
+                live.clear();
                 if said {
-                    say("its development build is published");
+                    say(&format!(
+                        "its development build is published (waited {})",
+                        minutes(start.elapsed().as_secs())
+                    ));
                 }
                 return Ok(None);
             }
             MainDev::NotMade { commit, why } => {
+                live.clear();
                 say(&format!(
                     "the default branch is at {}, which has no development build ({why}); using {using}",
                     short(&commit)
@@ -401,6 +565,7 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Result<Option<String>, St
             MainDev::Unknown { commit, why } => {
                 unanswered += 1;
                 if unanswered >= 3 {
+                    live.clear();
                     let at = commit.as_deref().map(short).unwrap_or("the default branch");
                     return Err(format!(
                         "GitHub did not answer whether {at} has its development build ({why}); nothing was changed. Try again later"
@@ -410,33 +575,120 @@ pub fn wait_for_main_dev(say: &mut dyn FnMut(&str)) -> Result<Option<String>, St
                     .as_deref()
                     .map(|c| short(c).to_string())
                     .unwrap_or_else(|| "the default branch".into());
+                phase = last_phase.clone();
             }
-            MainDev::Pending { commit, since } => {
+            MainDev::Pending {
+                commit,
+                since,
+                run,
+                phase: p,
+            } => {
                 unanswered = 0;
                 waiting_for = short(&commit).to_string();
                 if !said {
                     said = true;
                     say(&format!(
-                        "the default branch is at {}, whose development build is being made (begun {} min ago); waiting for it, at most 15 min (Ctrl-C stops, changing nothing)",
+                        "the default branch is at {}, whose development build is being made (begun {} ago); waiting for it, at most 15 min (Ctrl-C stops, changing nothing)",
                         short(&commit),
-                        since / 60
+                        minutes(since)
                     ));
                 }
+                // the run, linked once (the checks', then the build's)
+                if let Some(r) = &run
+                    && linked != Some(r.id)
+                    && let Some(url) = &r.url
+                {
+                    linked = Some(r.id);
+                    live.clear();
+                    say(&format!("{}: {url}", r.workflow));
+                }
+                phase = p;
             }
         }
-        if start.elapsed().as_secs() >= MOST {
-            return Err(format!(
-                "the development build of {waiting_for} is still being made after 15 min; nothing was changed. Run this again once it is published"
+        if !live.tty && !phase.is_empty() && phase != last_phase {
+            say(&format!(
+                "{waiting_for}: {phase} (waited {})",
+                minutes(start.elapsed().as_secs())
             ));
         }
-        for _ in 0..150 {
+        last_phase = phase;
+        if start.elapsed().as_secs() >= MOST {
+            live.clear();
+            return Err(format!(
+                "the development build of {waiting_for} is still being made after 15 min ({last_phase}); nothing was changed. Run this again once it is published"
+            ));
+        }
+        // asked again every 15 s; on a terminal the time waited goes on meanwhile
+        for i in 0..150 {
             if CtrlC::caught() {
+                live.clear();
                 return Err(format!(
                     "stopped while waiting for the development build of {waiting_for}; nothing was changed"
                 ));
             }
+            if i % 10 == 0 && !last_phase.is_empty() {
+                live.show(&format!(
+                    "{waiting_for}: {last_phase} (waited {} of at most 15m)",
+                    minutes(start.elapsed().as_secs())
+                ));
+            }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+    }
+}
+
+/// 40s, 1m 40s.
+fn minutes(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}s"),
+        (m, s) => format!("{m}m {s}s"),
+    }
+}
+
+/// One line rewritten in place on a terminal (nothing elsewhere): what a wait is at now. It is
+/// cut to the terminal's width, so that rewriting it never leaves a wrapped part behind.
+struct Live {
+    tty: bool,
+    shown: bool,
+    st: crate::ui::Style,
+}
+
+impl Live {
+    fn new() -> Live {
+        Live {
+            tty: std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            shown: false,
+            st: crate::ui::Style::detect(),
+        }
+    }
+
+    fn show(&mut self, text: &str) {
+        if !self.tty {
+            return;
+        }
+        let room = crate::ui::columns().saturating_sub(12);
+        let text: String = if text.chars().count() > room {
+            let mut t: String = text.chars().take(room.saturating_sub(3)).collect();
+            t.push_str("...");
+            t
+        } else {
+            text.to_string()
+        };
+        crate::out::part(&format!("\r\x1b[K  {} {text}", self.st.yellow("waiting")));
+        self.shown = true;
+    }
+
+    fn clear(&mut self) {
+        if self.shown {
+            crate::out::part("\r\x1b[K");
+            self.shown = false;
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 
@@ -1051,12 +1303,20 @@ mod tests {
             MainDev::Published
         );
         // its Lint runs (begun 2 minutes ago)
-        let lint = serde_json::json!([{ "name": "Lint", "status": "in_progress", "created_at": "1970-01-12T13:44:40Z" }]);
+        let lint = serde_json::json!([{ "id": 7, "name": "Lint", "status": "in_progress", "created_at": "1970-01-12T13:44:40Z", "html_url": "https://github.com/o/r/actions/runs/7" }]);
         assert_eq!(
             main_dev_of(head, &runs(lint), "dev-3f547efa2b75", now),
             MainDev::Pending {
                 commit: head.into(),
-                since: 120
+                since: 120,
+                run: Some(RunRef {
+                    id: 7,
+                    workflow: "Lint".into(),
+                    url: Some("https://github.com/o/r/actions/runs/7".into()),
+                    status: "in_progress".into(),
+                    conclusion: None,
+                }),
+                phase: "Lint runs".into(),
             }
         );
         // Lint passed, the build has not begun yet
@@ -1103,6 +1363,54 @@ mod tests {
             main_dev_of(head, &runs(again), "dev-3f547efa2b75", now),
             MainDev::Pending { .. }
         ));
+    }
+
+    #[test]
+    fn where_a_run_is_is_said_as_github_reports_it() {
+        let run = |status: &str, conclusion: Option<&str>| RunRef {
+            id: 1,
+            workflow: "Development build".into(),
+            url: None,
+            status: status.into(),
+            conclusion: conclusion.map(str::to_string),
+        };
+        assert_eq!(
+            phase_of(&run("queued", None), None),
+            "Development build is queued (GitHub has not started it on a machine yet)"
+        );
+        assert_eq!(
+            phase_of(&run("completed", Some("cancelled")), None),
+            "Development build was cancelled; waiting in case it is run again"
+        );
+        // its jobs not known: its status only, nothing guessed
+        assert_eq!(
+            phase_of(&run("in_progress", None), None),
+            "Development build runs"
+        );
+        let jobs = serde_json::json!({ "jobs": [
+            { "name": "what to build", "status": "completed", "steps": [] },
+            { "name": "build x86_64-unknown-linux-musl", "status": "in_progress", "steps": [
+                { "name": "Set up job", "status": "completed" },
+                { "name": "Checkout", "status": "completed" },
+                { "name": "Build", "status": "in_progress" },
+                { "name": "Package", "status": "queued" }
+            ]},
+            { "name": "build aarch64-apple-darwin", "status": "in_progress", "steps": [] },
+            { "name": "publish", "status": "queued", "steps": [] }
+        ]});
+        assert_eq!(
+            phase_of(&run("in_progress", None), Some(&jobs)),
+            "Development build, job build x86_64-unknown-linux-musl, step 3 of 4 (Build) and 1 more job running (1 of 4 jobs done)"
+        );
+        // between two jobs
+        let between = serde_json::json!({ "jobs": [
+            { "name": "what to build", "status": "completed", "steps": [] },
+            { "name": "publish", "status": "queued", "steps": [] }
+        ]});
+        assert_eq!(
+            phase_of(&run("in_progress", None), Some(&between)),
+            "Development build: no job runs at this moment (1 of 2 jobs done)"
+        );
     }
 
     #[test]
