@@ -412,3 +412,67 @@ fn a_job_for_a_machine_that_lays_out_events_writes_events() {
         r.out
     );
 }
+
+/// `sync-follow --events` on a terminal (`ssh -t` gives the host one): the lines still go as
+/// they are. Wrapped for the terminal, a long event was cut in two, and the machine that lays the
+/// events out showed both halves as raw JSON.
+#[test]
+fn events_followed_on_a_terminal_are_not_wrapped() {
+    use std::io::Read;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut h = H::new("events-tty");
+    h.s.set(
+        "records/o.old.3.json",
+        r#"{"url":"https://github.com/o/old"}"#,
+    );
+    // busy for the 3 s the job waits: the sync runs while it is followed
+    h.s.set("busy-o.old.3", "1000");
+    let job = h.tok(
+        "job-tty",
+        r#"{"steps":[{"do":"remove","instance":"o.old.3","token":null},{"do":"config","key":"max-concurrent-jobs","value":"2"}],"wait_timeout":3,"events":true}"#,
+    );
+    h.host(&["host", "sync-start", &job, "--no-follow"], &[]);
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty writes two descriptors; the null pointers ask for no name and defaults.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(rc, 0, "openpty");
+    // SAFETY: both descriptors were just opened and are owned here only.
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let mut c = h.s.command(BIN, &["host", "sync-follow", "--events"], &[("COLUMNS", "60")]);
+    let out = slave.try_clone().unwrap_or_else(|e| panic!("{e}"));
+    c.stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(slave));
+    let mut child = c.spawn().unwrap_or_else(|e| panic!("{e}"));
+    // the child holds the terminal's other end now
+    drop(c);
+    let mut seen = vec![];
+    // ends with EIO once the child has closed the terminal
+    let mut m = std::fs::File::from(master);
+    let mut buf = [0u8; 4096];
+    loop {
+        match m.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => seen.extend_from_slice(&buf[..n]),
+        }
+    }
+    let _ = child.wait();
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(
+        seen.lines().any(|l| l.trim_end().len() > 60),
+        "no line is longer than the terminal, so nothing was tested:\n{seen}"
+    );
+    for l in seen.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v["event"].is_string()),
+            "not an event: {l:?} in\n{seen}"
+        );
+    }
+}

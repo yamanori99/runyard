@@ -401,7 +401,7 @@ fn follow_here(host: &str, events: bool) -> i32 {
         "view closed; the sync continues on {host}. Watch: runyard sync --host {host} --watch   Result: runyard status --host {host}"
     );
     let res = if events {
-        crate::host::update::run_update::follow_unit(UNIT, &sp.out, 0, &closed)
+        crate::host::update::run_update::follow_unit_events(UNIT, &sp.out, 0, &closed)
     } else {
         let mut rp = crate::report::Report::stdout(false);
         let mut relay = crate::report::Relay::default();
