@@ -53,10 +53,12 @@ Timers also start these units, each for a moment:
 |---|---|---|
 | `runyard-os-update` | every 15 minutes | starts the OS maintenance when it is due |
 | `runyard-runner-update` | hourly | looks for a new actions/runner |
-| `runyard-clock` | at boot and hourly | checks the clock |
+| `runyard-clock` | at boot and hourly | checks the clock against GitHub's, and sets it when network time does not |
 | `runyard-cleanup` | daily | removes what jobs left behind |
 
 With `job-network = isolated`, each runner's network is set up by `runyard-netns@`.
+
+Ubuntu takes network time from NTS servers (TCP port 4460). On a network that blocks that port the clock is never synchronized, and `runyard-clock` keeps it right within seconds. `doctor` then says why, and gives the command that lets chrony use plain NTP servers. runyard does not run it: it gives up the authentication of the time.
 
 ## Seats and resources
 

@@ -1429,9 +1429,14 @@ fn check_time_sync(offline: bool) -> Vec<Check> {
                 (Some(false), _) => c(
                     Level::Fail,
                     "time",
-                    format!(
-                        "clock not synchronized although network time is on (time zone {tz}); the network may block NTP (UDP 123) or NTS (TCP 4460)"
-                    ),
+                    match crate::host::clock::nts_hint_here() {
+                        Some(why) => format!(
+                            "clock not synchronized although network time is on (time zone {tz}); {why}"
+                        ),
+                        None => format!(
+                            "clock not synchronized although network time is on (time zone {tz}); the network may block NTP (UDP 123) or NTS (TCP 4460)"
+                        ),
+                    },
                 ),
                 (None, _) => c(Level::Unknown, "time", "could not determine NTP state"),
             });

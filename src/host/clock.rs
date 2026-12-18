@@ -110,6 +110,51 @@ pub fn state() -> Result<State, String> {
     })
 }
 
+/// Why chrony does not synchronize, read from `chronyc -c -n selectdata` (one source per line:
+/// state, address, authenticated Y/N, then fields this does not read), when the reason is the one a network that blocks NTS
+/// (TCP 4460) gives. Ubuntu sets only NTS servers. A plain NTP server added next to them is held
+/// back (state W, or N) for as long as no authenticated server answers: chrony's default
+/// `authselectmode mix`. None when the sources say something else.
+pub fn nts_hint(selectdata: &str) -> Option<String> {
+    let rows: Vec<(&str, bool)> = selectdata
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(',');
+            let (state, _name, auth) = (f.next()?, f.next()?, f.next()?);
+            Some((state.trim(), auth.trim() == "Y"))
+        })
+        .collect();
+    let nts = rows.iter().filter(|(_, a)| *a).count();
+    if nts == 0 || rows.iter().any(|(s, a)| *a && *s != "M") {
+        return None;
+    }
+    let held = rows
+        .iter()
+        .filter(|(s, a)| !*a && matches!(*s, "W" | "N"))
+        .count();
+    let plain = rows.len() - nts;
+    if held > 0 {
+        Some(format!(
+            "none of the {nts} NTS servers answers (the network may block TCP 4460), and chrony holds the {held} plain NTP server(s) that answer back until an authenticated one does. To let it use them, without NTS's authentication: {ALLOW_PLAIN}"
+        ))
+    } else if plain == 0 {
+        Some(format!(
+            "none of the {nts} NTS servers answers (the network may block TCP 4460), and no plain NTP server is set. To add one, without NTS's authentication (pool.ntp.org is an example): echo 'pool pool.ntp.org iburst' | sudo tee /etc/chrony/sources.d/plain-ntp.sources && {ALLOW_PLAIN}"
+        ))
+    } else {
+        None
+    }
+}
+
+const ALLOW_PLAIN: &str = "echo 'authselectmode ignore' | sudo tee /etc/chrony/conf.d/plain-ntp.conf && sudo systemctl restart chrony";
+
+/// [`nts_hint`] of this host. None when chronyc is missing, refuses (it answers root only) or
+/// shows another reason.
+pub fn nts_hint_here() -> Option<String> {
+    let o = sys::capture("chronyc", &["-c", "-n", "selectdata"]);
+    o.ok.then(|| nts_hint(&o.stdout)).flatten()
+}
+
 pub fn describe_skew(skew: i64) -> String {
     let a = skew.abs();
     let dir = if skew >= 0 { "ahead of" } else { "behind" };
@@ -168,5 +213,54 @@ mod tests {
     fn skew_words() {
         assert_eq!(describe_skew(32400), "9h 00m ahead of GitHub");
         assert_eq!(describe_skew(-5), "5 s behind GitHub");
+    }
+
+    #[test]
+    fn plain_servers_held_back_behind_silent_nts_servers_are_named() {
+        let nts = "M,192.0.2.1,Y,-,P,-,-,-,-,P,T,R,-,0,1.0,0.000000000,0.000000000,Not synchronised\nM,192.0.2.2,Y,-,-,-,-,-,-,-,T,R,-,0,1.0,0.000000000,0.000000000,Not synchronised\n";
+        // a plain server answers and waits for an authenticated one
+        let held = format!(
+            "{nts}W,198.51.100.1,N,-,-,-,-,-,-,-,-,-,-,9,1.0,5.377000000,5.355000000,Normal\n"
+        );
+        let why = nts_hint(&held).unwrap();
+        assert!(why.contains("holds the 1 plain NTP server(s)"), "{why}");
+        assert!(why.contains("authselectmode ignore"), "{why}");
+        assert!(!why.contains("sources.d"), "{why}");
+        // `authselectmode prefer` shuts the plain server out the same way
+        let shut = format!(
+            "{nts}N,198.51.100.1,N,-,-,-,-,-,N,-,-,-,-,0,1.0,0.000000000,0.000000000,Normal\n"
+        );
+        assert!(nts_hint(&shut).unwrap().contains("holds the 1 plain"));
+        // only NTS servers, none answers: a plain one is to be added too
+        let why = nts_hint(nts).unwrap();
+        assert!(why.contains("no plain NTP server is set"), "{why}");
+        assert!(why.contains("sources.d/plain-ntp.sources"), "{why}");
+    }
+
+    #[test]
+    fn other_states_of_the_sources_give_no_hint() {
+        // an NTS server answers: the reason is another one
+        assert_eq!(
+            nts_hint(
+                "*,192.0.2.1,Y,-,-,-,-,-,-,-,T,R,-,3,1.0,0.001000000,0.001000000,Normal\nW,198.51.100.1,N,-,-,-,-,-,-,-,-,-,-,9,1.0,0.001000000,0.001000000,Normal\n"
+            ),
+            None
+        );
+        // no NTS server is set
+        assert_eq!(
+            nts_hint(
+                "M,198.51.100.1,N,-,-,-,-,-,-,-,-,-,-,0,1.0,0.000000000,0.000000000,Not synchronised\n"
+            ),
+            None
+        );
+        // NTS servers silent, the plain one silent too (state M): UDP 123 may be blocked as well
+        assert_eq!(
+            nts_hint(
+                "M,192.0.2.1,Y,-,-,-,-,-,-,-,T,R,-,0,1.0,0.000000000,0.000000000,Not synchronised\nM,198.51.100.1,N,-,-,-,-,-,-,-,-,-,-,0,1.0,0.000000000,0.000000000,Not synchronised\n"
+            ),
+            None
+        );
+        assert_eq!(nts_hint(""), None);
+        assert_eq!(nts_hint("506 Cannot talk to daemon\n"), None);
     }
 }
