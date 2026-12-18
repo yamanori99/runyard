@@ -62,7 +62,7 @@ The keys:
 
 `config` takes the settings that `runyard config list` shows on a host:
 
-`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `maintenance-window`, `maintenance-days`, `maintenance-offset`.
+`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `maintenance-window`, `maintenance-days`, `maintenance-offset`, and the values of the host's decisions [below](#the-values-of-a-hosts-decisions).
 
 `true` and `false` stand for on and off. `channel` is not one of them in the file: write `channel` or `version` in the host's table.
 
@@ -76,6 +76,36 @@ A setting that runyard no longer has also stops `sync`, with the lines to delete
 - `[[repo]]` tables (removed in 0.22): `sync` writes out the `serve` lines to put in their place.
 
 **Nothing changes behavior unseen.** For each host, the plan lists every setting that differs from runyard's defaults, with where it comes from (`[defaults.config]` or `[hosts.<name>.config]`). `runyard status` and `doctor` list the same on the host. A setting the file does not declare is the default. So a value changed on the host by hand (`runyard config set`) is planned back to the default, with a note saying so. Declare it to keep it.
+
+### The values of a host's decisions
+
+How much a host keeps for itself, when it holds a job back and when it stops one are settings too. runyard works the defaults out from the host, or uses the value in the table. You can set any of them, for all hosts or for one. Each has a range, and `sync` refuses a value outside it and changes nothing. The lower ends are what keeps a host up, so no setting can take that away.
+
+| Key | Default | Range | What it decides |
+|---|---|---|---|
+| `max-concurrent-jobs` | `auto` | `auto`, 0 to 16 | Jobs that run at once. `auto`: one for each 4 GiB of the jobs' memory, as many as the host has CPUs at most. 0: no limit. |
+| `min-free-gib` | `auto` | `auto`, 1 to 10000 | Free disk space a job needs to start. `auto`: a tenth of the disk the runners work on, 10 to 50. |
+| `memory-reserve` | `auto` | `auto`, `1G` or more | Memory the host keeps for the OS, the runners' listeners and runyard. The rest is the jobs'. `auto`: an eighth of the host's memory, `1G` to `4G`. |
+| `swap-per-job` | `auto` | `auto`, `0M` or more | Swap a job may use. `auto`: a quarter of its memory. |
+| `tasks-per-job` | 4096 | 512 to 65536 | Processes and threads of a runner and its job together. |
+| `job-size-runs` | 5 | 1 to 50 | How many of a job's last runs its memory is expected from. |
+| `job-size-margin` | 15 | 0 to 100 | Percent added while a job has fewer runs than that. |
+| `job-size-prior` | 50 | 10 to 100 | Percent of the jobs' memory counted for a job when nothing is known of it or of its repository. |
+| `memory-stop-pressure` | 10 | 5 to 50 | Percent of the time a job's tasks all wait for memory from which the job counts as waiting. |
+| `memory-stop-after-seconds` | 30 | 10 to 600 | How long a job within its memory must wait, with the jobs' memory used up, before the job furthest beyond its own is stopped. |
+| `cpu-gate-close-percent`, `cpu-gate-close-seconds` | 40, 120 | 10 to 100, 30 to 900 | No further job starts once the jobs have waited for CPU this share of the time for this long. |
+| `cpu-gate-open-percent`, `cpu-gate-open-seconds` | 20, 60 | 0 to 99, 10 to 900 | Jobs start again once the waiting has been below this for this long. |
+| `cpu-gate-min-jobs` | 2 | 1 to 17 | The running jobs from which waiting for CPU holds a further job back. 17: never. |
+
+```toml
+[defaults]
+config = { job-size-margin = 30 }
+
+[hosts.big]
+config = { memory-reserve = "8G", max-concurrent-jobs = 8 }
+```
+
+`runyard config list` on a host shows what each `auto` comes to there. Whatever is set, at least 512 MiB of the host's memory stays outside the runners' reach, and runyard's own services keep theirs.
 
 ### Serving an owner's repositories without listing them
 

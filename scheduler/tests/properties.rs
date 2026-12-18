@@ -331,11 +331,17 @@ proptest! {
     /// M4 never stops a job within its share or an idle runner, and stops nothing unless another
     /// job, within its share, waits for memory.
     #[test]
-    fn only_a_job_beyond_its_share_is_ever_stopped((jobs, share, _b) in jobs_strategy(), t in 0.0f64..120.0, short in any::<bool>()) {
-        if let Some(v) = memory::victim(&jobs, share, t, short) {
+    fn only_a_job_beyond_its_share_is_ever_stopped(
+        (jobs, share, _b) in jobs_strategy(),
+        t in 0.0f64..700.0,
+        short in any::<bool>(),
+        // memory-stop-after-seconds, over its whole range
+        after in 10.0f64..=600.0,
+    ) {
+        if let Some(v) = memory::victim(&jobs, share, t, short, after) {
             prop_assert!(short, "M4 acted with memory left in the budget");
             prop_assert!(v.busy && v.current > share);
-            prop_assert!(t >= memory::STALL_SECS);
+            prop_assert!(t >= after);
             prop_assert!(jobs.iter().any(|j| j.unit != v.unit && j.busy && j.waiting && j.current <= share));
             prop_assert!(jobs.iter().filter(|j| j.busy).all(|j| j.current.saturating_sub(share) <= v.current - share));
         }
@@ -373,12 +379,16 @@ proptest! {
     /// A job that runs alone (the other runners idle) is never stopped, and never held below
     /// what it uses within the budget, whatever the share.
     #[test]
-    fn a_job_alone_is_left_alone((jobs, share, budget) in jobs_strategy(), t in 0.0f64..120.0) {
+    fn a_job_alone_is_left_alone(
+        (jobs, share, budget) in jobs_strategy(),
+        t in 0.0f64..700.0,
+        after in 10.0f64..=600.0,
+    ) {
         let mut jobs = jobs;
         for (i, j) in jobs.iter_mut().enumerate() {
             j.busy = i == 0;
         }
-        prop_assert!(memory::victim(&jobs, share, t, true).is_none());
+        prop_assert!(memory::victim(&jobs, share, t, true, after).is_none());
         let others: u64 = jobs.iter().skip(1).map(|j| j.current).sum();
         if let Some(j) = jobs.first()
             && j.current.saturating_add(others) <= budget
@@ -443,33 +453,76 @@ mod inventory_properties {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// CPU admission holds a seat back only while at least two jobs run, and only after the
-    /// runners have waited for CPU at least CLOSE_PCT for CLOSE_SECS without a break.
+    /// CPU admission holds a seat back only while at least `min_jobs` jobs run (two by default),
+    /// and only after the runners have waited for CPU at least `close_pct` for `close_secs`
+    /// without a break: for every value the settings `cpu-gate-*` may have.
     #[test]
     fn cpu_admission_needs_two_jobs_and_two_minutes_of_waiting(
         looks in proptest::collection::vec((1.0f64..90.0, proptest::option::of(0.0f64..100.0)), 1..60),
         jobs in 0usize..6,
+        close_pct in 10.0f64..=100.0,
+        // also at or above close_pct: then there is no band between the two
+        open_pct in 0.0f64..=99.0,
+        close_secs in 30.0f64..=900.0,
+        open_secs in 10.0f64..=900.0,
+        min_jobs in 1usize..=16,
+        defaults in any::<bool>(),
     ) {
         use runyard_scheduler::cpu;
+        let l = if defaults {
+            cpu::Limits::default()
+        } else {
+            cpu::Limits { close_pct, close_secs, open_pct, open_secs, min_jobs }
+        };
         let mut g = cpu::Gate::default();
         let mut now = 0.0;
-        // the longest run of looks at or above CLOSE_PCT so far, in seconds
+        // the longest run of looks at or above close_pct so far, in seconds
         let (mut run_start, mut longest): (Option<f64>, f64) = (None, 0.0);
         for (dt, p) in looks {
             now += dt;
-            g.look(now, p);
+            g.look(now, p, &l);
             match p {
-                Some(v) if v >= cpu::CLOSE_PCT => {
+                Some(v) if v >= l.close_pct => {
                     let s = *run_start.get_or_insert(now);
                     longest = longest.max(now - s);
                 }
                 _ => run_start = None,
             }
-            if g.admit(now, jobs).is_err() {
-                prop_assert!(jobs >= cpu::MIN_JOBS);
-                prop_assert!(longest >= cpu::CLOSE_SECS);
+            if g.admit(now, jobs, &l).is_err() {
+                prop_assert!(jobs >= l.min_jobs);
+                prop_assert!(longest >= l.close_secs);
                 prop_assert!(p.is_some());
             }
+        }
+    }
+
+    /// Whatever a host sets, runyard.slice leaves the OS its room, and the shares never add up
+    /// to more than the budget.
+    #[test]
+    fn no_setting_takes_the_hosts_own_memory(
+        total_mib in 1024u64..(1024 * 1024),
+        reserve_mib in proptest::option::of(0u64..(2 * 1024 * 1024)),
+        swap_mib in proptest::option::of(0u64..(64 * 1024)),
+        seats in proptest::option::of(0u32..=16),
+    ) {
+        use runyard_scheduler::tuning::Tuning;
+        let total = total_mib * MIB;
+        let t = Tuning {
+            reserve: reserve_mib.map(|m| m * MIB),
+            swap_per_job: swap_mib.map(|m| m * MIB),
+            ..Tuning::default()
+        };
+        let limits = memory::slice_limits(total, seats, &t);
+        prop_assert!(limits.is_some());
+        if let Some((max, swap)) = limits {
+            prop_assert!(total - max >= memory::OS_ROOM, "{total}: runyard.slice may use {max}");
+            prop_assert!(swap <= memory::budget_of(total, &t));
+        }
+        prop_assert!(memory::reserve_of(total, &t) >= memory::RESERVE_MIN);
+        let s = memory::compute(memory::Memory::Auto, total, seats, &t);
+        if let (Some(share), Some(n)) = (s.memory, seats) {
+            prop_assert!(share * u64::from(n) <= memory::budget_of(total, &t));
+            prop_assert!(share * u64::from(n) + memory::RESERVE_MIN <= total);
         }
     }
 }

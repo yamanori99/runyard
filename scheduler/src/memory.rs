@@ -17,6 +17,8 @@
 //!
 //! Before 0.18 each job had its share as a fixed limit (MemoryMax), whatever the others used.
 
+use crate::tuning::Tuning;
+
 pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const MIB: u64 = 1024 * 1024;
 /// Below this a seat is of little use (the runner itself and a toolchain need about 1 GiB).
@@ -50,38 +52,76 @@ pub fn parse_memory(v: &str) -> Option<Memory> {
     (bytes >= 512 * MIB).then_some(Memory::Fixed(bytes))
 }
 
-/// What the host keeps for itself (the OS, the runners' listeners, runyard): an eighth of its
-/// memory, at least 1 GiB and at most 4 GiB.
+/// What the host keeps for itself (the OS, the runners' listeners, runyard) when the setting
+/// `memory-reserve` is auto: an eighth of its memory, at least 1 GiB and at most 4 GiB.
 pub fn reserve(total: u64) -> u64 {
-    (total / 8).clamp(GIB, 4 * GIB)
+    (total / 8).clamp(RESERVE_MIN, 4 * GIB)
+}
+
+/// The reserve of this host: the setting `memory-reserve`, never less than [`RESERVE_MIN`], or
+/// [`reserve`] when it is auto.
+pub fn reserve_of(total: u64, t: &Tuning) -> u64 {
+    t.reserve
+        .map_or_else(|| reserve(total), |r| r.max(RESERVE_MIN))
+}
+
+/// The jobs' budget: the host's memory less its reserve.
+pub fn budget_of(total: u64, t: &Tuning) -> u64 {
+    total - reserve_of(total, t).min(total)
+}
+
+/// `max-concurrent-jobs = auto` counts one job for each this much of the jobs' budget.
+pub const AUTO_JOB_MEMORY: u64 = 4 * GIB;
+
+/// `max-concurrent-jobs = auto`: as many jobs as the budget has [`AUTO_JOB_MEMORY`] for, not
+/// more than the host has CPUs, 1 at least and 16 at most. With the host's memory or its CPUs
+/// not known (0): 2.
+pub fn auto_seats(total: u64, cpus: u32, t: &Tuning) -> u32 {
+    if total == 0 || cpus == 0 {
+        return 2;
+    }
+    let by_memory = u32::try_from(budget_of(total, t) / AUTO_JOB_MEMORY).unwrap_or(u32::MAX);
+    by_memory.min(cpus).clamp(1, 16)
 }
 
 /// What runyard's own services (runyard-system.slice) are given room for in runyard.slice, beside
-/// the jobs' budget.
+/// the jobs' budget. What runyard itself needs, whatever the host: not a setting.
 pub const SYSTEM_ROOM: u64 = 512 * MIB;
+
+/// What stays outside runyard.slice at least, for the OS, sshd and systemd. The floor that keeps
+/// the host reachable whatever is set: not a setting.
+pub const OS_ROOM: u64 = 512 * MIB;
+
+/// The least a host's reserve may be set to: [`SYSTEM_ROOM`] and [`OS_ROOM`].
+pub const RESERVE_MIN: u64 = SYSTEM_ROOM + OS_ROOM;
 
 /// The limits of runyard.slice, which holds every runner and runyard's own services, so that
 /// the host stays up whatever the jobs do and whatever runyard-master decides: MemoryMax, the
 /// jobs' budget and [`SYSTEM_ROOM`], and never more than the host's memory less
-/// [`SYSTEM_ROOM`]; MemorySwapMax, a quarter of the budget (each job's share has a quarter of it
-/// in swap). The rest of the memory (the reserve less [`SYSTEM_ROOM`], 512 MiB at least) stays for
-/// the OS, sshd and systemd: when the runners together reach the limit, the kernel reclaims and
-/// then ends a job in runyard.slice (each job is one OOM group), never anything outside it.
-/// None: the host's memory is not known.
-pub fn slice_limits(total: u64) -> Option<(u64, u64)> {
+/// [`OS_ROOM`]; MemorySwapMax, what the jobs together may put in swap: a quarter of the budget
+/// (each job's share has a quarter of it in swap), or with the setting `swap-per-job` that much
+/// for each of the `seats`, the budget at most. The rest of the memory (the reserve less
+/// [`SYSTEM_ROOM`], [`OS_ROOM`] at least) stays for the OS, sshd and systemd: when the runners
+/// together reach the limit, the kernel reclaims and then ends a job in runyard.slice (each job
+/// is one OOM group), never anything outside it. None: the host's memory is not known.
+pub fn slice_limits(total: u64, seats: Option<u32>, t: &Tuning) -> Option<(u64, u64)> {
     if total == 0 {
         return None;
     }
-    let budget = total - reserve(total).min(total);
+    let budget = budget_of(total, t);
     let max = budget
         .saturating_add(SYSTEM_ROOM)
-        .min(total.saturating_sub(SYSTEM_ROOM));
-    Some((max, budget / 4))
+        .min(total.saturating_sub(OS_ROOM));
+    let swap = match (t.swap_per_job, seats.filter(|n| *n > 0)) {
+        (Some(per), Some(n)) => per.saturating_mul(u64::from(n)).min(budget),
+        _ => budget / 4,
+    };
+    Some((max, swap))
 }
 
 /// The properties of runyard.slice for [`slice_limits`] (systemd's own when not known).
-pub fn slice_properties(total: u64) -> Vec<String> {
-    match slice_limits(total) {
+pub fn slice_properties(total: u64, seats: Option<u32>, t: &Tuning) -> Vec<String> {
+    match slice_limits(total, seats, t) {
         Some((max, swap)) => vec![format!("MemoryMax={max}"), format!("MemorySwapMax={swap}")],
         None => vec!["MemoryMax=infinity".into(), "MemorySwapMax=infinity".into()],
     }
@@ -94,13 +134,19 @@ pub struct Share {
     pub memory: Option<u64>,
     /// The jobs' budget, host memory - reserve: what one job may grow to (MemoryMax).
     pub budget: Option<u64>,
+    /// What the job may put in swap (MemorySwapMax): a quarter of its share, or the setting
+    /// `swap-per-job`. None with no share.
+    pub swap: Option<u64>,
+    /// With memory not divided (`memory-per-job off`), what one runner may use at most: the
+    /// host's memory less its reserve. None: the host's memory is not known.
+    pub ceiling: Option<u64>,
 }
 
 /// The share of one seat. `seats` is None when the host does not limit its jobs (then there
 /// is nothing to divide by, and `auto` gives no limit).
-pub fn compute(mem: Memory, total: u64, seats: Option<u32>) -> Share {
+pub fn compute(mem: Memory, total: u64, seats: Option<u32>, t: &Tuning) -> Share {
     let seats = seats.filter(|n| *n > 0);
-    let budget = (total > 0).then(|| total - reserve(total).min(total));
+    let budget = (total > 0).then(|| budget_of(total, t));
     let memory = match mem {
         Memory::Off => None,
         Memory::Fixed(b) => Some(b),
@@ -108,27 +154,32 @@ pub fn compute(mem: Memory, total: u64, seats: Option<u32>) -> Share {
     };
     Share {
         budget: memory.and(budget).map(|b| b.max(memory.unwrap_or(0))),
+        swap: memory.map(|m| t.swap_per_job.unwrap_or(m / 4)),
+        ceiling: budget.filter(|b| *b > 0),
         memory,
     }
 }
 
 /// The properties `systemctl set-property` gets for a share, with the memory.high the job starts
 /// with (from [`highs`]). The share is protected (MemoryLow), the job may grow to the budget
-/// (MemoryMax), and a quarter of its share may go to swap: beyond that the kernel reclaims its
-/// page cache instead of moving it to swap, which slows a job far more. Without a share, the
-/// values of the unit file, so that a limit given earlier does not stay.
+/// (MemoryMax), and a quarter of its share may go to swap ([`Share::swap`]): beyond that the
+/// kernel reclaims its page cache instead of moving it to swap, which slows a job far more.
+/// Without a share, no division: the runner may use what the host does not keep for itself
+/// ([`Share::ceiling`]; 85 % of the host, the unit file's value, when its memory is not known),
+/// so that a limit given earlier does not stay.
 pub fn properties(s: &Share, high: Option<u64>) -> Vec<String> {
     match (s.memory, s.budget) {
         (Some(b), Some(max)) => vec![
             format!("MemoryLow={b}"),
             format!("MemoryHigh={}", high.unwrap_or(max).clamp(b.min(max), max)),
             format!("MemoryMax={max}"),
-            format!("MemorySwapMax={}", b / 4),
+            format!("MemorySwapMax={}", s.swap.unwrap_or(b / 4)),
         ],
         _ => vec![
             "MemoryLow=0".to_string(),
             "MemoryHigh=infinity".to_string(),
-            "MemoryMax=85%".to_string(),
+            s.ceiling
+                .map_or_else(|| "MemoryMax=85%".to_string(), |c| format!("MemoryMax={c}")),
             "MemorySwapMax=infinity".to_string(),
         ],
     }
@@ -142,7 +193,13 @@ pub fn describe(s: &Share) -> String {
             b as f64 / GIB as f64,
             max as f64 / GIB as f64
         ),
-        _ => "memory not divided (at most 85 % of the host); CPU and disk I/O shared evenly when jobs compete".to_string(),
+        _ => format!(
+            "memory not divided ({}); CPU and disk I/O shared evenly when jobs compete",
+            s.ceiling.map_or_else(
+                || "at most 85 % of the host".to_string(),
+                |c| format!("at most {:.1} GiB for a runner", c as f64 / GIB as f64)
+            )
+        ),
     }
 }
 
@@ -286,12 +343,6 @@ pub fn short(budget: u64, used: u64) -> bool {
     budget.saturating_sub(used) < (budget / 32).max(256 * MIB)
 }
 
-/// After this many seconds of high memory pressure M4 may stop a job.
-pub const STALL_SECS: f64 = 30.0;
-/// The share of time (percent, PSI "full avg10") all tasks of the jobs wait for memory that counts
-/// as high pressure.
-pub const PRESSURE: f64 = 10.0;
-
 /// An idle runner to give its seat up because the online runners need more than the budget
 /// ([`committed`]), as when a job is known to grow far beyond its share: the one that uses least.
 /// A runner with a job never gives its seat up here, nor one in `handing` (GitHub may be handing
@@ -317,14 +368,15 @@ pub fn starved(j: &Job, share: u64) -> bool {
     j.busy && j.waiting && j.current <= share
 }
 
-/// M4, the last resort: the job to stop, if for [`STALL_SECS`] a job within its share has waited
+/// M4, the last resort: the job to stop, if for `after` seconds
+/// ([`Tuning::memory_stop_after`]) a job within its share has waited
 /// for memory ([`starved`]; the caller counts the time) while another runs beyond its share, and
 /// the jobs' budget is nearly used up (`short`: the kernel would otherwise kill for lack of
 /// memory, and take the whole job, its log too). The one furthest beyond its share. Never a job
 /// within its share, never an idle runner, and nothing when no other job waits or memory is
 /// left: then M3 only slows.
-pub fn victim(jobs: &[Job], share: u64, stalled_for: f64, short: bool) -> Option<&Job> {
-    if !short || stalled_for < STALL_SECS || !jobs.iter().any(|j| starved(j, share)) {
+pub fn victim(jobs: &[Job], share: u64, stalled_for: f64, short: bool, after: f64) -> Option<&Job> {
+    if !short || stalled_for < after || !jobs.iter().any(|j| starved(j, share)) {
         return None;
     }
     jobs.iter()
@@ -345,6 +397,10 @@ pub fn parse_pressure(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn d() -> Tuning {
+        Tuning::default()
+    }
 
     #[test]
     fn setting_parses() {
@@ -369,26 +425,26 @@ mod tests {
     #[test]
     fn memory_is_divided_by_the_job_slots_after_the_reserve() {
         // 20 GiB, 3 seats: reserve 2.5 GiB, 17.5 / 3
-        let s = compute(Memory::Auto, 20 * GIB, Some(3));
+        let s = compute(Memory::Auto, 20 * GIB, Some(3), &d());
         assert_eq!(s.memory, Some((20 * GIB - 20 * GIB / 8) / 3));
         // the reserve is at least 1 GiB and at most 4 GiB
         assert_eq!(reserve(4 * GIB), GIB);
         assert_eq!(reserve(64 * GIB), 4 * GIB);
         // the shares never add up to more than the host has
         for (total, n) in [(GIB, 16), (4 * GIB, 1), (256 * GIB, 7)] {
-            let s = compute(Memory::Auto, total, Some(n));
+            let s = compute(Memory::Auto, total, Some(n), &d());
             assert!(s.memory.unwrap_or(u64::MAX) * u64::from(n) <= total);
         }
         // no limit on the jobs, or memory unknown: nothing to divide
-        assert_eq!(compute(Memory::Auto, 20 * GIB, None).memory, None);
-        assert_eq!(compute(Memory::Auto, 20 * GIB, Some(0)).memory, None);
-        assert_eq!(compute(Memory::Auto, 0, Some(2)).memory, None);
+        assert_eq!(compute(Memory::Auto, 20 * GIB, None, &d()).memory, None);
+        assert_eq!(compute(Memory::Auto, 20 * GIB, Some(0), &d()).memory, None);
+        assert_eq!(compute(Memory::Auto, 0, Some(2), &d()).memory, None);
         // a fixed size is taken as it is; off divides nothing
         assert_eq!(
-            compute(Memory::Fixed(8 * GIB), 20 * GIB, Some(3)).memory,
+            compute(Memory::Fixed(8 * GIB), 20 * GIB, Some(3), &d()).memory,
             Some(8 * GIB)
         );
-        assert_eq!(compute(Memory::Off, 20 * GIB, Some(3)).memory, None);
+        assert_eq!(compute(Memory::Off, 20 * GIB, Some(3), &d()).memory, None);
     }
 
     #[test]
@@ -396,6 +452,8 @@ mod tests {
         let s = Share {
             memory: Some(5 * GIB),
             budget: Some(15 * GIB),
+            swap: Some(5 * GIB / 4),
+            ceiling: Some(15 * GIB),
         };
         assert_eq!(
             properties(&s, Some(9 * GIB)),
@@ -413,7 +471,9 @@ mod tests {
             properties(
                 &Share {
                     memory: None,
-                    budget: None
+                    budget: None,
+                    swap: None,
+                    ceiling: None,
                 },
                 None
             ),
@@ -424,6 +484,94 @@ mod tests {
                 "MemorySwapMax=infinity"
             ]
         );
+        // not divided, the host's memory known: a runner may use what the host does not keep
+        let off = compute(Memory::Off, 20 * GIB, Some(3), &d());
+        assert_eq!(
+            properties(&off, None),
+            [
+                "MemoryLow=0".to_string(),
+                "MemoryHigh=infinity".to_string(),
+                format!("MemoryMax={}", 20 * GIB - 20 * GIB / 8),
+                "MemorySwapMax=infinity".to_string()
+            ]
+        );
+        assert!(describe(&off).contains("at most 17.5 GiB for a runner"));
+    }
+
+    #[test]
+    fn the_automatic_number_of_jobs_follows_memory_and_cpus() {
+        // 20 GiB, 8 CPUs: a budget of 17.5 GiB has room for 4 jobs of 4 GiB
+        assert_eq!(auto_seats(20 * GIB, 8, &d()), 4);
+        // fewer CPUs than that: one job each
+        assert_eq!(auto_seats(20 * GIB, 2, &d()), 2);
+        // a small host still runs one job, a large one at most 16
+        assert_eq!(auto_seats(4 * GIB, 4, &d()), 1);
+        assert_eq!(auto_seats(512 * GIB, 128, &d()), 16);
+        // a larger reserve leaves room for fewer
+        let t = Tuning {
+            reserve: Some(8 * GIB),
+            ..Tuning::default()
+        };
+        assert_eq!(auto_seats(20 * GIB, 8, &t), 3);
+        // not known: what every host had before
+        assert_eq!(auto_seats(0, 8, &d()), 2);
+        assert_eq!(auto_seats(20 * GIB, 0, &d()), 2);
+    }
+
+    #[test]
+    fn the_hosts_reserve_and_swap_follow_its_settings() {
+        // memory-reserve 6G on 64 GiB: a budget of 58 GiB instead of 60
+        let t = Tuning {
+            reserve: Some(6 * GIB),
+            swap_per_job: Some(GIB),
+            ..Tuning::default()
+        };
+        let s = compute(Memory::Auto, 64 * GIB, Some(4), &t);
+        assert_eq!(s.budget, Some(58 * GIB));
+        assert_eq!(s.memory, Some(58 * GIB / 4));
+        assert_eq!(s.swap, Some(GIB));
+        assert!(properties(&s, None).contains(&format!("MemorySwapMax={GIB}")));
+        // runyard.slice: the budget and runyard's room; swap for each seat
+        assert_eq!(
+            slice_limits(64 * GIB, Some(4), &t),
+            Some((58 * GIB + SYSTEM_ROOM, 4 * GIB))
+        );
+        // without a limit on the jobs there is nothing to multiply by
+        assert_eq!(
+            slice_limits(64 * GIB, None, &t).map(|(_, swap)| swap),
+            Some(58 * GIB / 4)
+        );
+        // no swap for the jobs
+        let none = Tuning {
+            swap_per_job: Some(0),
+            ..Tuning::default()
+        };
+        assert_eq!(
+            compute(Memory::Auto, 20 * GIB, Some(2), &none).swap,
+            Some(0)
+        );
+        assert_eq!(
+            slice_limits(20 * GIB, Some(2), &none).map(|(_, swap)| swap),
+            Some(0)
+        );
+        // a reserve below the floor is not taken, however it came to be in the file, and one
+        // larger than the host leaves no budget rather than a wrong one
+        let low = Tuning {
+            reserve: Some(1),
+            ..Tuning::default()
+        };
+        assert_eq!(reserve_of(8 * GIB, &low), RESERVE_MIN);
+        let huge = Tuning {
+            reserve: Some(100 * GIB),
+            ..Tuning::default()
+        };
+        assert_eq!(budget_of(8 * GIB, &huge), 0);
+        for total in [GIB, 2 * GIB, 8 * GIB, 64 * GIB] {
+            for t in [&t, &low, &huge, &none] {
+                let (max, _) = slice_limits(total, Some(3), t).unwrap();
+                assert!(total - max >= OS_ROOM, "{total}: {max}");
+            }
+        }
     }
 
     fn job(unit: &str, current: u64, high: u64) -> Job {
@@ -468,7 +616,7 @@ mod tests {
             h.iter().all(|(u, v)| u != "studies" || *v >= 6_000_000_000),
             "{h:?}"
         );
-        assert_eq!(victim(&jobs, share, 600.0, true), None);
+        assert_eq!(victim(&jobs, share, 600.0, true, 30.0), None);
     }
 
     #[test]
@@ -548,24 +696,25 @@ mod tests {
             64 * GIB,
             512 * GIB,
         ] {
-            let (max, swap) = slice_limits(total).unwrap();
+            let (max, swap) = slice_limits(total, None, &d()).unwrap();
             let budget = total - reserve(total);
             // every job may still reach the budget, and runyard's services have room beside it
             assert!(max >= budget.min(total - SYSTEM_ROOM), "{total}");
             // the OS, sshd and systemd keep 512 MiB at least, outside runyard.slice
             assert!(total - max >= SYSTEM_ROOM, "{total}: {max}");
+            assert!(total - max >= OS_ROOM, "{total}: {max}");
             assert_eq!(swap, budget / 4);
         }
         // 20 GiB: a budget of 17.5 GiB, runyard.slice at most 18 GiB, 2 GiB left to the host
         assert_eq!(
-            slice_properties(20 * GIB),
+            slice_properties(20 * GIB, None, &d()),
             [
                 format!("MemoryMax={}", 18 * GIB),
                 format!("MemorySwapMax={}", 35 * GIB / 8)
             ]
         );
-        assert_eq!(slice_limits(0), None);
-        assert_eq!(slice_properties(0)[0], "MemoryMax=infinity");
+        assert_eq!(slice_limits(0, None, &d()), None);
+        assert_eq!(slice_properties(0, None, &d())[0], "MemoryMax=infinity");
     }
 
     #[test]
@@ -626,27 +775,27 @@ mod tests {
             waiting("b", 3 * GIB, 0),
             job("c", 7 * GIB, 0),
         ];
-        assert_eq!(victim(&jobs, 5 * GIB, 5.0, true), None);
+        assert_eq!(victim(&jobs, 5 * GIB, 5.0, true, 30.0), None);
         assert_eq!(
-            victim(&jobs, 5 * GIB, 31.0, true).map(|j| j.unit.as_str()),
+            victim(&jobs, 5 * GIB, 31.0, true, 30.0).map(|j| j.unit.as_str()),
             Some("a")
         );
         // nobody within the share suffers: nobody is stopped
         let over = [job("a", 9 * GIB, 0), job("c", 7 * GIB, 0)];
-        assert_eq!(victim(&over, 5 * GIB, 60.0, true), None);
+        assert_eq!(victim(&over, 5 * GIB, 60.0, true, 30.0), None);
         // all within the share: nobody
         assert_eq!(
-            victim(&[waiting("b", 3 * GIB, 0)], 5 * GIB, 60.0, true),
+            victim(&[waiting("b", 3 * GIB, 0)], 5 * GIB, 60.0, true, 30.0),
             None
         );
         // memory is left in the budget: M3 slows, nobody is stopped
-        assert_eq!(victim(&jobs, 5 * GIB, 31.0, false), None);
+        assert_eq!(victim(&jobs, 5 * GIB, 31.0, false, 30.0), None);
         // the job within its share does not wait: nobody (a job slowed by its own limit)
         let calm = [job("a", 9 * GIB, 0), job("b", 3 * GIB, 0)];
-        assert_eq!(victim(&calm, 5 * GIB, 60.0, true), None);
+        assert_eq!(victim(&calm, 5 * GIB, 60.0, true, 30.0), None);
         // an idle runner is neither stopped nor a reason to stop
         let idle_only = [job("a", 9 * GIB, 0), idle("b", GIB, 0)];
-        assert_eq!(victim(&idle_only, 5 * GIB, 60.0, true), None);
+        assert_eq!(victim(&idle_only, 5 * GIB, 60.0, true, 30.0), None);
     }
 
     #[test]

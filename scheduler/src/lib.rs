@@ -30,6 +30,7 @@
 //! - [`threads`]: how many threads a job's tools use by default.
 //! - [`sim`]: a simulator of one host, to compare policies on the same workload and to check
 //!   invariants over whole runs.
+//! - [`tuning`]: the values of these decisions that a host may set.
 
 pub mod cpu;
 pub mod disk;
@@ -40,5 +41,6 @@ pub mod memory;
 pub mod seats;
 pub mod sim;
 pub mod threads;
+pub mod tuning;
 
 pub use seats::Need;
