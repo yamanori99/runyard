@@ -150,6 +150,24 @@ fn recorded(p: &Paths, unit: &str) -> bool {
         .is_some_and(|inst| p.records.join(format!("{inst}.unit")).is_file())
 }
 
+/// Forget what the seats keep about runners with no record on the host (removed). The removal
+/// forgets them itself; this catches a file a role wrote about the runner after that (a look or
+/// a decision taken just before the removal), which held the free seat or showed in doctor.
+pub fn forget_removed(d: &Path, p: &Paths) {
+    let Ok(rd) = fs::read_dir(d) else { return };
+    let units: std::collections::BTreeSet<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let u = n[n.find(crate::runner_names::UNIT_PREFIX)?..].to_string();
+            crate::instance::valid_unit(&u).then_some(u)
+        })
+        .collect();
+    for u in units.iter().filter(|u| !recorded(p, u)) {
+        forget(d, u);
+    }
+}
+
 /// Is a unit of this LoadState one that `systemctl start` can start?
 fn startable(load_state: &str) -> bool {
     load_state == "loaded"
@@ -640,5 +658,43 @@ mod tests {
         assert_eq!(left.len(), 8, "{left:?}");
         assert!(left.iter().all(|n| n.ends_with(stays)), "{left:?}");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_seats_of_runners_without_a_record_are_forgotten() {
+        let root = std::env::temp_dir().join(format!("runyard-removed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let p = Paths::under(&root);
+        let d = root.join("seats");
+        fs::create_dir_all(&d).unwrap();
+        fs::create_dir_all(&p.records).unwrap();
+        fs::write(p.records.join("acme.app.1.unit"), "x\n").unwrap();
+        let (kept, gone) = (
+            "runyard-runner@acme.app.1.service",
+            "runyard-runner@acme.old.1.service",
+        );
+        for u in [kept, gone] {
+            for prefix in ["wait.", "queue.", "name."] {
+                fs::write(d.join(format!("{prefix}{u}")), "1.0\n").unwrap();
+            }
+        }
+        fs::write(d.join("observation.json"), "{}").unwrap();
+        forget_removed(&d, &p);
+        let mut left: Vec<String> = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                format!("name.{kept}"),
+                "observation.json".to_string(),
+                format!("queue.{kept}"),
+                format!("wait.{kept}"),
+            ]
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }
