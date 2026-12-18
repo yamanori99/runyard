@@ -26,7 +26,7 @@ pub fn disk(paths: &[&str], out: &mut dyn Out) -> Result<(), String> {
         match free_mib(path) {
             None => bad.push(format!("could not read the free space of {p}")),
             Some(m) if m < min => bad.push(format!(
-                "only {m} MiB free on the filesystem of {p}; the update needs {min} MiB. Free space first (sudo systemctl start runyard-cleanup.service; sudo journalctl --vacuum-size=200M)"
+                "only {m} MiB free on the filesystem of {p}; the update needs {min} MiB. Free space first (sudo runyard host cleanup; sudo journalctl --vacuum-size=200M)"
             )),
             Some(_) => {}
         }

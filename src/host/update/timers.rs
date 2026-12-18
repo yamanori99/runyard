@@ -162,10 +162,23 @@ pub fn clock() -> i32 {
 
 // ---- cleanup --------------------------------------------------------------------------------
 
-/// Daily: trim old runner diagnostic logs (_diag), the journal and the apt cache, and log free
-/// space per instance. Job state is already removed by the hooks after every job.
-pub fn cleanup() -> i32 {
+/// Daily: trim old runner diagnostic logs (_diag) and the apt cache, and log free space per
+/// instance. Job state is already removed by the hooks after every job. The host's journal is
+/// not runyard's to trim (before 0.23 it was cut to 30 days here): journald keeps it within its
+/// own limits (SystemMaxUse).
+///
+/// `when_due` (runyard-cleanup.timer, every 15 minutes): only in the quarter of an hour that
+/// starts where this host starts in its maintenance window ([`cleanup_due`]), so once a day and
+/// in the host's quiet time. Without it (`sudo runyard host cleanup`): now.
+pub fn cleanup(when_due: bool) -> i32 {
     let p = Paths::get();
+    if when_due {
+        let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+        let host = crate::host::update::osupdate::host();
+        if !cleanup_due(&conf, &host, crate::host::update::osupdate::epoch_now()) {
+            return 0;
+        }
+    }
     let mut out = Prefixed("runyard[cleanup]: ");
     let Ok(root) = crate::host::runner::instances::runner_root(&p) else {
         out.line("STOP: cannot read the config file");
@@ -194,9 +207,6 @@ pub fn cleanup() -> i32 {
             ));
         }
     }
-    if !sys::capture("journalctl", &["--vacuum-time=30d"]).ok {
-        out.line("journal vacuum failed");
-    }
     // Not fatal: apt may be locked by unattended-upgrades at this hour.
     if !sys::capture("apt-get", &["-o", "DPkg::Lock::Timeout=300", "clean"]).ok {
         out.line("apt-get clean failed (apt busy?); skipped");
@@ -206,9 +216,62 @@ pub fn cleanup() -> i32 {
     0
 }
 
+/// How often runyard-cleanup.timer asks (seconds): the cleanup runs at the one of its ticks
+/// that falls in the first quarter of an hour of the host's time.
+const CLEANUP_SLOT: i64 = 15 * 60;
+
+/// Is `now` (Unix seconds) within [`CLEANUP_SLOT`] after this host's start in its maintenance
+/// window? Every day, whatever `maintenance-days` says: the cleanup is light and drains nothing,
+/// and logs should not pile up for a week. Settings that do not read: the default window.
+pub fn cleanup_due(conf: &sys::Conf, host: &str, now: i64) -> bool {
+    use crate::host::update::osupdate;
+    let (start_min, offset_min) = match osupdate::plan(conf, host) {
+        Ok(pl) => (pl.start_min, pl.offset_min),
+        Err(_) => (
+            osupdate::parse_window(osupdate::DEFAULT_WINDOW).map_or(0, |(start, _)| start),
+            0,
+        ),
+    };
+    let mine = ((start_min + offset_min) * 60).rem_euclid(86400);
+    (now.rem_euclid(86400) - mine).rem_euclid(86400) < CLEANUP_SLOT
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cleanup_runs_once_a_day_where_the_host_starts_in_its_window() {
+        let at = |h: i64, m: i64| 20_000 * 86400 + h * 3600 + m * 60;
+        // the default window 18:00-21:00, a host that starts 20 minutes in
+        let conf = sys::Conf::parse("RUNYARD_MAINTENANCE_OFFSET=20\n");
+        let due: Vec<i64> = (0..96)
+            .map(|q| q * 15 + 5)
+            .filter(|m| cleanup_due(&conf, "node", at(0, *m)))
+            .collect();
+        // of the timer's 96 ticks of a day (5 minutes past each quarter), exactly one: 18:20
+        assert_eq!(due, [18 * 60 + 20]);
+        assert!(cleanup_due(&conf, "node", at(18, 20)));
+        assert!(cleanup_due(&conf, "node", at(18, 34)));
+        assert!(!cleanup_due(&conf, "node", at(18, 35)));
+        assert!(!cleanup_due(&conf, "node", at(18, 19)));
+        // a window that the host declares, past midnight; on any day of the week
+        let late = sys::Conf::parse(
+            "RUNYARD_MAINTENANCE_WINDOW=23:50-02:00\nRUNYARD_MAINTENANCE_OFFSET=0\nRUNYARD_MAINTENANCE_DAYS=sat\n",
+        );
+        for day in 0..7 {
+            assert!(cleanup_due(&late, "node", at(23, 55) + day * 86400));
+            assert!(cleanup_due(&late, "node", at(0, 4) + day * 86400));
+            assert!(!cleanup_due(&late, "node", at(0, 5) + day * 86400));
+        }
+        // OS maintenance off: the cleanup still has its time
+        let off = sys::Conf::parse("RUNYARD_OS_UPDATE=off\nRUNYARD_MAINTENANCE_OFFSET=0\n");
+        assert!(cleanup_due(&off, "node", at(18, 5)));
+        // a window that does not read: the default one, so the cleanup is not lost
+        let bad = sys::Conf::parse("RUNYARD_MAINTENANCE_WINDOW=soon\n");
+        assert!(cleanup_due(&bad, "node", at(18, 5)));
+        assert!(!cleanup_due(&bad, "node", at(12, 5)));
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("runyard-timers-{name}-{}", std::process::id()));

@@ -37,6 +37,74 @@ const RESOLVED: &str = "/etc/systemd/resolved.conf.d/runyard.conf";
 /// The file of the template's drop-in that puts the runners in their namespaces.
 pub const DROPIN: &str = "isolated.conf";
 
+/// Why the runners' network cannot be used on this host: an interface other than runyard's own
+/// has an address in it, or a route other than the bridge's leads into it (`ip -j addr show`,
+/// `ip -j route show`). With the bridge up, the host itself would lose its way to those
+/// addresses, and jobs would reach the bridge instead of them. None: nothing in the way.
+pub fn clash(addr_json: &str, route_json: &str) -> Option<String> {
+    let ours = ipnet::Ipv4Net::new(GATEWAY, PREFIX).ok()?.trunc();
+    let own = |dev: &str| dev == BRIDGE || dev.starts_with("ryv");
+    let overlaps = |n: &ipnet::Ipv4Net| n.contains(&ours.network()) || ours.contains(&n.network());
+    let why = |what: String| {
+        format!(
+            "job-network isolated gives the runners addresses in {ours}, and {what}. That range is fixed in this version, so isolated cannot be used on this network: set job-network to shared for this host"
+        )
+    };
+    let v: serde_json::Value = serde_json::from_str(addr_json).unwrap_or_default();
+    for i in v.as_array().into_iter().flatten() {
+        let dev = i.get("ifname").and_then(|n| n.as_str()).unwrap_or("");
+        if own(dev) {
+            continue;
+        }
+        for a in i
+            .get("addr_info")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let net = a
+                .get("local")
+                .and_then(|l| l.as_str())
+                .and_then(|l| l.parse::<Ipv4Addr>().ok())
+                .zip(
+                    a.get("prefixlen")
+                        .and_then(|p| p.as_u64())
+                        .and_then(|p| u8::try_from(p).ok()),
+                )
+                .and_then(|(ip, p)| ipnet::Ipv4Net::new(ip, p).ok());
+            if let Some(n) = net.filter(|n| overlaps(&n.trunc())) {
+                return Some(why(format!(
+                    "this host's interface {dev} has {n} in the same range"
+                )));
+            }
+        }
+    }
+    let v: serde_json::Value = serde_json::from_str(route_json).unwrap_or_default();
+    for r in v.as_array().into_iter().flatten() {
+        let dev = r.get("dev").and_then(|n| n.as_str()).unwrap_or("");
+        let dst = r.get("dst").and_then(|d| d.as_str()).unwrap_or("");
+        if own(dev) || dst == "default" {
+            continue;
+        }
+        let net = dst.parse::<ipnet::Ipv4Net>().ok().or_else(|| {
+            dst.parse::<Ipv4Addr>()
+                .ok()
+                .and_then(|ip| ipnet::Ipv4Net::new(ip, 32).ok())
+        });
+        if let Some(n) = net.filter(|n| overlaps(&n.trunc())) {
+            return Some(why(format!(
+                "this host has a route to {n} in the same range{}",
+                if dev.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (through {dev})")
+                }
+            )));
+        }
+    }
+    None
+}
+
 pub fn dir() -> PathBuf {
     crate::host::test_env("RUNYARD_NETNS_DIR")
         .map(PathBuf::from)
@@ -626,6 +694,72 @@ pub fn parse_refused(json: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_runners_range_must_not_be_one_the_host_uses_or_reaches() {
+        // the addresses are made from the gateway's, so that no site's own appears here
+        let [a, b, c, _] = GATEWAY.octets();
+        let ours = format!("{a}.{b}.{c}.0/{PREFIX}");
+        // a host on another network, with the bridge and a runner's link up: nothing in the way
+        let addrs = format!(
+            r#"[
+            {{"ifname":"lo","addr_info":[{{"local":"127.0.0.1","prefixlen":8,"scope":"host"}}]}},
+            {{"ifname":"eth0","addr_info":[{{"local":"192.0.2.10","prefixlen":24,"scope":"global"}},
+                                          {{"local":"2001:db8::10","prefixlen":64,"scope":"global"}}]}},
+            {{"ifname":"ry0","addr_info":[{{"local":"{GATEWAY}","prefixlen":{PREFIX},"scope":"global"}}]}},
+            {{"ifname":"ryv3","addr_info":[]}}
+        ]"#
+        );
+        let routes = format!(
+            r#"[
+            {{"dst":"default","gateway":"192.0.2.1","dev":"eth0"}},
+            {{"dst":"192.0.2.0/24","dev":"eth0"}},
+            {{"dst":"{ours}","dev":"ry0"}}
+        ]"#
+        );
+        assert_eq!(clash(&addrs, &routes), None);
+        assert_eq!(clash("", ""), None);
+        // the host's own interface is in the range, or in a wider one that holds it
+        for (local, prefix) in [
+            (format!("{a}.{b}.{c}.50"), 24),
+            (format!("{a}.{b}.{c}.200"), 25),
+            (format!("{a}.200.0.5"), 8),
+        ] {
+            let json = format!(
+                r#"[{{"ifname":"eth0","addr_info":[{{"local":"{local}","prefixlen":{prefix},"scope":"global"}}]}}]"#
+            );
+            let e = clash(&json, "[]").unwrap_or_default();
+            assert!(
+                e.contains(&format!(
+                    "interface eth0 has {local}/{prefix} in the same range"
+                )) && e.contains(&ours)
+                    && e.contains("set job-network to shared"),
+                "{e}"
+            );
+        }
+        // a neighbouring range is not in the way
+        let near = format!(
+            r#"[{{"ifname":"eth0","addr_info":[{{"local":"{a}.{b}.{}.5","prefixlen":24,"scope":"global"}}]}}]"#,
+            c + 1
+        );
+        assert_eq!(clash(&near, "[]"), None);
+        // a route into the range that is not the bridge's (a VPN, a static route), also to one
+        // address of it
+        for dst in [
+            format!("{a}.{b}.0.0/16"),
+            format!("{a}.{b}.{c}.64/26"),
+            format!("{a}.{b}.{c}.9"),
+        ] {
+            let r = format!(
+                r#"[{{"dst":"default","gateway":"192.0.2.1","dev":"eth0"}},{{"dst":"{dst}","gateway":"192.0.2.254","dev":"tun0"}}]"#
+            );
+            let e = clash("[]", &r).unwrap_or_default();
+            assert!(
+                e.contains(&format!("has a route to {a}.{b}.")) && e.contains("(through tun0)"),
+                "{dst}: {e}"
+            );
+        }
+    }
 
     #[test]
     fn resolv_keeps_search_and_options() {

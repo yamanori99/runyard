@@ -10,7 +10,7 @@ runyard stops and removes only its own units, users, files and processes. But it
 
 - **Memory.** The jobs together may use the host's memory less the reserve described [below](#seats-and-resources). What else runs has the reserve, less 512 MiB that runyard's own services keep. Another program that needs more makes the kernel reclaim memory from everything. When memory runs out, the kernel may end that program rather than a job.
 - **Reboots.** OS maintenance waits for running jobs. It does not wait for people who are logged in, or for programs of their own. When an update needs a reboot, the host reboots in its window.
-- **The host's settings.** Each update of runyard sets the time zone and the hardware clock to UTC, and gives the root file system the free space of its LVM volume group. Each day, the journal is cut to its last 30 days and apt's cache is cleared.
+- **The host's settings.** Each update of runyard sets the time zone and the hardware clock to UTC, and gives the root file system the free space of its LVM volume group. Each day, apt's cache is cleared. The journal is left to journald's own limits.
 - **The network.** With `job-network = isolated`, the host forwards its runners' traffic. On a host that did not forward before, it forwards nothing else, apart from Docker's networks.
 
 ## Setting up a host
@@ -81,7 +81,7 @@ Timers also start these units, each for a moment:
 | `runyard-os-update` | every 15 minutes | starts the OS maintenance when it is due |
 | `runyard-runner-update` | hourly | looks for a new actions/runner |
 | `runyard-clock` | at boot and hourly | checks the clock against GitHub's, and sets it when network time does not |
-| `runyard-cleanup` | daily | removes what jobs left behind |
+| `runyard-cleanup` | daily, at the host's start in its maintenance window | removes old runner logs and apt's cache |
 
 With `job-network = isolated`, each runner's network is set up by `runyard-netns@`.
 

@@ -440,7 +440,7 @@ pub fn job_started() -> i32 {
         .unwrap_or_else(|| die("could not read free disk space. Not running"));
     if free < min {
         die(&format!(
-            "free disk space {free} GiB is below the minimum {min} GiB. Admin: run sudo systemctl start runyard-cleanup.service"
+            "free disk space {free} GiB is below the minimum {min} GiB. Admin: run sudo runyard host cleanup"
         ));
     }
     log(&format!("free disk space {free} GiB (minimum {min} GiB)"));
