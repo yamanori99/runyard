@@ -14,6 +14,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `doctor` keeps the count of memory cgroups removed but not yet freed, the kernel memory that cannot be reclaimed, the kernel's per-CPU memory and the entries of `/tmp` and `/var/tmp` in its hourly looks, and warns when one grew every day for 6 days.
 - `doctor` has a check `read tokens`. It warns when the host has no read token, or none for an owner whose repositories it serves, and says what follows: seats go by turns, and the host installs no new runyard by itself, because it cannot check a build's provenance. `runyard init` ends with `doctor`, so a new host says so at once.
 - `sync` stops, and changes nothing, when two declared hosts have the same `/etc/machine-id`: one was copied from the other's disk, with its SSH host keys and, if runyard was installed before, its runner registrations and read tokens.
+- `doctor`'s check `time` says why the clock is not synchronized, when the reason is a network that blocks NTS (TCP 4460): none of the NTS servers that Ubuntu sets answers, and chrony holds plain NTP servers back until an authenticated one does. It gives the command that lets chrony use plain servers (`authselectmode ignore`). runyard does not change this itself.
 - `sync` warns when a machine calls itself by another name than the declaration reaches it by. Its runners are named after the machine on GitHub.
 
 ### Changed
