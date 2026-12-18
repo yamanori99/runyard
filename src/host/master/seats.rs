@@ -128,14 +128,39 @@ pub fn waiters(d: &Path, states: &BTreeMap<String, String>) -> Vec<(String, f64)
         .collect()
 }
 
-/// Does the unit still exist? A runner on standby whose unit was removed is dropped.
+/// Can the unit still be started? A runner on standby whose unit was removed is dropped. A removed
+/// runner's unit is not "not-found": the template still stands, so systemd makes a unit of any
+/// name from it, without the runner's drop-in and so without a command to start ("bad-setting").
+/// Only a unit that loads as written counts.
 pub fn exists(d: &Path, unit: &str) -> bool {
     let o = sys::capture("systemctl", &["show", "-p", "LoadState", "--value", unit]);
-    let gone = o.ok && o.stdout.trim() == "not-found";
-    if gone {
-        let _ = fs::remove_file(d.join(format!("wait.{unit}")));
+    let gone = o.ok && !startable(o.stdout.trim());
+    // forgotten only when its runner is removed too: a recorded runner whose unit does not load
+    // for a moment (its drop-in is being written again) keeps its standby and is passed over
+    if gone && !recorded(&Paths::get(), unit) {
+        forget(d, unit);
     }
     !gone
+}
+
+/// Does this host have a runner record for the unit (written at installation, removed with it)?
+fn recorded(p: &Paths, unit: &str) -> bool {
+    unit.strip_prefix(crate::runner_names::UNIT_PREFIX)
+        .and_then(|r| r.strip_suffix(".service"))
+        .is_some_and(|inst| p.records.join(format!("{inst}.unit")).is_file())
+}
+
+/// Is a unit of this LoadState one that `systemctl start` can start?
+fn startable(load_state: &str) -> bool {
+    load_state == "loaded"
+}
+
+/// Everything the seats keep about `unit` (its runner is removed): the seat, the standby, the
+/// grant, the mark to go first, and the environment of its jobs.
+pub fn forget(d: &Path, unit: &str) {
+    for prefix in ["seat.", "wait.", "grant.", "first.", "env."] {
+        let _ = fs::remove_file(d.join(format!("{prefix}{unit}")));
+    }
 }
 
 /// Seats as the scheduler sees them (runyard_scheduler::seats).
@@ -572,5 +597,40 @@ mod tests {
                 "runyard-runner@o.b.1.service"
             ]
         );
+    }
+
+    #[test]
+    fn only_a_unit_that_loads_as_written_can_be_started() {
+        assert!(startable("loaded"));
+        // a removed runner: the template makes a unit of its name, with no command to start
+        assert!(!startable("bad-setting"));
+        assert!(!startable("not-found"));
+        assert!(!startable("masked"));
+        assert!(!startable("error"));
+    }
+
+    #[test]
+    fn a_removed_runner_leaves_nothing_in_the_seats() {
+        let d = std::env::temp_dir().join(format!("runyard-forget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (gone, stays) = (
+            "runyard-runner@acme.app.2.service",
+            "runyard-runner@acme.app.3.service",
+        );
+        for u in [gone, stays] {
+            for prefix in ["seat.", "wait.", "grant.", "first.", "env."] {
+                fs::write(d.join(format!("{prefix}{u}")), "1.0\n").unwrap();
+            }
+        }
+        forget(&d, gone);
+        let left: Vec<String> = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), 5, "{left:?}");
+        assert!(left.iter().all(|n| n.ends_with(stays)), "{left:?}");
+        let _ = fs::remove_dir_all(&d);
     }
 }
