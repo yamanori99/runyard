@@ -29,6 +29,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- A runner removed while it was on standby no longer takes the host's free seat. Its standby stayed behind, and runyard-master gave the free seat to it again and again, for two minutes each time, though its unit could no longer start: a host served one job fewer than its seats, and a queued job waited for minutes beside a free seat (seen after a repository was renamed in the declaration). The removal now clears what the seats keep about the runner, and runyard-master drops a standby whose unit cannot be started and has no runner record.
 - A host on a development build of the oldest version that a release takes over (for example 0.22.0-DEV when 0.23.0 takes over from 0.22.0) is taken over, as the sync on your machine already counted it; the host's own check had read it as older than that version and asked for a new installation.
 - `sync` stops, and changes nothing, when two declared hosts have the same machine name. Their runners would be named alike on GitHub (`<name>-<n>`), and registering one would take over the other's runners (registration uses `--replace`), for example on a host cloned from another's disk.
 - `sync --host <host>` compares that host's machine name with those of the other declared hosts too. It compared only the hosts it was about to change, so a sync of one host could still take over the runners of another with the same name.
