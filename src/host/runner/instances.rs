@@ -134,6 +134,12 @@ pub fn uninstall_unit(p: &Paths, root: &Path, inst: &str, out: &mut dyn crate::h
     let Some(u) = unit(p, root, inst) else {
         out.line(&format!("no service installed for {inst}"));
         let _ = fs::remove_file(rec);
+        // the unit was removed before (remove --unregister-later does that first): what the
+        // seats keep about it goes all the same
+        crate::host::master::seats::forget(
+            &crate::host::master::seats::dir(),
+            &crate::instance::unit_for(inst),
+        );
         return;
     };
     out.line(&format!("stopping and removing {u}"));

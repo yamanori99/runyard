@@ -50,6 +50,9 @@ pub enum Kind {
     Crontab,
     /// An entry of /dev/shm, by its owner and name (`owner name`).
     Shm,
+    /// A file of /run/runyard-seats about one runner (its seat, standby, grant, ...): its name
+    /// ends in the runner unit's name, after its kind (`wait.<unit>`).
+    SeatRecord,
 }
 
 impl Kind {
@@ -68,6 +71,7 @@ impl Kind {
             Kind::Linger => "lingering user",
             Kind::Crontab => "crontab",
             Kind::Shm => "shared memory",
+            Kind::SeatRecord => "seat file",
         }
     }
 }
@@ -152,7 +156,7 @@ pub fn ours(kind: Kind, name: &str) -> Option<Owner> {
         Kind::Link => name == "ry0" || name.starts_with("ryv"),
         Kind::NftTable => bare == "runyard",
         // everything in runyard's directories is runyard's
-        Kind::RunnerDir | Kind::Place => true,
+        Kind::RunnerDir | Kind::Place | Kind::SeatRecord => true,
         Kind::SystemPath => bare.starts_with("runyard"),
         Kind::Linger | Kind::Crontab => runner_user(name),
         Kind::Shm => name.split(' ').next().is_some_and(runner_user),
@@ -360,5 +364,25 @@ mod tests {
         let f = sort(&seen, &e);
         assert_eq!(f.len(), 3);
         assert!(f.iter().all(|f| f.class == Class::Unexpected));
+    }
+
+    #[test]
+    fn a_seat_record_of_a_runner_without_a_record_is_a_leftover() {
+        let (kept, gone) = (
+            "runyard-runner@acme.app.1.service",
+            "runyard-runner@acme.old.2.service",
+        );
+        let (kept, gone) = (format!("wait.{kept}"), format!("queue.{gone}"));
+        let mut e = Expected::default();
+        e.allow(Kind::SeatRecord, kept.clone());
+        let f = sort(
+            &host(&[(Kind::SeatRecord, &kept), (Kind::SeatRecord, &gone)]),
+            &e,
+        );
+        assert_eq!(
+            keys(&f),
+            vec![(Class::Unknown, format!("seat file {gone}"))]
+        );
+        assert!(f[0].why.contains("a leftover"), "{}", f[0].why);
     }
 }
