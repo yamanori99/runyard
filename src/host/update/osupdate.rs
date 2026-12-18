@@ -162,7 +162,7 @@ fn boot_id() -> String {
     })
 }
 
-fn host() -> String {
+pub fn host() -> String {
     crate::host::test_env("RUNYARD_TEST_HOSTNAME").unwrap_or_else(crate::host::hostname)
 }
 
