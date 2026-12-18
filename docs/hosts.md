@@ -93,7 +93,7 @@ The host decides what each job may use; a workflow asks for nothing and cannot t
 
 <p align="center"><a href="images/sharing.svg"><img src="images/sharing.svg" width="100%" alt="Seats held by runners of three repositories, memory shares with one job borrowing from the share of a runner without a job, CPU and disk I/O shared by weight, and the free disk space a host keeps"></a></p>
 
-- **Seats.** At most `max-concurrent-jobs` jobs run at once.
+- **Seats.** At most `max-concurrent-jobs` jobs run at once. Left at `auto`, the number follows the host's memory and CPUs.
   - Each repository has one runner per seat. Only a runner that holds a seat is online on GitHub. The others are on standby, with no process.
   - `runyard-master` gives a free seat to a repository whose jobs are waiting. This needs the host's read-only token. Without one, the runners take turns.
   - A runner with a job keeps its seat until the job ends.
@@ -103,8 +103,10 @@ The host decides what each job may use; a workflow asks for nothing and cannot t
   2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares. A runner without a job holds only what it uses.
   3. *Giving back.* When another job needs its share, a job beyond its share is slowed until it is back within it. It is not stopped.
   4. *Stopping.* A job is stopped only if memory is nearly used up and a job within its share keeps waiting for memory. Then the job furthest beyond its share is stopped, with the reason in its log. A job within its share is never stopped.
-- **CPU and disk I/O** are shared by equal weight, with no cap. A job alone may use the whole host. While two or more jobs keep waiting for CPU, no further job is started until they wait less. Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs. A value set in the workflow wins.
-- **Disk space.** Below `min-free-gib` free, no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
+
+  The reserve, the swap a job may use, how a job's size is expected from its past runs and when a job counts as waiting are settings of the host, each with a default and a range ([sync.md](sync.md#the-values-of-a-hosts-decisions)).
+- **CPU and disk I/O** are shared by equal weight, with no cap. A job alone may use the whole host. While two or more jobs keep waiting for CPU, no further job is started until they wait less (the settings `cpu-gate-*`). Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs. A value set in the workflow wins.
+- **Disk space.** Below `min-free-gib` free (`auto`: a tenth of the disk), no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
 
 What a runner costs in each state of the figure:
 

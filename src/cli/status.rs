@@ -358,7 +358,7 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             "host": hostname(host),
             "disk_free_bytes": space.map(|s| s.0),
             "disk_total_bytes": space.map(|s| s.1),
-            "min_free_gib": conf.min_free_gib(),
+            "min_free_gib": conf.min_free_gib(space.map(|s| s.1)),
             "maintenance": maint.text,
             "maintenance_leftover": maint.leftover(),
             "seats": crate::seat_limit::doctor(host, &conf).detail,
@@ -420,11 +420,16 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
         Some((free, total)) => fact(
             rp,
             &format!(
-                "disk: {:.1} GiB free of {:.1} GiB under {} (jobs refuse to start below {} GiB)",
+                "disk: {:.1} GiB free of {:.1} GiB under {} (jobs refuse to start below {} GiB{})",
                 sys::gib(free),
                 sys::gib(total),
                 conf.runner_root(),
-                conf.min_free_gib()
+                conf.min_free_gib(Some(total)),
+                if conf.min_free_is_auto() {
+                    ": min-free-gib auto, a tenth of the disk"
+                } else {
+                    ""
+                }
             ),
         ),
         None => fact(

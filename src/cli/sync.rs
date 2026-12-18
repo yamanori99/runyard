@@ -703,6 +703,9 @@ pub struct HostState {
     pub machine: Option<String>,
     /// /etc/machine-id; None from a host that did not say it.
     pub machine_id: Option<String>,
+    /// Its memory in bytes and its CPUs, for the settings that are worked out from them (auto);
+    /// None from a host that did not say them.
+    pub size: Option<(u64, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -759,6 +762,7 @@ if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
 echo "RUNYARD-MACHINE $(uname -n 2>/dev/null)"
 echo "RUNYARD-MACHINE-ID $(head -c 64 /etc/machine-id 2>/dev/null | tr -d '\n')"
+echo "RUNYARD-SIZE $(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo 2>/dev/null) $(nproc 2>/dev/null)"
 echo RUNYARD-CONF
 cat /etc/runyard/runyard.conf 2>/dev/null
 true"#;
@@ -820,6 +824,13 @@ pub fn parse_state(text: &str) -> HostState {
                 .next()
                 .filter(|n| !n.is_empty())
                 .map(str::to_string);
+        } else if let Some(t) = line.strip_prefix("RUNYARD-SIZE") {
+            let mut w = t.split_whitespace();
+            st.size = w
+                .next()
+                .and_then(|kib| kib.parse::<u64>().ok())
+                .zip(w.next().and_then(|n| n.parse::<u32>().ok()))
+                .map(|(kib, cpus)| (kib.saturating_mul(1024), cpus));
         } else if line == "RUNYARD-INSTALL" {
             st.can_install = true;
         } else if line == "RUNYARD-EVENTS" {
@@ -983,8 +994,12 @@ pub struct HostPlan {
 /// The number of runners `add` gives a repository without --count. The declared value was
 /// checked before planning (config::check, in `value_text`): one that does not read stops
 /// sync there, so the Err here is a host's own file, which the host's doctor reports.
-fn default_count(conf: &Conf) -> u32 {
-    match crate::seat_limit::limit(conf) {
+///
+/// With max-concurrent-jobs auto the number follows the host's memory and CPUs (`size`, as the
+/// host said them; a host that did not: 2).
+fn default_count(conf: &Conf, size: Option<(u64, u32)>) -> u32 {
+    let (total, cpus) = size.unwrap_or((0, 0));
+    match crate::seat_limit::limit_of(conf, total, cpus) {
         Ok(0) | Err(_) => 2,
         Ok(n) => n.min(16),
     }
@@ -1163,7 +1178,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
     });
     let mut in_sync = vec![];
     for r in &mine {
-        let count = default_count(&desired);
+        let count = default_count(&desired, st.size);
         let mut nums = have.get(&r.full).cloned().unwrap_or_default();
         nums.sort_unstable();
         let want: Vec<u32> = (1..=count).collect();
@@ -3120,6 +3135,81 @@ runs-on = false
     }
 
     #[test]
+    fn the_runners_of_a_repository_follow_the_automatic_number_of_jobs() {
+        let auto = Conf::parse("RUNYARD_MAX_CONCURRENT_JOBS=auto\n");
+        // a host that says its size: 20 GiB and 8 CPUs have room for 4 jobs
+        let st =
+            parse_state("RUNYARD-VERSION runyard 0.23.0\nRUNYARD-SIZE 20971520 8\nRUNYARD-CONF\n");
+        assert_eq!(st.size, Some((20 << 30, 8)));
+        assert_eq!(default_count(&auto, st.size), 4);
+        assert_eq!(default_count(&Conf::parse(""), st.size), 4);
+        // a larger reserve declared for it: fewer
+        let reserve = Conf::parse("RUNYARD_MEMORY_RESERVE=8G\n");
+        assert_eq!(default_count(&reserve, st.size), 3);
+        // a number is taken as it is
+        let six = Conf::parse("RUNYARD_MAX_CONCURRENT_JOBS=6\n");
+        assert_eq!(default_count(&six, st.size), 6);
+        // a host that does not say its size (an older runyard), or says nothing that reads
+        for text in [
+            "RUNYARD-VERSION runyard 0.22.0\nRUNYARD-CONF\n",
+            "RUNYARD-SIZE  \nRUNYARD-CONF\n",
+            "RUNYARD-SIZE x 8\nRUNYARD-CONF\n",
+        ] {
+            let st = parse_state(text);
+            assert_eq!(st.size, None, "{text}");
+            assert_eq!(default_count(&auto, st.size), 2);
+        }
+        assert!(STATE_SCRIPT.contains("RUNYARD-SIZE"));
+    }
+
+    #[test]
+    fn a_declaration_cannot_set_a_value_below_its_floor() {
+        for (config, want) in [
+            (
+                "memory-reserve = \"512M\"",
+                "memory-reserve must be auto or between 1G and 1024G, not 512M",
+            ),
+            (
+                "tasks-per-job = 100",
+                "tasks-per-job must be between 512 and 65536, not 100",
+            ),
+            (
+                "memory-stop-after-seconds = 1",
+                "memory-stop-after-seconds must be between 10 and 600, not 1",
+            ),
+            (
+                "cpu-gate-close-seconds = 5",
+                "cpu-gate-close-seconds must be between 30 and 900, not 5",
+            ),
+            (
+                "job-size-prior = 0",
+                "job-size-prior must be between 10 and 100, not 0",
+            ),
+        ] {
+            let e = parse(&format!("[defaults]\nconfig = {{ {config} }}\n[hosts.a]\n"))
+                .err()
+                .unwrap();
+            assert!(e.contains("[defaults.config]") && e.contains(want), "{e}");
+        }
+        // within the ranges, for one host over the defaults
+        let f = parse(
+            "[defaults]\nconfig = { memory-reserve = \"auto\", job-size-margin = 30 }\n[hosts.a]\nconfig = { memory-reserve = \"6G\", swap-per-job = \"0M\" }\n[hosts.b]\n",
+        )
+        .unwrap();
+        let get = |h: usize, k: &str| {
+            f.hosts[h]
+                .config
+                .iter()
+                .find(|(x, _)| x.name == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get(0, "memory-reserve").as_deref(), Some("6G"));
+        assert_eq!(get(0, "swap-per-job").as_deref(), Some("0M"));
+        assert_eq!(get(0, "job-size-margin").as_deref(), Some("30"));
+        assert_eq!(get(1, "memory-reserve").as_deref(), Some("auto"));
+    }
+
+    #[test]
     fn plans_config_removals_and_adds_in_order() {
         let f = fleet(FILE);
         let mut s = state(
@@ -3142,9 +3232,10 @@ runs-on = false
                     from: "2".into(),
                     to: "3".into()
                 },
+                // declared 20, and the host has none set: its default is auto (0.23)
                 Step::Config {
                     key: "min-free-gib",
-                    from: "20".into(),
+                    from: "auto".into(),
                     to: "20".into()
                 },
             ]

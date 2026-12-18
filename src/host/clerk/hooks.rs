@@ -435,11 +435,7 @@ pub fn job_started() -> i32 {
     if let Err(e) = public_check(payload.as_deref()) {
         die(&e);
     }
-    let min: u64 = conf
-        .values
-        .get("RUNYARD_MIN_FREE_GIB")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(20);
+    let min = conf.min_free_gib_at(&me.home.join("work"));
     let free = free_gib(&me.home.join("work"))
         .unwrap_or_else(|| die("could not read free disk space. Not running"));
     if free < min {

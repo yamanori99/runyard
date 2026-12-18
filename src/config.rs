@@ -21,6 +21,10 @@ pub struct Key {
 pub enum Kind {
     /// A whole number between min and max.
     Number,
+    /// auto, or a whole number between min and max.
+    NumberOrAuto,
+    /// auto, or a size like 6G or 512M between min and max (both in MiB).
+    Size,
     OnOff,
     /// HH:MM-HH:MM (UTC).
     Window,
@@ -46,20 +50,20 @@ pub const KEYS: &[Key] = &[
     Key {
         name: "max-concurrent-jobs",
         var: "RUNYARD_MAX_CONCURRENT_JOBS",
-        default: "2",
+        default: "auto",
         min: 0,
         max: 16,
-        kind: Kind::Number,
-        about: "jobs that may run at the same time on this host, over all runners (0 = no limit)",
+        kind: Kind::NumberOrAuto,
+        about: "jobs that may run at the same time on this host, over all runners: auto (one for each 4 GiB of the jobs' memory, as many as the host has CPUs at most, 1 to 16), or a number (0 = no limit)",
     },
     Key {
         name: "min-free-gib",
         var: "RUNYARD_MIN_FREE_GIB",
-        default: "20",
+        default: "auto",
         min: 1,
         max: 10000,
-        kind: Kind::Number,
-        about: "free disk space (GiB) a job needs to start",
+        kind: Kind::NumberOrAuto,
+        about: "free disk space (GiB) a job needs to start: auto (a tenth of the file system of the runners, 10 to 50), or a number",
     },
     Key {
         name: "memory-per-job",
@@ -69,6 +73,123 @@ pub const KEYS: &[Key] = &[
         max: 0,
         kind: Kind::Memory,
         about: "memory a job may use, enforced by the host: auto ((host memory - reserve) / max-concurrent-jobs), a size like 6G or 4096M, or off (no division)",
+    },
+    Key {
+        name: "memory-reserve",
+        var: "RUNYARD_MEMORY_RESERVE",
+        default: "auto",
+        min: 1024,
+        max: 1 << 20,
+        kind: Kind::Size,
+        about: "memory the host keeps for the OS, the runners' listeners and runyard; the rest is the jobs': auto (an eighth of the host's memory, 1G to 4G), or a size of at least 1G like 6G",
+    },
+    Key {
+        name: "swap-per-job",
+        var: "RUNYARD_SWAP_PER_JOB",
+        default: "auto",
+        min: 0,
+        max: 1 << 20,
+        kind: Kind::Size,
+        about: "swap a job may use: auto (a quarter of its memory), or a size like 2G (0M: none)",
+    },
+    Key {
+        name: "tasks-per-job",
+        var: "RUNYARD_TASKS_PER_JOB",
+        default: "4096",
+        min: 512,
+        max: 65536,
+        kind: Kind::Number,
+        about: "processes and threads a runner and its job may have together",
+    },
+    Key {
+        name: "job-size-runs",
+        var: "RUNYARD_JOB_SIZE_RUNS",
+        default: "5",
+        min: 1,
+        max: 50,
+        kind: Kind::Number,
+        about: "how many of a job's last runs its memory is expected from (the most it used in them)",
+    },
+    Key {
+        name: "job-size-margin",
+        var: "RUNYARD_JOB_SIZE_MARGIN",
+        default: "15",
+        min: 0,
+        max: 100,
+        kind: Kind::Number,
+        about: "percent added to what a job used while it has fewer runs than job-size-runs",
+    },
+    Key {
+        name: "job-size-prior",
+        var: "RUNYARD_JOB_SIZE_PRIOR",
+        default: "50",
+        min: 10,
+        max: 100,
+        kind: Kind::Number,
+        about: "percent of the jobs' memory a job is expected to need when nothing is known of it or of its repository",
+    },
+    Key {
+        name: "memory-stop-pressure",
+        var: "RUNYARD_MEMORY_STOP_PRESSURE",
+        default: "10",
+        min: 5,
+        max: 50,
+        kind: Kind::Number,
+        about: "percent of the time a job's tasks all wait for memory (over 10 s) from which the job counts as waiting for memory",
+    },
+    Key {
+        name: "memory-stop-after-seconds",
+        var: "RUNYARD_MEMORY_STOP_AFTER_SECONDS",
+        default: "30",
+        min: 10,
+        max: 600,
+        kind: Kind::Number,
+        about: "how long a job within its memory must wait for memory, with the jobs' memory used up, before the job furthest beyond its own is stopped",
+    },
+    Key {
+        name: "cpu-gate-close-percent",
+        var: "RUNYARD_CPU_GATE_CLOSE_PERCENT",
+        default: "40",
+        min: 10,
+        max: 100,
+        kind: Kind::Number,
+        about: "percent of the time the jobs wait for CPU (over a minute) from which no further job starts, once it lasts cpu-gate-close-seconds",
+    },
+    Key {
+        name: "cpu-gate-close-seconds",
+        var: "RUNYARD_CPU_GATE_CLOSE_SECONDS",
+        default: "120",
+        min: 30,
+        max: 900,
+        kind: Kind::Number,
+        about: "how long the jobs must wait that much for CPU before no further job starts",
+    },
+    Key {
+        name: "cpu-gate-open-percent",
+        var: "RUNYARD_CPU_GATE_OPEN_PERCENT",
+        default: "20",
+        min: 0,
+        max: 99,
+        kind: Kind::Number,
+        about: "percent of the time the jobs wait for CPU below which jobs start again, once it lasts cpu-gate-open-seconds (at or above cpu-gate-close-percent: as soon as the waiting is below that)",
+    },
+    Key {
+        name: "cpu-gate-open-seconds",
+        var: "RUNYARD_CPU_GATE_OPEN_SECONDS",
+        default: "60",
+        min: 10,
+        max: 900,
+        kind: Kind::Number,
+        about: "how long the jobs must wait that little for CPU before jobs start again",
+    },
+    Key {
+        name: "cpu-gate-min-jobs",
+        var: "RUNYARD_CPU_GATE_MIN_JOBS",
+        default: "2",
+        min: 1,
+        max: 17,
+        kind: Kind::Number,
+        about: "the running jobs from which waiting for CPU holds a further job back (17: never, as at most 16 run)",
     },
     Key {
         name: "allow-networks",
@@ -306,6 +427,42 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
             }
             Ok(n.to_string())
         }
+        Kind::NumberOrAuto => {
+            if v == "auto" {
+                return Ok(v.to_string());
+            }
+            let n: u64 = v.parse().map_err(|_| {
+                format!("{} must be auto or a whole number, not '{value}'", k.name)
+            })?;
+            // 0 is "no limit" where the range starts at 0; elsewhere the floor holds
+            if n < k.min || n > k.max {
+                return Err(format!(
+                    "{} must be auto or between {} and {}, not {n}",
+                    k.name, k.min, k.max
+                ));
+            }
+            Ok(n.to_string())
+        }
+        Kind::Size => {
+            if v == "auto" {
+                return Ok(v.to_string());
+            }
+            let mib = parse_size(v).map(|b| b >> 20).ok_or_else(|| {
+                format!(
+                    "{} must be auto or a size like 6G or 512M, not '{value}'",
+                    k.name
+                )
+            })?;
+            if mib < k.min || mib > k.max {
+                return Err(format!(
+                    "{} must be auto or between {} and {}, not {v}",
+                    k.name,
+                    size_text(k.min),
+                    size_text(k.max)
+                ));
+            }
+            Ok(v.to_string())
+        }
         Kind::OnOff => match v {
             "on" | "off" => Ok(v.to_string()),
             _ => Err(format!("{} must be on or off, not '{value}'", k.name)),
@@ -399,6 +556,70 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
     }
 }
 
+/// A size like `6G` or `512M`, in bytes.
+pub fn parse_size(v: &str) -> Option<u64> {
+    let (n, unit) = v.split_at(v.len().checked_sub(1)?);
+    let n: u64 = n.parse().ok()?;
+    match unit {
+        "G" => n.checked_mul(1 << 30),
+        "M" => n.checked_mul(1 << 20),
+        _ => None,
+    }
+}
+
+/// MiB as a size the settings take: `1G`, `512M`.
+fn size_text(mib: u64) -> String {
+    if mib >= 1024 && mib.is_multiple_of(1024) {
+        format!("{}G", mib / 1024)
+    } else {
+        format!("{mib}M")
+    }
+}
+
+/// The value of a number setting in a host's file; its default when it is not set or does not
+/// read (`doctor` reports a value that does not read), and never outside its range.
+fn number(conf: &sys::Conf, name: &str) -> u64 {
+    let Some(k) = KEYS.iter().find(|k| k.name == name) else {
+        return 0;
+    };
+    let default = k.default.parse().unwrap_or(k.min);
+    conf.values
+        .get(k.var)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| (k.min..=k.max).contains(n))
+        .unwrap_or(default)
+}
+
+/// The value of a size setting in a host's file, in bytes; None: auto (also when it does not
+/// read or is outside its range).
+fn size(conf: &sys::Conf, name: &str) -> Option<u64> {
+    let k = KEYS.iter().find(|k| k.name == name)?;
+    let b = parse_size(conf.values.get(k.var)?.trim())?;
+    (k.min..=k.max).contains(&(b >> 20)).then_some(b)
+}
+
+/// What the host's decisions depend on, from its settings (runyard_scheduler::tuning).
+pub fn tuning(conf: &sys::Conf) -> runyard_scheduler::tuning::Tuning {
+    use runyard_scheduler::{cpu, tuning::Tuning};
+    Tuning {
+        reserve: size(conf, "memory-reserve"),
+        swap_per_job: size(conf, "swap-per-job"),
+        tasks_per_job: number(conf, "tasks-per-job"),
+        job_size_margin: number(conf, "job-size-margin"),
+        job_size_runs: number(conf, "job-size-runs") as usize,
+        job_size_prior: number(conf, "job-size-prior"),
+        memory_stop_pressure: number(conf, "memory-stop-pressure") as f64,
+        memory_stop_after: number(conf, "memory-stop-after-seconds") as f64,
+        cpu: cpu::Limits {
+            close_pct: number(conf, "cpu-gate-close-percent") as f64,
+            close_secs: number(conf, "cpu-gate-close-seconds") as f64,
+            open_pct: number(conf, "cpu-gate-open-percent") as f64,
+            open_secs: number(conf, "cpu-gate-open-seconds") as f64,
+            min_jobs: number(conf, "cpu-gate-min-jobs") as usize,
+        },
+    }
+}
+
 /// The value in effect: the file's, or the default the hooks use without it.
 pub fn effective(conf: &sys::Conf, k: &Key) -> (String, &'static str) {
     match conf.values.get(k.var) {
@@ -481,16 +702,52 @@ pub fn list(host: &Host) -> Result<i32, String> {
     let conf = host.conf()?;
     for k in KEYS {
         let (v, src) = effective(&conf, k);
+        // what auto comes to on this host, so that the value in force can be read here
+        let v = match derived(host, &conf, k) {
+            Some(d) if v == "auto" => format!("auto ({d})"),
+            _ => v,
+        };
         crate::host::say(&format!(
-            "{:<20} {:<12} {:<10} {}",
+            "{:<26} {:<12} {:<10} {}",
             k.name,
             v,
             if src == "set" { "" } else { "(default)" },
             k.about
         ));
     }
-    crate::host::say(&format!("{:<20} {}", "runner-root", conf.runner_root()));
+    crate::host::say(&format!("{:<26} {}", "runner-root", conf.runner_root()));
     Ok(0)
+}
+
+/// What a setting left at auto comes to on this host (None: not such a setting, or what it is
+/// worked out from cannot be read).
+pub fn derived(host: &Host, conf: &sys::Conf, k: &Key) -> Option<String> {
+    use runyard_scheduler::memory;
+    let total = || {
+        fs::read_to_string(host.p("/proc/meminfo"))
+            .ok()
+            .and_then(|t| sys::parse_meminfo(&t))
+            .map(|(_, total)| total)
+            .filter(|t| *t > 0)
+    };
+    let t = tuning(conf);
+    let gib = |b: u64| format!("{:.1}G", b as f64 / memory::GIB as f64);
+    match k.name {
+        "max-concurrent-jobs" => crate::seat_limit::limit_on(host, conf)
+            .ok()
+            .map(|n| n.to_string()),
+        "min-free-gib" => sys::disk_space(&host.p(conf.runner_root()))
+            .map(|(_, total)| conf.min_free_gib(Some(total)).to_string()),
+        "memory-reserve" => total().map(|m| gib(memory::reserve_of(m, &t))),
+        "swap-per-job" => {
+            let seats = crate::seat_limit::limit_on(host, conf)
+                .ok()
+                .filter(|n| *n > 0);
+            let mem = crate::host::master::share::setting(conf);
+            memory::compute(mem, total()?, seats, &t).swap.map(gib)
+        }
+        _ => None,
+    }
 }
 
 pub fn get(host: &Host, name: &str) -> Result<i32, String> {
@@ -560,7 +817,11 @@ pub fn set(host: &Host, name: &str, value: &str) -> Result<i32, String> {
         crate::host::say(
             "runyard: applies at once without restarting anything: when the limit is raised, runners waiting offline come online; when it is lowered, idle runners go offline first and runners with a job keep it until the job ends",
         );
-    } else if k.kind == Kind::Number || k.kind == Kind::OnOff {
+    } else if k.kind == Kind::Size || k.name == "tasks-per-job" {
+        crate::host::say(
+            "runyard: applies without restarting anything: to a job when its runner next goes online, to the host's own limit within 5 minutes; running jobs keep what they have",
+        );
+    } else if k.kind == Kind::Number || k.kind == Kind::NumberOrAuto || k.kind == Kind::OnOff {
         crate::host::say(
             "runyard: applies from the next job on; nothing is restarted and running jobs are not affected",
         );
@@ -606,6 +867,97 @@ mod tests {
         }
         // os-update itself (on or off) keeps its name
         assert!(key("os-update").is_ok());
+    }
+
+    #[test]
+    fn sizes_and_automatic_values_are_checked_against_their_floors() {
+        let r = key("memory-reserve").unwrap();
+        assert_eq!(check(r, "auto"), Ok("auto".into()));
+        assert_eq!(check(r, "6G"), Ok("6G".into()));
+        assert_eq!(check(r, "1024M"), Ok("1024M".into()));
+        // the floor: runyard's own room and the OS's
+        assert_eq!(
+            check(r, "512M").unwrap_err(),
+            "memory-reserve must be auto or between 1G and 1024G, not 512M"
+        );
+        for bad in [
+            "",
+            "6",
+            "6g",
+            "1.5G",
+            "-1G",
+            "lots",
+            "99999999999999999999G",
+        ] {
+            assert!(check(r, bad).is_err(), "{bad}");
+        }
+        let s = key("swap-per-job").unwrap();
+        assert_eq!(check(s, "0M"), Ok("0M".into()));
+        assert_eq!(check(s, "2G"), Ok("2G".into()));
+        let j = key("max-concurrent-jobs").unwrap();
+        assert_eq!(check(j, "auto"), Ok("auto".into()));
+        assert_eq!(check(j, "0"), Ok("0".into()));
+        assert_eq!(
+            check(j, "17").unwrap_err(),
+            "max-concurrent-jobs must be auto or between 0 and 16, not 17"
+        );
+        let d = key("min-free-gib").unwrap();
+        assert_eq!(check(d, "auto"), Ok("auto".into()));
+        assert!(check(d, "0").is_err());
+        // every number setting refuses a value outside its range, at both ends
+        for k in KEYS.iter().filter(|k| k.kind == Kind::Number) {
+            assert!(check(k, &k.min.to_string()).is_ok(), "{}", k.name);
+            assert!(check(k, &k.max.to_string()).is_ok(), "{}", k.name);
+            assert!(check(k, &(k.max + 1).to_string()).is_err(), "{}", k.name);
+            if k.min > 0 {
+                assert!(check(k, &(k.min - 1).to_string()).is_err(), "{}", k.name);
+            }
+            // and its default is a value it takes
+            assert_eq!(check(k, k.default), Ok(k.default.to_string()), "{}", k.name);
+        }
+    }
+
+    #[test]
+    fn a_hosts_file_gives_the_values_its_decisions_use() {
+        use runyard_scheduler::tuning::Tuning;
+        // nothing set: what runyard's decisions used before these were settings
+        assert_eq!(tuning(&sys::Conf::parse("")), Tuning::default());
+        let t = tuning(&sys::Conf::parse(
+            "RUNYARD_MEMORY_RESERVE=6G\nRUNYARD_SWAP_PER_JOB=0M\nRUNYARD_TASKS_PER_JOB=8192\n\
+             RUNYARD_JOB_SIZE_RUNS=10\nRUNYARD_JOB_SIZE_MARGIN=30\nRUNYARD_JOB_SIZE_PRIOR=25\n\
+             RUNYARD_MEMORY_STOP_PRESSURE=20\nRUNYARD_MEMORY_STOP_AFTER_SECONDS=120\n\
+             RUNYARD_CPU_GATE_CLOSE_PERCENT=60\nRUNYARD_CPU_GATE_CLOSE_SECONDS=300\n\
+             RUNYARD_CPU_GATE_OPEN_PERCENT=30\nRUNYARD_CPU_GATE_OPEN_SECONDS=90\n\
+             RUNYARD_CPU_GATE_MIN_JOBS=3\n",
+        ));
+        assert_eq!(
+            t,
+            Tuning {
+                reserve: Some(6 << 30),
+                swap_per_job: Some(0),
+                tasks_per_job: 8192,
+                job_size_margin: 30,
+                job_size_runs: 10,
+                job_size_prior: 25,
+                memory_stop_pressure: 20.0,
+                memory_stop_after: 120.0,
+                cpu: runyard_scheduler::cpu::Limits {
+                    close_pct: 60.0,
+                    close_secs: 300.0,
+                    open_pct: 30.0,
+                    open_secs: 90.0,
+                    min_jobs: 3,
+                },
+            }
+        );
+        // a file changed by hand to values outside the ranges: none of them is used (doctor
+        // names the lines); the host decides as if they were not set
+        let bad = tuning(&sys::Conf::parse(
+            "RUNYARD_MEMORY_RESERVE=1M\nRUNYARD_TASKS_PER_JOB=1\nRUNYARD_JOB_SIZE_RUNS=0\n\
+             RUNYARD_MEMORY_STOP_AFTER_SECONDS=0\nRUNYARD_CPU_GATE_CLOSE_SECONDS=x\n\
+             RUNYARD_SWAP_PER_JOB=auto\n",
+        ));
+        assert_eq!(bad, Tuning::default());
     }
 
     #[test]

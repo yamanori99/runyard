@@ -855,3 +855,55 @@ fn a_host_below_the_minor_before_the_latest_release_takes_no_job() {
     assert!(r.out.contains("older than 99.4.0"), "{}", r.out);
     assert_eq!(s.seated(), "");
 }
+
+/// A host's settings reach the limits its runners and runyard.slice get (0.23): the reserve
+/// decides the jobs' budget, and swap and tasks are what the host says.
+#[test]
+fn the_hosts_settings_decide_what_a_runner_and_the_slice_get() {
+    let s = S::new("tuning");
+    s.conf(
+        "RUNYARD_MAX_CONCURRENT_JOBS=4\nRUNYARD_MEMORY_RESERVE=4G\nRUNYARD_SWAP_PER_JOB=1G\nRUNYARD_TASKS_PER_JOB=2048\n",
+    );
+    s.s.set(
+        "meminfo",
+        &format!("MemTotal: {} kB\nMemAvailable: {} kB\n", 20 << 20, 16 << 20),
+    );
+    let meminfo = s.s.s("meminfo");
+    let cg = s.s.s("cg");
+    let env = [
+        ("RUNYARD_MEMINFO", meminfo.as_str()),
+        ("RUNYARD_CGROUP_ROOT", cg.as_str()),
+    ];
+    s.observe(&env);
+    let r = s.s.run(BIN, &["host", "seat-check", &u("a-1")], &env);
+    assert!(r.ok(), "{}", r.out);
+    let gib = 1u64 << 30;
+    // 20 GiB less the 4 GiB reserve, over 4 seats
+    for want in [
+        format!("MemoryLow={}", 4 * gib),
+        format!("MemoryMax={}", 16 * gib),
+        format!("MemorySwapMax={gib}"),
+        "TasksMax=2048".to_string(),
+    ] {
+        assert!(
+            s.s.get("calls").contains(&want),
+            "{want}: {}\n{}",
+            s.s.get("calls"),
+            r.out
+        );
+    }
+    // runyard.slice: the budget and runyard's own room; swap for the four seats
+    s.state("a-1", "active");
+    let r = s.master(&env);
+    for want in [
+        format!("MemoryMax={}", 16 * gib + (512 << 20)),
+        format!("MemorySwapMax={}", 4 * gib),
+    ] {
+        assert!(
+            s.s.get("calls").contains(&want),
+            "{want}: {}\n{}",
+            s.s.get("calls"),
+            r.out
+        );
+    }
+}

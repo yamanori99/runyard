@@ -43,8 +43,9 @@ pub struct Unit {
 }
 
 impl Observation {
-    /// Look at the host now: the runner units `units`, and the runner root `root`.
-    pub fn take(units: &[String], root: &Path) -> Self {
+    /// Look at the host now: the runner units `units`, and the runner root `root`. A unit
+    /// waits for memory from `pressure` percent (the setting `memory-stop-pressure`).
+    pub fn take(units: &[String], root: &Path, pressure: f64) -> Self {
         let units = units
             .iter()
             .filter_map(|u| {
@@ -55,7 +56,7 @@ impl Observation {
                         busy: share::busy(&d),
                         working_set: share::working_set(&d),
                         high: share::read_bytes(&d.join("memory.high")),
-                        waiting: share::waiting(&d),
+                        waiting: share::waiting(&d, pressure),
                     },
                 ))
             })

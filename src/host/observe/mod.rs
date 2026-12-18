@@ -33,12 +33,17 @@ pub fn step(p: &Paths, t: &mut Observe, out: &mut dyn Out) {
         .filter(|(_, st)| st == "active")
         .map(|(u, _)| u)
         .collect();
-    let seen = Observation::take(&active, std::path::Path::new(&conf.runner_root()));
+    let tuning = crate::config::tuning(&conf);
+    let seen = Observation::take(
+        &active,
+        std::path::Path::new(&conf.runner_root()),
+        tuning.memory_stop_pressure,
+    );
     let _ = fs::create_dir_all(seats::dir());
     if let Err(e) = look::save(&look::path(), &seen) {
         out.line(&format!("could not write {}: {e}", look::path().display()));
     }
-    learn(p, t, &seen, share::of_host(&conf).budget, out);
+    learn(p, t, &seen, share::of_host(&conf).budget, &tuning, out);
 }
 
 /// What runyard-master is told a job needs is written by this process: one written before it
@@ -60,7 +65,14 @@ fn forget_ended(seen: &Observation) {
     }
 }
 
-fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, out: &mut dyn Out) {
+fn learn(
+    p: &Paths,
+    t: &mut Observe,
+    seen: &Observation,
+    budget: Option<u64>,
+    tuning: &runyard_scheduler::tuning::Tuning,
+    out: &mut dyn Out,
+) {
     let mut book: Option<job_sizes::Book> = None;
     let mut changed = false;
     for (u, s) in &seen.units {
@@ -79,13 +91,13 @@ fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, ou
                 // under another name, its repository's most, or half the budget (job_sizes.rs)
                 let (need, from) = match (key.as_deref(), budget) {
                     (Some(k), Some(bu)) => {
-                        let (n, s) = job_sizes::estimate(b, k, bu);
+                        let (n, s) = job_sizes::estimate(b, k, bu, tuning);
                         (n, Some(s))
                     }
-                    (Some(k), None) => (job_sizes::expected(b, k), None),
+                    (Some(k), None) => (job_sizes::expected(b, k, tuning), None),
                     // the job's name could not be read: its repository's most, or half
                     (None, Some(bu)) => {
-                        let (n, s) = job_sizes::estimate(b, &job_sizes::key(u, ""), bu);
+                        let (n, s) = job_sizes::estimate(b, &job_sizes::key(u, ""), bu, tuning);
                         (n, Some(s))
                     }
                     (None, None) => (0, None),
@@ -135,7 +147,13 @@ fn learn(p: &Paths, t: &mut Observe, seen: &Observation, budget: Option<u64>, ou
                 out.line(&format!("{u}: its job's series could not be kept: {e}"));
             }
             let b = book.get_or_insert_with(|| job_sizes::load(&p.var_lib));
-            job_sizes::record(b, &k, r.peak, now_epoch().max(0) as u64);
+            job_sizes::record(
+                b,
+                &k,
+                r.peak,
+                now_epoch().max(0) as u64,
+                tuning.job_size_runs,
+            );
             changed = true;
             out.line(&format!(
                 "{u}: {} used up to {:.1} GiB; kept for its next runs",

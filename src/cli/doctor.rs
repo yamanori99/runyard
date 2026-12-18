@@ -1174,7 +1174,8 @@ fn check_disk(host: &Host, conf: &sys::Conf) -> Check {
             format!("could not determine free space under {root}"),
         ),
         Some((free, total)) => {
-            let level = disk_level(free, conf.min_free_gib());
+            let min = conf.min_free_gib(Some(total));
+            let level = disk_level(free, min);
             let note = match level {
                 Level::Fail => "; jobs will refuse to start",
                 Level::Warn => "; less than twice the minimum",
@@ -1184,10 +1185,14 @@ fn check_disk(host: &Host, conf: &sys::Conf) -> Check {
                 level,
                 "disk",
                 format!(
-                    "{:.1} GiB free of {:.1} GiB under {root} (minimum for jobs: {} GiB){note}",
+                    "{:.1} GiB free of {:.1} GiB under {root} (minimum for jobs: {min} GiB{}){note}",
                     sys::gib(free),
                     sys::gib(total),
-                    conf.min_free_gib()
+                    if conf.min_free_is_auto() {
+                        ", min-free-gib auto: a tenth of the disk"
+                    } else {
+                        ""
+                    }
                 ),
             )
         }

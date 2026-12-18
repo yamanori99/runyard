@@ -54,15 +54,21 @@ pub fn setting(conf: &Conf) -> Memory {
 
 /// The share of a seat on this host, from its settings.
 pub fn of_host(conf: &Conf) -> Share {
-    compute(setting(conf), memory_total(), super::enabled(conf))
+    compute(
+        setting(conf),
+        memory_total(),
+        super::enabled(conf),
+        &crate::config::tuning(conf),
+    )
 }
 
 /// Keep the host up whatever the jobs do (runyard_scheduler::memory::slice_limits): runyard.slice, the
 /// parent of every runner and of runyard's own services, gets its limits when they are not
 /// already in force. Returned: what changed, for the journal (None: nothing to do, or it could
 /// not be changed; a failure is said).
-pub fn guard_host() -> Option<String> {
-    let want = rule::slice_properties(memory_total());
+pub fn guard_host(conf: &Conf) -> Option<String> {
+    let (seats, tuning) = (super::enabled(conf), crate::config::tuning(conf));
+    let want = rule::slice_properties(memory_total(), seats, &tuning);
     let shown = sys::capture(
         "systemctl",
         &[
@@ -81,7 +87,7 @@ pub fn guard_host() -> Option<String> {
     args.extend(want.iter().map(String::as_str));
     let r = sys::capture("systemctl", &args);
     Some(if r.ok {
-        match rule::slice_limits(memory_total()) {
+        match rule::slice_limits(memory_total(), seats, &tuning) {
             Some((max, swap)) => format!(
                 "runyard.slice (every runner and runyard's services) may use {:.1} GiB of the host's {:.1} GiB, {:.1} GiB of swap; the rest stays for the OS, whatever the jobs do",
                 max as f64 / GIB as f64,
@@ -165,7 +171,7 @@ pub fn working_set(d: &Path) -> Option<u64> {
 
 /// The memory of the online runners (their jobs), where the kernel reports it; a unit without
 /// a readable memory.current (no memory controller) is left out.
-pub fn observe(units: &[String]) -> Vec<Job> {
+pub fn observe(units: &[String], pressure: f64) -> Vec<Job> {
     units
         .iter()
         .filter_map(|u| {
@@ -181,18 +187,19 @@ pub fn observe(units: &[String]) -> Vec<Job> {
                 } else {
                     super::job_sizes::read_queue(u)
                 },
-                waiting: waiting(&d),
+                waiting: waiting(&d, pressure),
             })
         })
         .collect()
 }
 
-/// Do the tasks of this cgroup wait for memory (its memory pressure is high)?
-pub fn waiting(d: &Path) -> bool {
+/// Do the tasks of this cgroup wait for memory: is its memory pressure `pressure` percent or
+/// more (the setting `memory-stop-pressure`)?
+pub fn waiting(d: &Path, pressure: f64) -> bool {
     fs::read_to_string(d.join("memory.pressure"))
         .ok()
         .and_then(|t| rule::parse_pressure(&t))
-        .is_some_and(|p| p >= rule::PRESSURE)
+        .is_some_and(|p| p >= pressure)
 }
 
 /// Does a job run in this runner unit (its cgroup directory): is Runner.Worker there?
@@ -234,7 +241,7 @@ pub fn admission_for(
     next: u64,
 ) -> Result<(), String> {
     if let Some(free) = seen.disk_free {
-        runyard_scheduler::disk::admit(free, conf.min_free_gib())?;
+        runyard_scheduler::disk::admit(free, conf.min_free_gib_at(Path::new(&conf.runner_root())))?;
     }
     let s = of_host(conf);
     let (Some(share), Some(budget), Some(avail)) = (s.memory, s.budget, seen.memory_available)
@@ -260,7 +267,7 @@ pub fn apply(unit: &str, conf: &Conf, others: &[String]) -> Result<Share, String
     let s = of_host(conf);
     let high = match (s.memory, s.budget) {
         (Some(share), Some(budget)) => {
-            let mut jobs = observe(others);
+            let mut jobs = observe(others, crate::config::tuning(conf).memory_stop_pressure);
             jobs.push(Job {
                 unit: unit.to_string(),
                 current: 0,
@@ -278,7 +285,11 @@ pub fn apply(unit: &str, conf: &Conf, others: &[String]) -> Result<Share, String
         }
         _ => None,
     };
-    let props = properties(&s, high);
+    let mut props = properties(&s, high);
+    props.push(format!(
+        "TasksMax={}",
+        crate::config::tuning(conf).tasks_per_job
+    ));
     let mut args = vec!["set-property", "--runtime", unit];
     args.extend(props.iter().map(String::as_str));
     let o = sys::capture("systemctl", &args);
@@ -348,7 +359,8 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
         w.stalled_since = None;
         return;
     };
-    let jobs = observe(online);
+    let tuning = crate::config::tuning(conf);
+    let jobs = observe(online, tuning.memory_stop_pressure);
     if jobs.is_empty() {
         w.stalled_since = None;
         return;
@@ -392,7 +404,13 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
     }
     // the last resort: only when the jobs' budget is nearly used up (runyard.slice)
     let used = working_set(&cgroup_root().join("runyard.slice")).unwrap_or(0);
-    let Some(v) = rule::victim(&jobs, share, now - since, rule::short(budget, used)) else {
+    let Some(v) = rule::victim(
+        &jobs,
+        share,
+        now - since,
+        rule::short(budget, used),
+        tuning.memory_stop_after,
+    ) else {
         return;
     };
     let gib = |b: u64| b as f64 / GIB as f64;
@@ -556,7 +574,7 @@ pub fn report(conf: &Conf) -> (bool, String) {
     let mem = setting(conf);
     let total = memory_total();
     let seats = super::enabled(conf);
-    let s = compute(mem, total, seats);
+    let s = compute(mem, total, seats, &crate::config::tuning(conf));
     let mut text = describe(&s);
     let mut warn = false;
     if let Some(b) = s.memory {
