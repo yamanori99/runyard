@@ -292,7 +292,7 @@ pub fn journal_size(used: u64, fs_size: u64) -> Option<Finding> {
         class: Class::Unknown,
         key: "journal size".into(),
         why: format!(
-            "the journal takes {} MiB, {} % of journald's default limit ({} MiB); journald drops the oldest entries beyond it",
+            "the journal takes {} MiB, {} % of journald's default limit ({} MiB; reported from 80 %); journald drops the oldest entries beyond it",
             used >> 20,
             used.saturating_mul(100) / limit,
             limit >> 20
@@ -362,8 +362,13 @@ pub fn trend(records: &[Summary]) -> Vec<String> {
         let big_enough =
             |first: u64| !name.starts_with(FS_BYTES) || now.saturating_sub(first) >= FS_GROWTH_MIN;
         if grew && let Some(Some(first)) = series.first().filter(|f| f.is_some_and(big_enough)) {
+            let by = if name.starts_with(FS_BYTES) {
+                format!(", by {} MiB or more in all", FS_GROWTH_MIN >> 20)
+            } else {
+                String::new()
+            };
             out.push(format!(
-                "{name} grew at each of the last {GROWING} hourly looks with no job running ({first} -> {now})"
+                "{name} grew at each of the last {GROWING} hourly looks with no job running ({first} -> {now}; reported when it grows at {GROWING} looks in a row with no job{by})"
             ));
         }
     }
@@ -395,6 +400,15 @@ pub const DAILY: &[(&str, u64)] = &[
     (TEMP_ENTRIES, 50),
 ];
 
+/// An amount as a person reads it: bytes in MiB, a count as it is.
+fn amount(name: &str, v: u64) -> String {
+    if name.ends_with(" bytes") {
+        format!("{} MiB", v >> 20)
+    } else {
+        v.to_string()
+    }
+}
+
 /// Over the summaries (oldest first): the amounts of [`DAILY`] that grew from each day to the next
 /// for the last [`DAYS`] days, by at least their minimum. A day is the newest look at most 3 hours
 /// older than a whole number of days before the last look; with a day missing, nothing is said.
@@ -424,7 +438,8 @@ pub fn daily(records: &[Summary]) -> Vec<String> {
             && now.saturating_sub(*first) >= *min
         {
             out.push(format!(
-                "{name} grew every day for the last {DAYS} days ({first} -> {now})"
+                "{name} grew every day for the last {DAYS} days ({first} -> {now}; reported when it grows every day for {DAYS} days, by {} or more in all)",
+                amount(name, *min)
             ));
         }
     }
@@ -622,7 +637,7 @@ mod tests {
         assert_eq!(
             trend(&grow),
             vec![format!(
-                "tmp entries grew at each of the last {GROWING} hourly looks with no job running (10 -> 16)"
+                "tmp entries grew at each of the last {GROWING} hourly looks with no job running (10 -> 16; reported when it grows at {GROWING} looks in a row with no job)"
             )]
         );
         // a job in between: its use comes and goes
@@ -675,7 +690,14 @@ mod tests {
         let fast: Vec<Summary> = (0..=GROWING as i64)
             .map(|i| at(i, 29_547_388_928 + i as u64 * 360_000_000))
             .collect();
-        assert_eq!(trend(&fast).len(), 1);
+        let said = trend(&fast);
+        assert_eq!(said.len(), 1);
+        // the warning says what it is judged by
+        assert!(
+            said.iter()
+                .all(|w| w.ends_with("by 1024 MiB or more in all)")),
+            "{said:?}"
+        );
     }
 
     #[test]
@@ -742,7 +764,14 @@ mod tests {
                 s
             })
             .collect();
-        assert_eq!(daily(&grows).len(), 1);
+        let said = daily(&grows);
+        assert_eq!(said.len(), 1);
+        assert!(
+            said.iter().all(|w| w.ends_with(&format!(
+                "; reported when it grows every day for {DAYS} days, by 2000 or more in all)"
+            ))),
+            "{said:?}"
+        );
         // the same with one day where it fell (the kernel freed them)
         let mut freed = grows.clone();
         for s in freed.iter_mut().skip(3 * 24).take(24) {
