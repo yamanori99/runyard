@@ -327,7 +327,10 @@ pub const FS_GROWTH_MIN: u64 = 1 << 30;
 
 /// Over the summaries (oldest first): what appeared at the last look, and amounts that grew at
 /// every one of the last [`GROWING`] looks while no job ran (a job's own use comes and goes; a
-/// leak keeps growing when nothing runs).
+/// leak keeps growing when nothing runs). The amounts of [`DAILY`] are left to [`daily`]: they
+/// grow a little every hour without any job (each start of a timer's service leaves a memory
+/// cgroup that the kernel frees only under memory pressure), and a count of jobs at the hourly
+/// looks does not see the jobs between them.
 pub fn trend(records: &[Summary]) -> Vec<String> {
     let mut out = vec![];
     let n = records.len();
@@ -349,6 +352,9 @@ pub fn trend(records: &[Summary]) -> Vec<String> {
         return out;
     };
     for (name, now) in &last.amounts {
+        if DAILY.iter().any(|(d, _)| d == name) {
+            continue;
+        }
         let series: Vec<Option<u64>> = tail.iter().map(|r| r.amounts.get(name).copied()).collect();
         let grew = series
             .windows(2)
@@ -632,6 +638,23 @@ mod tests {
         }
         assert!(trend(&flat).is_empty());
         assert!(trend(&[]).is_empty());
+    }
+
+    #[test]
+    fn amounts_judged_by_the_day_are_not_judged_by_the_hour() {
+        // timers' services leave dying memory cgroups every hour with no job at all
+        let grow: Vec<Summary> = (0..=GROWING as i64)
+            .map(|i| Summary {
+                at: i * 3600,
+                amounts: DAILY
+                    .iter()
+                    .map(|(name, _)| (name.to_string(), 400 + 10 * i as u64))
+                    .collect(),
+                ..Summary::default()
+            })
+            .collect();
+        assert!(trend(&grow).is_empty());
+        assert!(!DAILY.is_empty());
     }
 
     #[test]
