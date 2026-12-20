@@ -3056,15 +3056,11 @@ mod tests {
                 "RUNYARD-VERSION runyard 0.22.0\nRUNYARD-MACHINE {m}\n"
             ))
         };
-        let (a, b, c) = (
-            st("tiny-alpha"),
-            st("Tiny-Alpha.lab.example"),
-            st("tiny-beta"),
-        );
-        assert_eq!(a.machine.as_deref(), Some("tiny-alpha"));
+        let (a, b, c) = (st("node-a"), st("Node-A.lab.example"), st("node-b"));
+        assert_eq!(a.machine.as_deref(), Some("node-a"));
         assert_eq!(
             same_machine_names([("a", &a), ("b", &b), ("c", &c)].into_iter()),
-            vec!["a and b have the same machine name 'tiny-alpha': their runners would be named alike on GitHub and take each other's registrations".to_string()]
+            vec!["a and b have the same machine name 'node-a': their runners would be named alike on GitHub and take each other's registrations".to_string()]
         );
         assert!(same_machine_names([("a", &a), ("c", &c)].into_iter()).is_empty());
         // a host that does not say its name is not compared

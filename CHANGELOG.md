@@ -54,6 +54,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `sync` shows a host's output laid out again, not as raw JSON lines (`{"event":"output","text":"runyard: ..."}`). The host wrapped the long lines of its events for the terminal that `ssh -t` gives it, so this machine could not read them.
 - An update that takes over from an interrupted one no longer sends SIGTERM to processes named `bootstrap.sh` that are not runyard's (it looked for a script of versions before 0.5).
 
+### Known issues
+
+- GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". It has been seen when many jobs of one repository are queued at once; a likely cause is that a runner, which runs one job per start, is offered a second job just as it took one, and leaves it. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes, and for a day after GitHub cancelled it.
+
 ## [0.22.1] - 2026-12-16
 
 ### Fixed
