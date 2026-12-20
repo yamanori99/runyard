@@ -146,7 +146,11 @@ pub fn step(p: &Paths, t: &mut Turns, out: &mut dyn Out) {
     let states = seats::unit_states();
     let holders = seats::holders(&d, &states);
     let now = crate::host::uptime();
-    let dwell = crate::host::secs_or("RUNYARD_SEAT_DWELL", 30.0);
+    let mut dwell = crate::host::secs_or("RUNYARD_SEAT_DWELL", 30.0);
+    // the rate limit is used up: nothing is known of the queue for a while, and turns are longer
+    if t.demand.as_ref().is_some_and(demand::State::rate_limited) {
+        dwell = dwell.max(demand::LIMITED_DWELL as f64);
+    }
     for (u, _) in &holders {
         if drain::busy_now(u) {
             t.last_busy.insert(u.clone(), now);

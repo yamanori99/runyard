@@ -70,6 +70,7 @@ fn check(owner: &str) -> Result<bool, String> {
     let api = demand::Curl {
         dir: demand::tokens_dir(),
         until: None,
+        memo: None,
     };
     let mut results: Vec<(String, Result<(), String>)> = vec![];
     let mut seen = std::collections::BTreeSet::new();
