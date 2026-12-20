@@ -28,6 +28,8 @@ struct Mock {
     group_open: bool,
     requests: u32,
     with_token: u32,
+    /// answers "304 Not Modified" (to a request with the ETag of the answer it would get)
+    not_modified: u32,
     /// github-authentication-token-expiration, sent with every answer when set
     expires: Option<String>,
     /// repositories GitHub says are public (the rest are private)
@@ -143,6 +145,14 @@ fn answer(m: &mut Mock, path: &str, auth: bool) -> (u16, String) {
     }
 }
 
+/// A weak ETag of an answer's body, in GitHub's form.
+fn etag(body: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut h);
+    format!("W/\"{:016x}\"", h.finish())
+}
+
 fn serve(mock: Arc<Mutex<Mock>>) -> R<u16> {
     let l = TcpListener::bind("0.0.0.0:0").map_err(|e| format!("mock: {e}"))?;
     let port = l.local_addr().map_err(|e| e.to_string())?.port();
@@ -154,34 +164,58 @@ fn serve(mock: Arc<Mutex<Mock>>) -> R<u16> {
                 continue;
             }
             let mut auth = false;
+            let mut condition = None;
             loop {
                 let mut h = String::new();
                 if r.read_line(&mut h).is_err() || h.trim().is_empty() {
                     break;
                 }
-                if h.to_ascii_lowercase()
-                    .starts_with("authorization: bearer github_pat_")
-                {
+                let lower = h.to_ascii_lowercase();
+                if lower.starts_with("authorization: bearer github_pat_") {
                     auth = true;
+                }
+                if lower.starts_with("if-none-match:") {
+                    condition = h.split_once(':').map(|x| x.1.trim().to_string());
                 }
             }
             let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+            // As GitHub: an ETag of the body with every 200, and to a request that names that
+            // ETag (If-None-Match) a 304 without a body. The rate limit's headers say plenty is
+            // left, so the pace of runyard-scout's looks stays the one the test sets.
             let (code, body, expires) = match mock.lock() {
                 Ok(mut m) => {
                     let (c, b) = answer(&mut m, &path, auth);
-                    (c, b, m.expires.clone())
+                    let same = c == 200 && condition.as_deref() == Some(etag(&b).as_str());
+                    if same {
+                        m.not_modified += 1;
+                    }
+                    (if same { 304 } else { c }, b, m.expires.clone())
                 }
                 Err(_) => (500, "{}".into(), None),
             };
             let expires = expires
                 .map(|e| format!("github-authentication-token-expiration: {e}\r\n"))
                 .unwrap_or_default();
+            let rate = "x-ratelimit-limit: 5000\r\nx-ratelimit-remaining: 4900\r\nx-ratelimit-reset: 4102444800\r\n";
             let mut w = &s;
-            let _ = write!(
-                w,
-                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{expires}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = match code {
+                304 => write!(
+                    w,
+                    "HTTP/1.1 304 X\r\netag: {}\r\n{expires}{rate}Connection: close\r\n\r\n",
+                    etag(&body)
+                ),
+                200 => write!(
+                    w,
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\netag: {}\r\n{expires}{rate}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    etag(&body),
+                    body.len()
+                ),
+                _ => write!(
+                    w,
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{expires}{rate}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            };
         }
     });
     Ok(port)
@@ -951,6 +985,12 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         Ok(mock.lock().map(|m| m.with_token > 0).unwrap_or(false))
     })?;
     c.ok("runyard-scout asks GitHub with the owner's read token, which systemd hands it from /etc/runyard/tokens (LoadCredential); it cannot read the directory itself");
+    wait_for(
+        "runyard-scout asked again with the ETag of an answer it has",
+        30,
+        &mut || Ok(mock.lock().map(|m| m.not_modified > 0).unwrap_or(false)),
+    )?;
+    c.ok("runyard-scout asks again with the ETag of the answer it has (If-None-Match) and takes GitHub's 304 for that answer: a look that finds nothing changed does not count against the read token's rate limit");
     // runyard token: kept root-only, tried on each repository of the owner served here, listed,
     // removed; a token GitHub refuses is said, and the command fails
     let token = format!(

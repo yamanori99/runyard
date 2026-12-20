@@ -6,6 +6,14 @@
 //! host's runners of that repository could take (their labels are all among the runners'). The
 //! answer goes to /run/runyard-scout/demand.json, which the seat queue and `status` read.
 //!
+//! GitHub allows a token's user a number of requests an hour (5,000), whichever token and host
+//! they come from. So that several hosts and the user's own tools fit in it, runyard-scout asks
+//! with the ETag of the answer it has, and an answer that did not change does not count ([`Memo`]);
+//! it slows its looks as the limit runs low ([`paced`]) and leaves the last twentieth alone
+//! ([`Rate::reserve`]). When the limit is used up all the same, seats go by turns, in longer
+//! turns ([`LIMITED_DWELL`]), until GitHub counts again; an older answer is never used in its
+//! place ([`FRESH_SECS`]).
+//!
 //! GitHub needs a token to show a private repository's runs. Only a read token is kept on the
 //! host: a fine-grained personal access token with read access to Actions and Metadata of the
 //! owner's repositories, in /etc/runyard/tokens/<owner> (root only, mode 0600). Without a
@@ -184,12 +192,140 @@ pub fn read_token(dir: &Path, owner: &str) -> Result<String, ApiError> {
     }
 }
 
+/// GitHub's count of the requests a token's user may still make (the response headers
+/// `x-ratelimit-limit`, `-remaining` and `-reset`). The count belongs to the user, not to the
+/// token: every host that asks with a token of the same user, and that user's own tools, draw on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Rate {
+    pub limit: u64,
+    pub remaining: u64,
+    /// Unix time at which GitHub starts the count again.
+    pub reset: i64,
+}
+
+impl Rate {
+    /// What is left for others: the last twentieth of the limit is not asked for.
+    pub fn reserve(&self) -> u64 {
+        self.limit / 20
+    }
+
+    /// Nothing may be asked now: only the reserve is left, and the count has not started again.
+    pub fn spent(&self, now: i64) -> bool {
+        self.remaining <= self.reserve() && now < self.reset
+    }
+}
+
+/// "5000 4321 1797781864" (limit, remaining, reset), as curl writes the three headers.
+pub fn parse_rate(h: &str) -> Option<Rate> {
+    let mut w = h.split_whitespace();
+    let r = Rate {
+        limit: w.next()?.parse().ok()?,
+        remaining: w.next()?.parse().ok()?,
+        reset: w.next()?.parse().ok()?,
+    };
+    (w.next().is_none() && r.limit > 0).then_some(r)
+}
+
+/// An ETag as GitHub sends it (`W/"<hex>"` or `"<hex>"`): only such a value is sent back, so that
+/// nothing GitHub answers can add a line to curl's config.
+pub fn valid_etag(e: &str) -> bool {
+    let inner = e.strip_prefix("W/").unwrap_or(e);
+    (3..=200).contains(&inner.len())
+        && inner.starts_with('"')
+        && inner.ends_with('"')
+        && inner.get(1..inner.len() - 1).is_some_and(|x| {
+            x.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_+=/.:".contains(c))
+        })
+}
+
+/// At most this many answers are remembered (each run asked about is one): past it, all are
+/// forgotten and asked for again.
+const MEMO_MAX: usize = 512;
+
+/// What runyard-scout remembers of GitHub's answers between its looks, in its memory only (nothing
+/// of it is written to a file):
+///
+/// - each answer with its ETag. The next request for the same path sends the ETag
+///   (`If-None-Match`), and GitHub answers 304 without a body when nothing changed. A 304 to a
+///   request with a token does not count against the rate limit (GitHub's REST API best
+///   practices), and most looks find nothing changed;
+/// - the rate limit as the last answer told it, and how many answers counted since
+///   [`Memo::start_look`], for the pace of the looks ([`paced`]).
+#[derive(Default)]
+pub struct Memo {
+    answers: std::sync::Mutex<BTreeMap<String, (String, serde_json::Value)>>,
+    rate: std::sync::Mutex<Option<Rate>>,
+    counted: std::sync::atomic::AtomicU32,
+}
+
+impl Memo {
+    fn key(owner: &str, path: &str) -> String {
+        format!("{owner} {path}")
+    }
+
+    fn etag(&self, owner: &str, path: &str) -> Option<String> {
+        let a = self.answers.lock().ok()?;
+        a.get(&Self::key(owner, path)).map(|x| x.0.clone())
+    }
+
+    fn kept(&self, owner: &str, path: &str) -> Option<serde_json::Value> {
+        let a = self.answers.lock().ok()?;
+        a.get(&Self::key(owner, path)).map(|x| x.1.clone())
+    }
+
+    fn keep(&self, owner: &str, path: &str, etag: &str, v: &serde_json::Value) {
+        let Ok(mut a) = self.answers.lock() else {
+            return;
+        };
+        let key = Self::key(owner, path);
+        if !valid_etag(etag) {
+            a.remove(&key);
+            return;
+        }
+        if a.len() >= MEMO_MAX && !a.contains_key(&key) {
+            a.clear();
+        }
+        a.insert(key, (etag.to_string(), v.clone()));
+    }
+
+    fn forget(&self, owner: &str, path: &str) {
+        if let Ok(mut a) = self.answers.lock() {
+            a.remove(&Self::key(owner, path));
+        }
+    }
+
+    /// The rate limit as GitHub last told it.
+    pub fn rate(&self) -> Option<Rate> {
+        self.rate.lock().ok().and_then(|r| *r)
+    }
+
+    fn note_rate(&self, r: Rate) {
+        if let Ok(mut m) = self.rate.lock() {
+            *m = Some(r);
+        }
+    }
+
+    /// A look starts: the answers that count are counted from here.
+    pub fn start_look(&self) {
+        self.counted.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The answers since [`Memo::start_look`] that count against the rate limit (every answer
+    /// but a 304).
+    pub fn counted(&self) -> u32 {
+        self.counted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// The API through curl, with the token from tokens_dir().
 pub struct Curl {
     pub dir: PathBuf,
     /// No request is started after this: the rest of a look waits for the next one (each request
     /// takes at most 10 s, so a look ends by the deadline plus 10 s; runyard-scout's watchdog).
     pub until: Option<std::time::Instant>,
+    /// runyard-scout's memory of the answers and of the rate limit; None for a single request.
+    pub memo: Option<std::sync::Arc<Memo>>,
 }
 
 /// A path for the API: only the characters our requests use, so it is safe in curl's config.
@@ -197,6 +333,48 @@ fn safe_path(p: &str) -> bool {
     p.starts_with('/')
         && p.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/_.-?=&,".contains(c))
+}
+
+/// curl's output taken apart: the body, then the lines its `write-out` adds ([`write_out`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer<'a> {
+    pub body: &'a str,
+    /// `github-authentication-token-expiration`; None when the line is missing.
+    pub expiry: Option<&'a str>,
+    pub etag: &'a str,
+    pub rate: Option<Rate>,
+    /// 0: no HTTP answer.
+    pub status: u16,
+}
+
+/// What curl writes after the body: one line per header asked for, then the status.
+fn write_out() -> String {
+    format!(
+        "\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n{ETAG_MARK}%header{{etag}}\\n{RATE_MARK}%header{{x-ratelimit-limit}} %header{{x-ratelimit-remaining}} %header{{x-ratelimit-reset}}\\n%{{http_code}}"
+    )
+}
+
+/// The last line of `rest` when it starts with `mark`: what is before it, and the line's value.
+fn cut<'a>(rest: &'a str, mark: &str) -> (&'a str, Option<&'a str>) {
+    match rest.rsplit_once(&format!("\n{mark}")) {
+        Some((b, v)) if !v.contains('\n') => (b, Some(v.trim())),
+        _ => (rest, None),
+    }
+}
+
+pub fn split_answer(out: &str) -> Answer<'_> {
+    let (rest, code) = out.rsplit_once('\n').unwrap_or(("", out));
+    let status: u16 = code.trim().parse().unwrap_or(0);
+    let (rest, rate) = cut(rest, RATE_MARK);
+    let (rest, etag) = cut(rest, ETAG_MARK);
+    let (body, expiry) = cut(rest, EXPIRY_MARK);
+    Answer {
+        body,
+        expiry,
+        etag: etag.unwrap_or(""),
+        rate: rate.and_then(parse_rate),
+        status,
+    }
 }
 
 impl Api for Curl {
@@ -212,8 +390,35 @@ impl Api for Curl {
         let token = read_token(&self.dir, owner)?;
         let base = crate::host::test_env("RUNYARD_GITHUB_API")
             .unwrap_or_else(|| "https://api.github.com".into());
+        self.ask(&base, &token, owner, path)
+    }
+}
+
+impl Curl {
+    /// One GET of `base``path` with the owner's token, through curl.
+    fn ask(
+        &self,
+        base: &str,
+        token: &str,
+        owner: &str,
+        path: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        let memo = self.memo.as_deref();
+        // only the reserve is left: it is not asked for (the count is the user's, see Rate)
+        if memo
+            .and_then(Memo::rate)
+            .is_some_and(|r| r.spent(now_epoch()))
+        {
+            return Err(ApiError::RateLimited);
+        }
+        let condition = memo
+            .and_then(|m| m.etag(owner, path))
+            .filter(|e| valid_etag(e))
+            .map(|e| format!("header = \"If-None-Match: {}\"\n", e.replace('"', "\\\"")))
+            .unwrap_or_default();
         let config = format!(
-            "silent\nshow-error\nconnect-timeout = 5\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nurl = \"{base}{path}\"\nwrite-out = \"\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n%{{http_code}}\"\n"
+            "silent\nshow-error\nconnect-timeout = 5\nmax-time = 10\nheader = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\n{condition}url = \"{base}{path}\"\nwrite-out = \"{}\"\n",
+            write_out()
         );
         let mut child = Command::new("curl")
             .args(["--config", "-"])
@@ -230,29 +435,47 @@ impl Api for Curl {
             .wait_with_output()
             .map_err(|e| ApiError::Unreachable(format!("curl: {e}")))?;
         let out = String::from_utf8_lossy(&o.stdout);
-        let (rest, code) = out.rsplit_once('\n').unwrap_or(("", &out));
-        let status: u16 = code.trim().parse().unwrap_or(0);
-        let (body, expiry) = match rest.rsplit_once(&format!("\n{EXPIRY_MARK}")) {
-            Some((b, e)) => (b, Some(e.trim())),
-            None => (rest, None),
-        };
-        if status == 200
-            && let Some(e) = expiry
+        let a = split_answer(&out);
+        if a.status == 200
+            && let Some(e) = a.expiry
         {
             note_expiry(&expiry_dir(), owner, e);
         }
-        if !o.status.success() || status == 0 {
+        if !o.status.success() || a.status == 0 {
             let err = String::from_utf8_lossy(&o.stderr);
             return Err(ApiError::Unreachable(
                 err.lines().next().unwrap_or("no answer").trim().to_string(),
             ));
         }
-        classify(owner, path, status, body)
+        let Some(memo) = memo else {
+            return classify(owner, path, a.status, a.body);
+        };
+        if let Some(r) = a.rate {
+            memo.note_rate(r);
+        }
+        if a.status == 304 {
+            // nothing changed since the answer kept; one sent without a condition never is 304
+            return memo.kept(owner, path).ok_or(ApiError::Http {
+                path: path.into(),
+                status: 304,
+            });
+        }
+        memo.counted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let v = classify(owner, path, a.status, a.body);
+        match &v {
+            Ok(v) => memo.keep(owner, path, a.etag, v),
+            Err(_) => memo.forget(owner, path),
+        }
+        v
     }
 }
 
 /// Precedes the token's expiry (a response header) in curl's output.
 const EXPIRY_MARK: &str = "runyard-token-expiry:";
+/// Precede the answer's ETag and the rate limit there.
+const ETAG_MARK: &str = "runyard-etag:";
+const RATE_MARK: &str = "runyard-rate:";
 
 /// When each owner's read token expires, as GitHub says with every answer (unix seconds; the
 /// header is absent for a token without an expiry).
@@ -562,12 +785,31 @@ pub struct State {
     /// Why a group's answer is an older one (group -> error).
     #[serde(default)]
     pub late: BTreeMap<String, String>,
+    /// The read token's rate limit as GitHub last told it.
+    #[serde(default)]
+    pub rate: Option<Rate>,
+    /// When, in the last day, the rate limit was found used up (Unix times).
+    #[serde(default)]
+    pub limited_at: Vec<i64>,
 }
 
 /// A look older than this is not used: seats go by turns again.
 pub const FRESH_SECS: i64 = 90;
 
+/// While the rate limit is used up, an idle runner keeps its seat this long before it gives it
+/// up by turns (seconds; 30 otherwise). Nothing is known of the queue then, for up to an hour,
+/// so every runner that goes offline may be the one GitHub is handing a job to
+/// (runyard_scheduler::seats::HANDOFF): fewer, longer turns leave fewer such moments.
+pub const LIMITED_DWELL: u64 = 120;
+
 impl State {
+    /// Seats go by turns because the rate limit is used up.
+    pub fn rate_limited(&self) -> bool {
+        self.fallback
+            .as_deref()
+            .is_some_and(|f| f.contains("rate limit"))
+    }
+
     /// The demand per group, if it is known and fresh: the only way the seats get a demand to
     /// decide on (runyard_scheduler::fresh::Fresh).
     pub fn fresh(&self, now: i64) -> Option<Fresh<BTreeMap<String, Need>>> {
@@ -949,6 +1191,55 @@ pub fn interval(poll: f64, repos: usize) -> f64 {
     poll.max((repos as f64 * 2.4).min((FRESH_SECS - 10) as f64))
 }
 
+/// Of what the rate limit still allows before GitHub starts the count again, one host plans to
+/// use this share. The plan is made again after every look, from what is then left, so hosts
+/// that share a limit each slow down as it shrinks: up to four of them, with every answer
+/// counting, do not reach the reserve (more can, shortly before GitHub counts again; seats
+/// then go by turns until it does).
+const PACE_SHARE: f64 = 0.25;
+
+/// Seconds until the next look, when the last one took `counted` answers that count against the
+/// rate limit: `base` ([`interval`]), or longer, so that looks like it, until the count starts
+/// again, stay within this host's share of what is left ([`PACE_SHARE`], without the reserve).
+/// Never past FRESH_SECS - 10, as `interval`; a look whose answers were all "nothing changed"
+/// costs nothing and keeps the base.
+pub fn paced(base: f64, counted: u32, rate: Option<Rate>, now: i64) -> f64 {
+    let cap = ((FRESH_SECS - 10) as f64).max(base);
+    let Some(r) = rate.filter(|r| counted > 0 && now < r.reset) else {
+        return base;
+    };
+    let budget = r.remaining.saturating_sub(r.reserve()) as f64 * PACE_SHARE;
+    let left = (r.reset - now).min(3600) as f64;
+    if budget < 1.0 {
+        return cap;
+    }
+    (f64::from(counted) * left / budget).clamp(base, cap)
+}
+
+/// Seconds until GitHub is asked again after the rate limit was used up: when the count starts
+/// again (and 5 s), at least a minute and at most an hour; 10 minutes when GitHub did not say.
+pub fn after_limit(rate: Option<Rate>, now: i64) -> f64 {
+    match rate {
+        Some(r) => (r.reset - now + 5).clamp(60, 3600) as f64,
+        None => 600.0,
+    }
+}
+
+/// The times of the last day at which the rate limit was found used up, with `now` added when
+/// this look found it so and the one before did not.
+pub fn limited_times(prev: Option<&State>, limited: bool, now: i64) -> Vec<i64> {
+    let mut v: Vec<i64> = prev
+        .map(|p| p.limited_at.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| now - t < 86400 && *t <= now)
+        .collect();
+    if limited && !prev.is_some_and(State::rate_limited) {
+        v.push(now);
+    }
+    v
+}
+
 /// Where runyard-scout writes the time (Unix seconds) it started: a look older than that is
 /// from before it, and is not a sign of a stuck runyard-scout while its first look runs.
 pub fn started_path() -> PathBuf {
@@ -976,6 +1267,21 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
     };
     if let Some(f) = &st.fallback {
         let problem = !f.split("; ").all(|x| x.starts_with("no read token"));
+        if st.rate_limited() {
+            let again = match st.rate {
+                Some(r) if r.reset > now => format!(
+                    "GitHub counts again in {} min, and is asked then",
+                    (r.reset - now + 59) / 60
+                ),
+                _ => "GitHub is asked again within 10 min".into(),
+            };
+            return (
+                format!(
+                    "by turns: an idle runner gives its seat up after {LIMITED_DWELL} s; queued jobs unknown: {f} ({again}; the limit is shared by every host and tool that uses a token of the same user)"
+                ),
+                problem,
+            );
+        }
         return (
             format!(
                 "by turns: an idle runner gives its seat up after 30 s; queued jobs unknown: {f}"
@@ -1041,12 +1347,31 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
             late.join("; ")
         )
     };
+    let left = match st.rate {
+        Some(r) if r.reset > now => format!(
+            "; {} of {} requests left to the read token's user until GitHub counts again",
+            r.remaining, r.limit
+        ),
+        _ => String::new(),
+    };
+    let limited = st
+        .limited_at
+        .iter()
+        .filter(|t| now - **t < 86400 && **t <= now)
+        .count();
+    let used_up = if limited == 0 {
+        String::new()
+    } else {
+        format!(
+            "; the read token's rate limit was used up {limited} time(s) in the last 24 hours, and seats went by turns until GitHub counted again (the limit is shared by every host and tool that uses a token of the same user)"
+        )
+    };
     (
         format!(
-            "to the repositories whose jobs are queued (GitHub asked {age} s ago): {}{late}",
+            "to the repositories whose jobs are queued (GitHub asked {age} s ago{left}): {}{late}{used_up}",
             waiting.join("; ")
         ),
-        false,
+        limited > 0,
     )
 }
 
@@ -1873,5 +2198,382 @@ mod tests {
                 .as_deref()
                 .is_some_and(|f| f.contains("rejected"))
         );
+    }
+
+    // ---- the rate limit: answers remembered, the pace of the looks ----------------------------
+
+    #[test]
+    fn curl_output_is_taken_apart() {
+        let out = "{\"a\": 1}\nrunyard-token-expiry:2026-12-31 09:00:00 UTC\nrunyard-etag:W/\"abc\"\nrunyard-rate:5000 4321 1797781864\n200";
+        assert_eq!(
+            split_answer(out),
+            Answer {
+                body: "{\"a\": 1}",
+                expiry: Some("2026-12-31 09:00:00 UTC"),
+                etag: "W/\"abc\"",
+                rate: Some(Rate {
+                    limit: 5000,
+                    remaining: 4321,
+                    reset: 1797781864
+                }),
+                status: 200,
+            }
+        );
+        // nothing changed: no body, and the headers a 304 carries
+        let a = split_answer(
+            "\nrunyard-token-expiry:\nrunyard-etag:W/\"abc\"\nrunyard-rate:5000 4321 1797781864\n304",
+        );
+        assert_eq!((a.body, a.expiry, a.status), ("", Some(""), 304));
+        // an answer without these headers (not GitHub's): empty values, no rate
+        let a = split_answer("{}\nrunyard-token-expiry:\nrunyard-etag:\nrunyard-rate:  \n200");
+        assert_eq!((a.body, a.etag, a.rate, a.status), ("{}", "", None, 200));
+        // no HTTP answer at all
+        assert_eq!(split_answer("").status, 0);
+    }
+
+    #[test]
+    fn rate_and_etag_are_read_strictly() {
+        assert_eq!(parse_rate("5000 0 10").map(|r| r.remaining), Some(0));
+        assert_eq!(parse_rate("5000 10"), None);
+        assert_eq!(parse_rate("5000 10 x"), None);
+        assert_eq!(parse_rate("0 0 0"), None);
+        assert_eq!(parse_rate("5000 10 20 30"), None);
+        assert!(valid_etag("W/\"e6ca171377cd2de70527505f9def3f97\""));
+        assert!(valid_etag("\"e6ca\""));
+        // what could add a line or a second header to curl's config is never sent back
+        for bad in [
+            "",
+            "e6ca",
+            "W/\"\"",
+            "\"a\"b\"",
+            "\"a\nurl = x\"",
+            "\"a\\\"",
+            "\"a b\"",
+        ] {
+            assert!(!valid_etag(bad), "{bad:?}");
+        }
+        let r = Rate {
+            limit: 5000,
+            remaining: 250,
+            reset: 100,
+        };
+        assert_eq!(r.reserve(), 250);
+        assert!(r.spent(99));
+        // GitHub counts again from `reset`
+        assert!(!r.spent(100));
+        assert!(
+            !Rate {
+                remaining: 251,
+                ..r
+            }
+            .spent(99)
+        );
+    }
+
+    #[test]
+    fn looks_slow_down_as_the_rate_limit_runs_low() {
+        let rate = |remaining, reset| {
+            Some(Rate {
+                limit: 5000,
+                remaining,
+                reset,
+            })
+        };
+        // nothing counted (every answer said "nothing changed"), or nothing known: the base
+        assert_eq!(paced(15.0, 0, rate(300, 3600), 0), 15.0);
+        assert_eq!(paced(15.0, 10, None, 0), 15.0);
+        // GitHub counts again already: the base
+        assert_eq!(paced(15.0, 10, rate(0, 100), 100), 15.0);
+        // plenty left for looks that cost little: the base
+        assert_eq!(paced(15.0, 2, rate(5000, 3600), 0), 15.0);
+        // 10 answers a look, 1,250 left of which 250 are the reserve, a quarter of the rest this
+        // host's, 30 minutes to go: 10 * 1800 / 250 = 72 s
+        assert_eq!(paced(15.0, 10, rate(1250, 1800), 0), 72.0);
+        // only the reserve left: as slow as a look may be
+        assert_eq!(paced(15.0, 10, rate(250, 1800), 0), 80.0);
+        assert_eq!(paced(15.0, 10, rate(0, 1800), 0), 80.0);
+        // never faster than the base, never slower than a look may be
+        for counted in [1, 7, 40, 400] {
+            for remaining in [0, 100, 251, 600, 2500, 5000] {
+                for left in [1, 60, 900, 3600] {
+                    let s = paced(15.0, counted, rate(remaining, left), 0);
+                    assert!(
+                        (15.0..=80.0).contains(&s),
+                        "{counted} {remaining} {left}: {s}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Hosts that share one user's limit, each asking as [`paced`] says, with every answer
+    /// counting (the worst case: something changes in every look): the limit is not used up
+    /// before GitHub counts again. Without the pace, 4 hosts at 10 answers every 15 s would ask
+    /// 9,600 times an hour of 5,000 (2 hosts with 5 repositories each used it up every hour).
+    #[test]
+    fn hosts_that_share_a_limit_do_not_use_it_up() {
+        for hosts in 1..=4usize {
+            let (limit, cost) = (5000u64, 10u32);
+            let mut remaining = limit;
+            let mut next = vec![0.0f64; hosts];
+            let mut now = 0.0;
+            while now < 3600.0 {
+                for n in next.iter_mut().filter(|n| **n <= now) {
+                    let r = Rate {
+                        limit,
+                        remaining,
+                        reset: 3600,
+                    };
+                    assert!(
+                        !r.spent(now as i64),
+                        "{hosts} hosts: only the reserve was left at {now} s"
+                    );
+                    remaining = remaining.saturating_sub(u64::from(cost));
+                    let seen = Rate { remaining, ..r };
+                    *n = now + paced(15.0, cost, Some(seen), now as i64);
+                }
+                now += 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn after_the_limit_github_is_asked_when_it_counts_again() {
+        let r = |reset| {
+            Some(Rate {
+                limit: 5000,
+                remaining: 0,
+                reset,
+            })
+        };
+        assert_eq!(after_limit(r(1600), 1000), 605.0);
+        // at least a minute, at most an hour (a clock that is off)
+        assert_eq!(after_limit(r(1000), 1000), 60.0);
+        assert_eq!(after_limit(r(90000), 1000), 3600.0);
+        assert_eq!(after_limit(None, 1000), 600.0);
+    }
+
+    #[test]
+    fn the_times_the_limit_was_used_up_are_kept_for_a_day() {
+        let limited = State {
+            at: 1000,
+            fallback: Some(ApiError::RateLimited.to_string()),
+            ..State::default()
+        };
+        assert!(limited.rate_limited());
+        assert!(!State::default().rate_limited());
+        // found used up: noted once, not again at each look while it lasts
+        assert_eq!(limited_times(None, true, 1000), vec![1000]);
+        let st = State {
+            limited_at: vec![1000],
+            ..limited.clone()
+        };
+        assert_eq!(limited_times(Some(&st), true, 1600), vec![1000]);
+        // back, and used up again later: a second time
+        let back = State {
+            fallback: None,
+            ..st.clone()
+        };
+        assert_eq!(limited_times(Some(&back), false, 2000), vec![1000]);
+        assert_eq!(limited_times(Some(&back), true, 5000), vec![1000, 5000]);
+        // forgotten after a day
+        assert!(limited_times(Some(&back), false, 1000 + 86400).is_empty());
+    }
+
+    #[test]
+    fn status_says_what_the_rate_limit_did() {
+        let rate = Some(Rate {
+            limit: 5000,
+            remaining: 4321,
+            reset: 1900,
+        });
+        let fine = State {
+            at: 1000,
+            rate,
+            ..State::default()
+        };
+        assert_eq!(
+            summary(Some(&fine), 1010, None),
+            (
+                "to the repositories whose jobs are queued (GitHub asked 10 s ago; 4321 of 5000 requests left to the read token's user until GitHub counts again): no job queued".into(),
+                false
+            )
+        );
+        // used up within the last day: a warning, also after it is back
+        let was = State {
+            limited_at: vec![500, 900],
+            ..fine.clone()
+        };
+        let (line, problem) = summary(Some(&was), 1010, None);
+        assert!(problem);
+        assert!(
+            line.ends_with("no job queued; the read token's rate limit was used up 2 time(s) in the last 24 hours, and seats went by turns until GitHub counted again (the limit is shared by every host and tool that uses a token of the same user)"),
+            "{line}"
+        );
+        assert!(!summary(Some(&was), 900 + 86400, None).0.contains("used up"));
+        // used up now: longer turns, and when GitHub is asked again
+        let now_limited = State {
+            fallback: Some(ApiError::RateLimited.to_string()),
+            rate: Some(Rate {
+                limit: 5000,
+                remaining: 0,
+                reset: 1900,
+            }),
+            ..fine
+        };
+        assert_eq!(
+            summary(Some(&now_limited), 1010, None),
+            (
+                "by turns: an idle runner gives its seat up after 120 s; queued jobs unknown: GitHub's rate limit for the read token is used up (GitHub counts again in 15 min, and is asked then; the limit is shared by every host and tool that uses a token of the same user)".into(),
+                true
+            )
+        );
+    }
+
+    /// A stand-in for api.github.com that does what GitHub does with a conditional request: an
+    /// ETag of the body with every 200, a 304 without a body for a matching `If-None-Match`, and
+    /// the rate limit's headers, where a 304 does not count.
+    struct Github {
+        /// Its address.
+        at: String,
+        /// The body it serves (to change).
+        body: std::sync::Arc<Mutex<String>>,
+        /// What it saw: (requests, 304s sent).
+        seen: std::sync::Arc<Mutex<(u32, u32)>>,
+    }
+
+    impl Github {
+        fn saw(&self) -> (u32, u32) {
+            *self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    fn github(remaining: u64) -> Github {
+        use std::hash::{Hash, Hasher};
+        use std::io::{BufRead, BufReader};
+        let body = std::sync::Arc::new(Mutex::new(String::from("{\"jobs\": []}")));
+        let seen = std::sync::Arc::new(Mutex::new((0u32, 0u32)));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let at = format!("http://{}", l.local_addr().expect("address"));
+        let (b, n) = (body.clone(), seen.clone());
+        std::thread::spawn(move || {
+            let mut remaining = remaining;
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(&s);
+                let mut condition = None;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.strip_prefix("If-None-Match: ") {
+                        condition = Some(v.trim().to_string());
+                    }
+                }
+                let body = b.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                body.hash(&mut hash);
+                let etag = format!("W/\"{:016x}\"", hash.finish());
+                let same = condition.as_deref() == Some(etag.as_str());
+                {
+                    let mut n = n.lock().unwrap_or_else(PoisonError::into_inner);
+                    n.0 += 1;
+                    n.1 += u32::from(same);
+                }
+                if !same {
+                    remaining = remaining.saturating_sub(1);
+                }
+                let rate = format!(
+                    "x-ratelimit-limit: 5000\r\nx-ratelimit-remaining: {remaining}\r\nx-ratelimit-reset: 4102444800\r\n"
+                );
+                let mut w = &s;
+                let _ = if same {
+                    write!(
+                        w,
+                        "HTTP/1.1 304 Not Modified\r\netag: {etag}\r\n{rate}Connection: close\r\n\r\n"
+                    )
+                } else {
+                    write!(
+                        w,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\netag: {etag}\r\n{rate}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+            }
+        });
+        Github { at, body, seen }
+    }
+
+    /// The stand-in does not look at the token.
+    const TOKEN: &str = "not-a-token";
+
+    #[test]
+    fn an_answer_that_did_not_change_is_not_asked_for_in_full_again() {
+        let gh = github(5000);
+        let at = gh.at.clone();
+        let memo = std::sync::Arc::new(Memo::default());
+        let api = Curl {
+            dir: PathBuf::new(),
+            until: None,
+            memo: Some(memo.clone()),
+        };
+        let path = "/repos/acme/paper/actions/runs/1/jobs?filter=latest&per_page=100";
+        let saw = || gh.saw();
+        memo.start_look();
+        let first = api.ask(&at, TOKEN, "acme", path);
+        assert_eq!(first, Ok(serde_json::json!({"jobs": []})));
+        assert_eq!((saw(), memo.counted()), ((1, 0), 1));
+        assert_eq!(memo.rate().map(|r| r.remaining), Some(4999));
+        // the same again: asked with the ETag, answered 304, the answer kept is given, and it
+        // does not count
+        memo.start_look();
+        assert_eq!(api.ask(&at, TOKEN, "acme", path), first);
+        assert_eq!((saw(), memo.counted()), ((2, 1), 0));
+        assert_eq!(memo.rate().map(|r| r.remaining), Some(4999));
+        // another path or owner has no ETag of its own yet
+        assert_eq!(
+            api.ask(&at, TOKEN, "acme", "/repos/acme/paper"),
+            first.clone()
+        );
+        assert_eq!(saw(), (3, 1));
+        // GitHub's answer changed: the new one, in full, and it is the one kept from now on
+        *gh.body.lock().unwrap_or_else(PoisonError::into_inner) = "{\"jobs\": [1]}".into();
+        memo.start_look();
+        let changed = api.ask(&at, TOKEN, "acme", path);
+        assert_eq!(changed, Ok(serde_json::json!({"jobs": [1]})));
+        assert_eq!((saw(), memo.counted()), ((4, 1), 1));
+        assert_eq!(api.ask(&at, TOKEN, "acme", path), changed);
+        assert_eq!(saw(), (5, 2));
+        // without the memory (a single request, as `runyard token` makes): no condition
+        let plain = Curl {
+            dir: PathBuf::new(),
+            until: None,
+            memo: None,
+        };
+        assert_eq!(plain.ask(&at, TOKEN, "acme", path), changed);
+        assert_eq!(saw(), (6, 2));
+    }
+
+    #[test]
+    fn the_last_of_the_rate_limit_is_not_asked_for() {
+        // 252 left of 5,000: one more answer leaves 251, the next the reserve of 250
+        let gh = github(252);
+        let at = gh.at.clone();
+        let memo = std::sync::Arc::new(Memo::default());
+        let api = Curl {
+            dir: PathBuf::new(),
+            until: None,
+            memo: Some(memo.clone()),
+        };
+        let saw = || gh.saw().0;
+        assert!(api.ask(&at, TOKEN, "acme", "/repos/acme/a").is_ok());
+        assert!(api.ask(&at, TOKEN, "acme", "/repos/acme/b").is_ok());
+        assert_eq!((saw(), memo.rate().map(|r| r.remaining)), (2, Some(250)));
+        // from here on GitHub is not asked: the request is not made
+        assert_eq!(
+            api.ask(&at, TOKEN, "acme", "/repos/acme/c"),
+            Err(ApiError::RateLimited)
+        );
+        assert_eq!(saw(), 2);
     }
 }

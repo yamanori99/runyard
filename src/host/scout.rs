@@ -43,6 +43,8 @@ pub struct Scout {
     stuck_said: BTreeSet<String>,
     /// Queued jobs seen, to find those GitHub cancels as not acquired (not_acquired.rs).
     lost: master::not_acquired::Watch,
+    /// GitHub's answers and its rate limit, remembered between the looks (demand::Memo).
+    memo: std::sync::Arc<demand::Memo>,
 }
 
 /// A queued job that has waited this long while a runner of its repository is online here is
@@ -119,9 +121,10 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
     master::stuck::write(&master::stuck::path(), &stuck);
 }
 
-/// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15; after the
-/// rate limit is used up, after 10 minutes; after another error, after a minute). Not while an
-/// update or OS maintenance runs.
+/// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15, and less often
+/// while the rate limit runs low, demand::paced; after the rate limit is used up, when GitHub
+/// counts again; after another error, after a minute). Not while an update or OS maintenance
+/// runs.
 fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     let now = crate::host::uptime();
     // also during an update: only a read, and status should not show a stale queue
@@ -135,7 +138,9 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
         dir: demand::token_source(),
         // a look at GitHub holds up the seats; it is cut at a minute (the watchdog)
         until: Some(std::time::Instant::now() + std::time::Duration::from_secs(50)),
+        memo: Some(t.memo.clone()),
     };
+    t.memo.start_look();
     let epoch = demand::now_epoch();
     let group_secs = crate::host::secs_or("RUNYARD_GROUP_POLL", demand::GROUP_SECS as f64) as i64;
     t.groups
@@ -149,10 +154,8 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     // repositories with queued jobs and no runner here: looked for less often, kept in between
     let unserved_every =
         crate::host::secs_or("RUNYARD_UNSERVED_POLL", demand::UNSERVED_SECS as f64) as i64;
-    let limited = st
-        .fallback
-        .as_deref()
-        .is_some_and(|f| f.contains("rate limit"));
+    let limited = st.rate_limited();
+    st.limited_at = demand::limited_times(prev.as_ref(), limited, epoch);
     match prev {
         Some(p)
             if limited || (epoch - p.unserved_at < unserved_every && epoch >= p.unserved_at) =>
@@ -207,15 +210,27 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
             }
         }
     }
+    st.rate = t.memo.rate();
     t.next_look = now
         + match st.fallback.as_deref() {
-            None => demand::interval(poll, demand::repos_asked(&served, &t.groups)),
-            Some(f) if f.contains("rate limit") => 600.0,
+            // slower while the rate limit runs low (the answers of this look that counted)
+            None => demand::paced(
+                demand::interval(poll, demand::repos_asked(&served, &t.groups)),
+                t.memo.counted(),
+                st.rate,
+                epoch,
+            ),
+            Some(_) if limited => demand::after_limit(st.rate, epoch),
             Some(_) => poll.max(60.0),
         };
     let before = t.demand.as_ref().and_then(|d| d.fallback.clone());
     if before != st.fallback {
         match &st.fallback {
+            Some(f) if limited => out.line(&format!(
+                "seats go by turns (an idle runner gives its seat up after {} s): {f}; GitHub is asked again in {:.0} s",
+                demand::LIMITED_DWELL,
+                t.next_look - now
+            )),
             Some(f) => out.line(&format!(
                 "seats go by turns (an idle runner gives its seat up after 30 s): {f}"
             )),
@@ -271,6 +286,7 @@ fn identify(t: &mut Scout, u: &str, out: &mut dyn Out) {
         dir: demand::token_source(),
         // one request (10 s at most), well within the watchdog
         until: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+        memo: Some(t.memo.clone()),
     };
     let name = master::job_sizes::read_name(u);
     match job_link::resolve(u, &api, &crate::host::hostname(), name) {

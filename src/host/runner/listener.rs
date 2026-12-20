@@ -454,6 +454,7 @@ fn latest_release() -> Result<String, String> {
         let api = crate::host::master::demand::Curl {
             dir: dir.clone(),
             until: None,
+            memo: None,
         };
         use crate::host::master::demand::Api;
         return api

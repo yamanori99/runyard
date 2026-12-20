@@ -279,3 +279,5 @@ Create a fine-grained token at <https://github.com/settings/personal-access-toke
 - **Expiry:** give it one. `status` and `doctor` say so from 14 days before it expires.
 
 A leaked token lets someone read workflow runs and their logs, nothing more.
+
+GitHub allows a user a number of requests an hour (5,000), counted over all of that user's tokens, hosts and tools. A token per host does not raise it. Each host therefore asks in a way that does not count when nothing changed, slows down as the limit runs low, and leaves the last twentieth of it alone. `status` shows what is left. If the limit is used up all the same, seats go by turns until GitHub counts again, and `status` and `doctor` warn about it for a day.
