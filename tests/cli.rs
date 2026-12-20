@@ -410,10 +410,7 @@ fn doctor_says_which_read_tokens_a_host_lacks() {
         "{out}"
     );
     assert!(out.contains("installs no new runyard by itself"), "{out}");
-    assert!(
-        out.contains("runyard token set OWNER --host <host>"),
-        "{out}"
-    );
+    assert!(out.contains("runyard token set OWNER --host "), "{out}");
     assert_eq!(code, 0, "{out}");
     // one for another owner than the host serves: that owner is named
     f.write(
@@ -981,12 +978,15 @@ LOG"#,
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain", "--offline"]);
     assert!(out.contains("GitHub rejected its sign-in"), "{out}");
+    // registered again by sync, from the declaration; started by hand only if GitHub has it
+    assert!(out.contains("runyard sync registers it again"), "{out}");
     assert!(
-        out.contains("runyard add example/paper-2026 --reregister"),
+        out.contains("sudo runyard start example.paper-2026.1"),
         "{out}"
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
     assert!(out.contains("sign-in rejected by GitHub"), "{out}");
+    assert!(out.contains("runyard sync registers it again"), "{out}");
 }
 
 #[test]
@@ -1108,7 +1108,23 @@ fn a_hosts_doctor_is_laid_out_here_as_it_is_there() {
     );
     let (_, here, err) = f.run(&["--host", "host-a", "doctor", "--offline"]);
     let (_, there, _) = f.run(&["--root", &root_arg(&f), "doctor", "--offline"]);
-    assert_eq!(here, there, "{err}");
+    // laid out here, a command for the host is the one run here (--host and the machine's name);
+    // read there, the one run there
+    let here_cmd = "runyard remove example.draft.1 --purge --host ";
+    assert!(here.contains(here_cmd), "{here}");
+    assert!(
+        there.contains("sudo runyard remove example.draft.1 --purge"),
+        "{there}"
+    );
+    let as_there: String = here
+        .lines()
+        .map(|l| match l.find(here_cmd) {
+            Some(i) => format!("{}sudo runyard remove example.draft.1 --purge", &l[..i]),
+            None => l.to_string(),
+        })
+        .map(|l| l + "\n")
+        .collect();
+    assert_eq!(as_there, there, "{err}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     // a host whose runyard does not know --events is asked for its own output
     assert!(

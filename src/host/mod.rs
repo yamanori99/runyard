@@ -209,6 +209,30 @@ pub fn writes_events() -> bool {
     EVENTS.load(Ordering::SeqCst)
 }
 
+/// This output is laid out on the machine that asked over SSH (doctor and status --events):
+/// the commands it suggests are the ones run there.
+static FROM_MACHINE: AtomicBool = AtomicBool::new(false);
+
+pub fn read_from_machine() {
+    FROM_MACHINE.store(true, Ordering::SeqCst);
+}
+
+/// A runyard command for this host (`start x`, `remove x --purge`), as the person reading it
+/// runs it: from their own machine with --host and this host's name when the output is laid out
+/// there, else on the host with sudo.
+pub fn fix_cmd(args: &str) -> String {
+    if FROM_MACHINE.load(Ordering::SeqCst) {
+        on_machine(args)
+    } else {
+        format!("sudo runyard {args}")
+    }
+}
+
+/// A runyard command that runs from your own machine only (`init`, `token set`), for this host.
+pub fn on_machine(args: &str) -> String {
+    format!("runyard {args} --host {}", hostname())
+}
+
 /// An event, or for a person its line.
 pub fn tell(e: crate::report::Event) {
     if writes_events() {

@@ -230,8 +230,10 @@ For each host the file names, `sync` works in one SSH session. `sudo` asks for t
 2. **Settings** that differ from the file are changed (`config set`). Lowering `max-concurrent-jobs` cuts no job: idle runners go offline first, and a runner with a job keeps it until the job ends.
 3. **Runners the file does not declare** are removed, but only while idle.
    - A runner in the middle of a job is kept until the job ends, at most `--job-wait` (default `6h`). After that it is left for the next sync.
-   - GitHub's removal tokens last an hour. If the token would expire meanwhile, the runner is unregistered locally, and the next sync deletes its record on GitHub. That sync also shows it as pending.
-4. **Runners are added or removed** until each repository has as many as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit). Only idle runners above that number are removed. One busy repository can then use every seat, and a runner on standby costs nothing, because its unit is stopped.
+   - GitHub's removal tokens last an hour. If the token would expire meanwhile, the runner is unregistered locally, and the next sync deletes its registration on GitHub, by the registration's id. That sync also shows it as pending.
+   - A runner whose registration another runner of the host holds is removed on the host only. This happens after a repository is renamed and served under its new name: runners are named after the machine, so the new name's runner takes the old one's registration over.
+4. **Runners GitHub no longer has** are registered again. `sync` asks GitHub which runners each declared repository has, and plans `register` for each runner of the host that is missing there (deleted on GitHub, or by GitHub after 14 days offline). Such a runner cannot sign in; `doctor` shows it as rejected. A repository whose runners `gh` cannot read is named, and nothing is planned for it.
+5. **Runners are added or removed** until each repository has as many as the host has seats (`max-concurrent-jobs`; 2 on a host without a limit). Only idle runners above that number are removed. One busy repository can then use every seat, and a runner on standby costs nothing, because its unit is stopped.
 
 The work runs on the host as the transient unit `runyard-sync`. Closing your terminal or losing the connection does not stop it. `--watch` shows it again, and `status` on the host shows its state and the last result.
 

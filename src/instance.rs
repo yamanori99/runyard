@@ -19,6 +19,9 @@ pub struct Instance {
 pub struct Registration {
     pub url: String,
     pub runner_name: String,
+    /// GitHub's id of the registration (agentId): unlike the name, it is never given to another
+    /// runner, not even one of the same name in the same repository.
+    pub id: Option<u64>,
 }
 
 impl Instance {
@@ -65,6 +68,7 @@ pub fn parse_runner_file(text: &str) -> Result<Registration, String> {
     Ok(Registration {
         url: url.to_string(),
         runner_name: name.to_string(),
+        id: v.get("agentId").and_then(|x| x.as_u64()),
     })
 }
 
@@ -482,6 +486,7 @@ mod tests {
         let r = parse_runner_file(t).unwrap();
         assert_eq!(r.url, "https://github.com/o/r");
         assert_eq!(r.runner_name, "host-a-paper");
+        assert_eq!(r.id, Some(3));
         assert!(parse_runner_file("{}").is_err());
         assert!(parse_runner_file("nope").is_err());
     }

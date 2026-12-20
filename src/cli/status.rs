@@ -45,7 +45,12 @@ fn group_rows(rows: &[Row]) -> Vec<[String; 5]> {
                     "removed (user and files kept)".into(),
                     names
                         .iter()
-                        .map(|n| format!("delete with: sudo runyard remove {n} --purge"))
+                        .map(|n| {
+                            format!(
+                                "delete with: {}",
+                                crate::host::fix_cmd(&format!("remove {n} --purge"))
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("; "),
                     String::new(),
@@ -196,7 +201,7 @@ fn describe(inst: &Instance, journal_lines: usize) -> Row {
             let service = match instance::service_state(unit) {
                 Ok(s) if s.active != "active" && instance::rejected_by_github(unit) => {
                     format!(
-                        "{} ({}): sign-in rejected by GitHub, run runyard doctor",
+                        "{} ({}): sign-in rejected by GitHub; runyard sync registers it again (runyard doctor tells more)",
                         s.active, s.sub
                     )
                 }
@@ -292,6 +297,9 @@ pub struct Options {
 }
 
 pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
+    if o.events {
+        crate::host::read_from_machine();
+    }
     let (json, show_jobs, verbose) = (o.json, o.jobs, o.verbose);
     let conf = host.conf()?;
     let instances = instance::discover(host)?;
@@ -310,7 +318,10 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
         )
     });
     for r in rows.iter_mut().filter(|r| is_removed(&r.inst)) {
-        r.state = format!("delete with: sudo runyard remove {} --purge", r.inst.name);
+        r.state = format!(
+            "delete with: {}",
+            crate::host::fix_cmd(&format!("remove {} --purge", r.inst.name))
+        );
         r.last = String::new();
     }
     let maint = maintenance(host);
@@ -320,7 +331,10 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             && st.frozen()
         {
             r.service = format!("{} ({}), takes no job", st.active, st.freezer);
-            r.state = format!("{FROZEN}: sudo runyard start {}", r.inst.name);
+            r.state = format!(
+                "{FROZEN}: {}",
+                crate::host::fix_cmd(&format!("start {}", r.inst.name))
+            );
             continue;
         }
         if let Some(u) = &r.inst.unit
@@ -745,12 +759,18 @@ pub fn clear_leftover(host: &Host) {
 pub fn recovery_hint() -> String {
     let o = crate::sys::capture("systemctl", &["is-active", "runyard-wreck.timer"]);
     if o.stdout.trim() == "active" {
-        "runyard-wreck.timer starts them within 2 minutes; to do it now: sudo runyard start".into()
+        format!(
+            "runyard-wreck.timer starts them within 2 minutes; to do it now: {}",
+            crate::host::fix_cmd("start")
+        )
     } else {
-        "nothing starts them automatically here (runyard-wreck.timer is not active on this host). \
-         Repair the host, which starts every enabled runner when it ends (runyard init --host <host>), \
-         or start them now: sudo runyard start"
-            .into()
+        format!(
+            "nothing starts them automatically here (runyard-wreck.timer is not active on this host). \
+             Repair the host, which starts every enabled runner when it ends ({}), \
+             or start them now: {}",
+            crate::host::on_machine("init"),
+            crate::host::fix_cmd("start")
+        )
     }
 }
 
