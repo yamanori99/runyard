@@ -1,7 +1,7 @@
 //! runyard-scout: what runyard-master needs to know from GitHub, so that the master itself reads
 //! no token and waits for no network. It asks GitHub for the queued jobs, the repositories made
 //! public, the jobs the runners run (demand.rs, job_link.rs), and writes what it found with the
-//! time under its own directory, /run/runyard-scout (demand.json, stuck, job.<unit>,
+//! time under its own directory, /run/runyard-scout/out (demand.json, stuck, job.<unit>,
 //! token-expiry/); runyard-master reads it and takes an answer that is too old as no answer:
 //! seats by turns.
 //!
@@ -22,11 +22,45 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-/// runyard-scout's directory (RuntimeDirectory=runyard-scout): everything it writes.
+/// What stays of runyard-scout's place while it is stopped or starts again: root's, and the
+/// runners' units do not see it (InaccessiblePaths of runyard-runner@.service).
+const PLACE: &str = "/run/runyard-scout";
+
+/// runyard-scout's directory (RuntimeDirectory=runyard-scout/out): everything it writes. systemd
+/// makes it anew at each start of runyard-scout, inside PLACE, which it leaves alone. A runner's
+/// unit keeps a directory out of sight only as long as that very directory exists, so what is
+/// hidden from jobs is PLACE.
 pub fn dir() -> PathBuf {
     PathBuf::from(
-        crate::host::test_env("RUNYARD_SCOUT_DIR").unwrap_or_else(|| "/run/runyard-scout".into()),
+        crate::host::test_env("RUNYARD_SCOUT_DIR").unwrap_or_else(|| format!("{PLACE}/out")),
     )
+}
+
+/// For seat-check (root, before each start of a runner): PLACE exists and is root's, so that the
+/// runner's unit can keep it out of sight whether or not runyard-scout has run since boot. A
+/// PLACE that is not root's is runyard-scout's own directory from an older release, which wrote
+/// there directly: what it left goes (the new one writes in `out`).
+pub fn settle_place() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    // a test's host is not this machine
+    if crate::host::testing() {
+        return Ok(());
+    }
+    let place = std::path::Path::new(PLACE);
+    let why = |e: std::io::Error| format!("{PLACE}: {e}");
+    if fs::symlink_metadata(place).is_ok_and(|m| !m.is_dir() || m.uid() != 0) {
+        if fs::symlink_metadata(place).is_ok_and(|m| m.is_dir()) {
+            for e in fs::read_dir(place).map_err(why)?.flatten() {
+                if e.file_name() != "out" {
+                    let _ = fs::remove_file(e.path()).or_else(|_| fs::remove_dir_all(e.path()));
+                }
+            }
+            std::os::unix::fs::chown(place, Some(0), Some(0)).map_err(why)?;
+        } else {
+            fs::remove_file(place).map_err(why)?;
+        }
+    }
+    crate::host::mkdir_mode(place, 0o755).map_err(why)
 }
 
 /// What the loop remembers between looks.

@@ -317,6 +317,7 @@ fn queued_here(unit: &str) -> String {
 /// Give up a seat (the unit is stopped for a turn, or removed).
 pub fn release(d: &Path, unit: &str) {
     let _ = fs::remove_file(d.join(format!("seat.{unit}")));
+    super::job_files::remove(super::job_files::SEAT, unit);
 }
 
 /// `host seat-check UNIT`: the runner unit's ExecCondition. 0: the unit holds a seat and starts.
@@ -357,6 +358,13 @@ pub fn check(unit: &str) -> i32 {
         say("cannot lock the seats (/run/runyard-seats); not going online");
         return 1;
     };
+    // what the unit keeps out of its jobs' sight has to exist when systemd starts it
+    if let Err(e) = crate::host::scout::settle_place() {
+        say(&format!(
+            "cannot prepare what the runner's unit hides from its jobs ({e}); not going online"
+        ));
+        return 1;
+    }
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
     let states = unit_states();
     drop_stale(&d, &states, unit);
@@ -369,6 +377,7 @@ pub fn check(unit: &str) -> i32 {
     // then waits until runyard-master starts it again, which it does first when room is made.
     let again = mine_seat.exists();
     let _ = fs::remove_file(&mine_seat);
+    super::job_files::remove(super::job_files::SEAT, unit);
     let intact = runner_env(&p, unit);
     let take = match (super::network::state(), super::enabled(&conf)) {
         // what the listener and its jobs get from the runner's .env: as registration left it
@@ -442,6 +451,14 @@ pub fn check(unit: &str) -> i32 {
                 format!("{:.3}\n", crate::host::uptime()).as_bytes(),
                 0o644,
             );
+            // the runner's unit does not see the seats: its job-started hook reads this instead,
+            // and refuses the job without it
+            if let Err(e) = super::job_files::put(super::job_files::SEAT, unit, b"1\n") {
+                say(&format!(
+                    "could not tell the job hooks of the seat ({}: {e}); its jobs will be refused",
+                    super::job_files::file(super::job_files::SEAT, unit).display()
+                ));
+            }
             // the default thread count of its jobs' tools, read by systemd when it starts the
             // listener (EnvironmentFile of the template); a workflow's env: still wins
             let online = holders(&d, &states).iter().filter(|x| x.0 != unit).count() as u32 + 1;

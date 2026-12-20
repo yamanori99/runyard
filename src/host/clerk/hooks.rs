@@ -337,10 +337,12 @@ pub fn seat_held(conf: &Conf) -> Result<(), String> {
             "could not tell which runner unit runs this job, so whether it holds one of this host's {limit} seats is unknown; not running. Admin: runyard doctor"
         ));
     };
-    if crate::host::master::seats::dir()
-        .join(format!("seat.{unit}"))
-        .is_file()
-    {
+    // the unit does not see the seats themselves: seat-check wrote this for its hooks. A unit
+    // started by a release that did not hide them yet (it runs on across an update that does not
+    // stop it) still sees its seat there.
+    let seat = crate::host::master::job_files::file(crate::host::master::job_files::SEAT, &unit);
+    let before = crate::host::master::seats::dir().join(format!("seat.{unit}"));
+    if seat.is_file() || before.is_file() {
         log(&format!(
             "this runner holds one of this host's {limit} seats (max-concurrent-jobs)"
         ));
@@ -399,8 +401,14 @@ pub fn job_started() -> i32 {
     if crate::keep_private::read(&p.conf).contains(&env("GITHUB_REPOSITORY").to_ascii_lowercase()) {
         crate::out::data(&crate::keep_private::warning());
     }
-    // jobs of this repository that GitHub has not handed to the idle runners here (stuck.rs)
-    let stuck = crate::host::master::stuck::read(&crate::host::master::stuck::path());
+    // jobs of this repository that GitHub has not handed to the idle runners here (stuck.rs):
+    // what runyard-master passed on to this runner (job_files.rs)
+    let stuck = crate::host::master::share::own_unit().map_or(vec![], |u| {
+        crate::host::master::stuck::read(&crate::host::master::job_files::file(
+            crate::host::master::job_files::STUCK,
+            &u,
+        ))
+    });
     for w in crate::host::master::stuck::warnings(&stuck, &env("GITHUB_REPOSITORY")) {
         crate::out::data(&w);
     }

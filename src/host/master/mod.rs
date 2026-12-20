@@ -23,6 +23,7 @@
 pub mod demand;
 pub mod drain;
 pub mod job_cgroup;
+pub mod job_files;
 pub mod job_sizes;
 pub mod keepalive;
 pub mod network;
@@ -596,6 +597,15 @@ pub fn main(once: bool) -> i32 {
         memory(&p, &mut turns, &mut out);
         if refused_at.is_none_or(|t| crate::host::uptime() - t >= 5.0) {
             crate::host::netns::record_refused();
+            // each runner with a seat hears of the stuck jobs of its own repository only
+            let holders: Vec<String> = seats::holders(&seats::dir(), &seats::unit_states())
+                .into_iter()
+                .map(|x| x.0)
+                .collect();
+            let demand = turns.demand.as_ref();
+            job_files::tell_stuck(&holders, &|u| {
+                demand.and_then(|s| s.repos.get(&seats::group(u)).cloned())
+            });
             refused_at = Some(crate::host::uptime());
         }
         alive();

@@ -17,11 +17,13 @@ Restart=always
 RestartSec=5
 # The one role that talks to the internet with a token holds nothing else (src/host/scout.rs): a
 # user of its own for as long as it runs, the read tokens as credentials only it can read, one
-# directory to write (/run/runyard-scout, readable by all; made anew at each start, since a
-# directory kept across restarts would sit under the root-only /run/private), no capabilities.
+# directory to write (/run/runyard-scout/out, readable by the host's users; made anew at each
+# start, since a directory kept across restarts would sit under the root-only /run/private), no
+# capabilities. /run/runyard-scout itself is root's and stays: the runners' units keep it out of
+# their jobs' sight, which holds only for a directory that is not made anew.
 DynamicUser=yes
 LoadCredential=tokens:/etc/runyard/tokens
-RuntimeDirectory=runyard-scout
+RuntimeDirectory=runyard-scout/out
 RuntimeDirectoryMode=0755
 UMask=0022
 CapabilityBoundingSet=

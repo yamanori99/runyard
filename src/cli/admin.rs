@@ -410,6 +410,7 @@ fn forget_local_registration(i: &Instance) -> Result<(), String> {
         let _ = std::fs::remove_file(format!("{}/{}.unit", sys::RECORDS, i.name));
         let _ = sys::capture("systemctl", &["daemon-reload"]);
         crate::host::master::seats::forget(&crate::host::master::seats::dir(), unit);
+        crate::host::master::seats::forget(&crate::host::master::job_files::dir(), unit);
     }
     let user = i.user();
     let st = Command::new("runuser")

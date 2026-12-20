@@ -4,7 +4,7 @@
 //! Every POLL seconds (15) runyard-scout asks GitHub, for each repository with runners here, for
 //! its queued and in-progress workflow runs and their queued jobs, and counts the jobs that this
 //! host's runners of that repository could take (their labels are all among the runners'). The
-//! answer goes to /run/runyard-scout/demand.json, which the seat queue and `status` read.
+//! answer goes to /run/runyard-scout/out/demand.json, which the seat queue and `status` read.
 //!
 //! GitHub allows a token's user a number of requests an hour (5,000), whichever token and host
 //! they come from. So that several hosts and the user's own tools fit in it, runyard-scout asks

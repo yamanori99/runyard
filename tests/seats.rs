@@ -36,6 +36,7 @@ impl S {
             ("RUNYARD_OS_DIR", "os"),
             ("RUNYARD_CONF", "conf"),
             ("RUNYARD_SEAT_DIR", "seats"),
+            ("RUNYARD_JOB_DIR", "job"),
         ] {
             let p = s.s(v);
             s.setenv(k, &p);
@@ -160,6 +161,10 @@ fn seats_go_to_the_first_runners_and_the_others_stand_by() {
     );
     assert!(s.standing_by("c-1"));
     assert_eq!(s.seated(), "a-1 b-1");
+    // the job hooks of a runner with a seat are told so, where its unit can read it: the unit
+    // does not see the seats themselves
+    let told = |n: &str| s.s.exists(&format!("job/seat.{}", u(n)));
+    assert!(told("a-1") && told("b-1") && !told("c-1"));
 }
 
 #[test]

@@ -51,7 +51,8 @@ pub enum Kind {
     /// An entry of /dev/shm, by its owner and name (`owner name`).
     Shm,
     /// A file of /run/runyard-seats about one runner (its seat, standby, grant, ...): its name
-    /// ends in the runner unit's name, after its kind (`wait.<unit>`).
+    /// ends in the runner unit's name, after its kind (`wait.<unit>`). Also what root wrote for
+    /// one runner's job hooks, by its path (`/run/runyard-job/seat.<unit>`).
     SeatRecord,
 }
 

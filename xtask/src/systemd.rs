@@ -721,7 +721,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         Ok(sh("systemctl is-active -q runyard-scout.service")?.0)
     })?;
     let who = must(
-        "pid=$(systemctl show -p MainPID --value runyard-scout.service); stat -c '%u' /proc/$pid; grep -E '^Cap(Eff|Prm|Bnd):' /proc/$pid/status; stat -c '%U %a' /run/runyard-scout",
+        "pid=$(systemctl show -p MainPID --value runyard-scout.service); stat -c '%u' /proc/$pid; grep -E '^Cap(Eff|Prm|Bnd):' /proc/$pid/status; stat -c '%U %a' /run/runyard-scout/out",
     )?;
     let mut lines = who.lines();
     let uid: u32 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
@@ -735,7 +735,25 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
             "runyard-scout does not run as a user of its own without capabilities:\n{who}"
         ));
     }
-    c.ok("runyard-scout runs as a user systemd makes for it (DynamicUser), with no capabilities, and writes only /run/runyard-scout");
+    c.ok("runyard-scout runs as a user systemd makes for it (DynamicUser), with no capabilities, and writes only /run/runyard-scout/out");
+    // the directory above it is root's and stays the same one when runyard-scout starts again
+    // (systemd makes only `out` anew): the runners' units hide that one from their jobs, which
+    // holds only for a directory that is not made anew
+    let place = || must("stat -c '%U %a %i' /run/runyard-scout");
+    let before = place()?;
+    must("systemctl restart runyard-scout.service")?;
+    wait_for("runyard-scout runs again", 20, &mut || {
+        Ok(sh("systemctl is-active -q runyard-scout.service && test -d /run/runyard-scout/out")?.0)
+    })?;
+    let after = place()?;
+    if !before.starts_with("root 755 ") || before != after {
+        return Err(format!(
+            "/run/runyard-scout is not root's, or was made anew when runyard-scout started again: before {} after {}",
+            before.trim(),
+            after.trim()
+        ));
+    }
+    c.ok("/run/runyard-scout is root's and stays in place when runyard-scout starts again; only its out directory is made anew");
     // runyard-observe writes what it sees for runyard-master, with the time
     wait_for("runyard-observe writes its look", 20, &mut || {
         Ok(
@@ -1668,7 +1686,7 @@ fn direct(c: &mut Check) -> R<()> {
     };
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {rd}/_diag {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > .env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n[ -x ../isolated.py ] && python3 ../isolated.py > isolated.tmp 2>&1 && mv isolated.tmp isolated.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n[ -x ../isolated.py ] && python3 ../isolated.py > isolated.tmp 2>&1 && mv isolated.tmp isolated.txt\\n../bin/Runner.Worker &\\nu=$(sed -n \"s|.*/\\\\(runyard-runner@[^/]*\\\\.service\\\\)/.*|\\\\1|p\" /proc/self/cgroup | head -1)\\nwhile :; do { for p in /run/runyard-seats /run/runyard-scout /run/runyard-scout/out /var/lib/runyard; do ls -A $p > /dev/null 2>&1 && echo \"$p readable\" || echo \"$p hidden\"; done; cat /run/runyard-job/seat.$u > /dev/null 2>&1 && echo own-seat readable || echo own-seat hidden; cat /run/runyard-job/seat.runyard-runner@acme.other.1.service > /dev/null 2>&1 && echo other-seat readable || echo other-seat hidden; } > state.tmp; mv state.tmp state.txt; sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {
@@ -1803,6 +1821,25 @@ fn direct(c: &mut Check) -> R<()> {
     } else {
         c.not_here("a job cannot reach the system bus: this container runs no system bus");
     }
+    // what runyard keeps about the host is about every repository it serves: a job sees none of
+    // it, also after runyard-scout's directory was made anew while the job runs, and of what
+    // root wrote for the job hooks it reads its own runner's only
+    let other = "/run/runyard-job/seat.runyard-runner@acme.other.1.service";
+    must(&format!(
+        "echo 1 > {other} && chmod 640 {other} && if systemctl is-active -q runyard-scout.service; then systemctl restart runyard-scout.service; else rm -rf /run/runyard-scout/out && mkdir -p /run/runyard-scout/out && echo x > /run/runyard-scout/out/demand.json; fi; sleep 2; rm -f {rd}/_diag/state.txt"
+    ))?;
+    wait_for("the job's look at the host's state", 30, &mut || {
+        Ok(sh(&format!("test -s {rd}/_diag/state.txt"))?.0)
+    })?;
+    let state = must(&format!("cat {rd}/_diag/state.txt; rm -f {other}"))?;
+    let want = "/run/runyard-seats hidden\n/run/runyard-scout hidden\n/run/runyard-scout/out hidden\n/var/lib/runyard hidden\nown-seat readable\nother-seat hidden";
+    if state.trim() != want {
+        return Err(format!(
+            "a job sees runyard's state of the host, or not what root wrote for its own runner:\n{state}\n{}",
+            must("ls -la /run/runyard-job /run/runyard-scout /run/runyard-seats")?
+        ));
+    }
+    c.ok("a job sees nothing of what runyard keeps about the host (the seats, what runyard-scout found, the records of past jobs), also after runyard-scout's directory was made anew during the job; of what root wrote for the job hooks it reads its own runner's only");
     if c.enforced && !seen.contains("192.168.77.1: denied")
         || !seen.contains("198.51.100.1: allowed")
         || !seen.contains("127.0.0.1: allowed")
@@ -2079,7 +2116,8 @@ fn organization(c: &mut Check, mock: &Arc<Mutex<Mock>>) -> R<()> {
         &mut || Ok(must("runyard status")?.contains(&format!("{ORG} (organization) 1 queued"))),
     )
     .map_err(|e| {
-        let seen = must("runyard status; cat /run/runyard-scout/demand.json").unwrap_or_default();
+        let seen =
+            must("runyard status; cat /run/runyard-scout/out/demand.json").unwrap_or_default();
         format!("{e}\n{seen}")
     })?;
     c.ok("an organization runner: the jobs queued in the repositories of its runner group count for its seat");

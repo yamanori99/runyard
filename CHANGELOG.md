@@ -31,6 +31,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - The daily cleanup runs where the host starts in its `maintenance-window`, no longer at 18:30 UTC on every host. `sudo runyard host cleanup` runs it now; starting `runyard-cleanup.service` by hand only asks whether it is due.
 - With `memory-per-job = off`, a runner may use the host's memory less its reserve, no longer 85 % of the host.
 - While `update --dev` or `sync` waits for the development build of the default branch, a line says where its run is, as GitHub reports it (the workflow, the job and its step, such as `step 4 of 8 (Build)`), and how long it has waited of the 15 minutes, with a link to the run. On a terminal the line is rewritten in place; elsewhere a line is added each time the step changes. Before, one line was printed and nothing more until the wait ended.
+- A job no longer sees what runyard keeps about the host: the seats (`/run/runyard-seats`), what runyard-scout found on GitHub, and the records of past jobs (`/var/lib/runyard`). That state names the jobs of every repository the host serves, and a runner's unit now keeps it out of sight. What the job hooks need to know about their own runner (its seat, a stop for lack of memory, the stuck jobs of its repository) root writes to `/run/runyard-job`, readable by that runner's group only. runyard-scout's files are now in `/run/runyard-scout/out`. `status` and `doctor` read as before.
 
 ### Fixed
 

@@ -136,10 +136,12 @@ pub fn uninstall_unit(p: &Paths, root: &Path, inst: &str, out: &mut dyn crate::h
         let _ = fs::remove_file(rec);
         // the unit was removed before (remove --unregister-later does that first): what the
         // seats keep about it goes all the same
-        crate::host::master::seats::forget(
-            &crate::host::master::seats::dir(),
-            &crate::instance::unit_for(inst),
-        );
+        for d in [
+            crate::host::master::seats::dir(),
+            crate::host::master::job_files::dir(),
+        ] {
+            crate::host::master::seats::forget(&d, &crate::instance::unit_for(inst));
+        }
         return;
     };
     out.line(&format!("stopping and removing {u}"));
@@ -154,6 +156,7 @@ pub fn uninstall_unit(p: &Paths, root: &Path, inst: &str, out: &mut dyn crate::h
     // what the seats keep about it: a standby left behind was given the free seat again and
     // again, for a unit that can no longer start (seen 2026-12-18)
     crate::host::master::seats::forget(&crate::host::master::seats::dir(), &u);
+    crate::host::master::seats::forget(&crate::host::master::job_files::dir(), &u);
 }
 
 /// Install the unit of a registered runner with the drop-in of the release in use, and start it.

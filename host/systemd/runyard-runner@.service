@@ -39,6 +39,13 @@ ProtectClock=yes
 ProtectHostname=yes
 # The system bus and Avahi's socket stay out of sight: jobs need neither (no .local names for them).
 InaccessiblePaths=-/run/dbus/system_bus_socket -/run/avahi-daemon/socket
+# What runyard keeps about the host is about every repository it serves (the seats, the queued
+# jobs runyard-scout found, the records of past jobs): a job sees none of it. What a job's hooks
+# need to know about their own runner, root writes to /run/runyard-job for that runner's group
+# (src/host/master/job_files.rs). No "-": each exists before a start (seat-check sees to the
+# first two), and a unit that cannot hide them does not start. The commands marked "+" and the
+# EnvironmentFile below are read outside this view.
+InaccessiblePaths=/run/runyard-seats /run/runyard-scout /var/lib/runyard
 # Not RestrictSUIDSGID: systemd refuses openat2 with it (ENOSYS), and GNU tar of Ubuntu 26.04 makes
 # nested directories with openat2 and does not fall back, so actions/checkout and others failed
 # ("Cannot mkdir: Function not implemented"). A set-user-ID file a job makes gives nothing to its

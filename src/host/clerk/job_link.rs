@@ -13,7 +13,7 @@
 //! 2. runyard-scout asks GitHub with the host's read token for the jobs of that run attempt and
 //!    takes the one in progress on this runner (its GitHub name, which runyard derives from the
 //!    host and the runner's number). Only the unit's own repository is asked.
-//! 3. The result goes to `/run/runyard-scout/job.<unit>` (runyard-scout's). With the job confirmed it
+//! 3. The result goes to `/run/runyard-scout/out/job.<unit>` (runyard-scout's). With the job confirmed it
 //!    names the job's page; without (no token, GitHub unreachable, no such job on this runner) it
 //!    names the run's page and says that the job could not be confirmed.
 
