@@ -214,6 +214,12 @@ fn drop_stale(d: &Path, states: &BTreeMap<String, String>, me: &str) {
             let _ = fs::remove_file(d.join(format!("seat.{u}")));
         }
     }
+    // what a runner's job hooks were told of its seat goes with the seat
+    for u in super::job_files::units(super::job_files::SEAT) {
+        if u != me && !d.join(format!("seat.{u}")).exists() {
+            super::job_files::remove(super::job_files::SEAT, &u);
+        }
+    }
     for (u, _) in read_list(d, "wait.") {
         // a unit on standby may be unloaded by systemd (not listed): it stays on standby; one
         // that failed, or runs, does not

@@ -1547,7 +1547,7 @@ fn names(c: &mut Check) -> R<()> {
     // by hand, as `runyard remove` would: their files, units and users, and all the seats keep about
     // them (doctor's `unexpected` reads the seats too)
     must(
-        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/*.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.* /etc/systemd/system/runyard-acme_$g.slice; systemctl stop runyard-acme_$g.slice; for u in $(cut -d: -f1 /etc/passwd | grep \"^ry-$g-\"); do userdel $u; done; done; systemctl daemon-reload; true",
+        "systemctl stop 'runyard-runner@acme.*' && rm -f /run/runyard-seats/*.runyard-runner@acme.* /run/runyard-job/*.runyard-runner@acme.* && systemctl disable 'runyard-runner@acme.*' 2>/dev/null; for g in alpha beta gamma; do rm -rf /etc/runyard/instances/acme.$g.* /srv/runyard/acme.$g.* /etc/systemd/system/runyard-runner@acme.$g.* /etc/systemd/system/runyard-acme_$g.slice; systemctl stop runyard-acme_$g.slice; for u in $(cut -d: -f1 /etc/passwd | grep \"^ry-$g-\"); do userdel $u; done; done; systemctl daemon-reload; true",
     )?;
     // a runner is ordered after the clock check: while one runs, systemd holds the runner's start
     // in its queue ("inactive (dead)", nothing in its journal), which is no failure

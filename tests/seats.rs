@@ -165,6 +165,10 @@ fn seats_go_to_the_first_runners_and_the_others_stand_by() {
     // does not see the seats themselves
     let told = |n: &str| s.s.exists(&format!("job/seat.{}", u(n)));
     assert!(told("a-1") && told("b-1") && !told("c-1"));
+    // and no longer once the runner has stopped: the next look at the seats drops both
+    s.state("a-1", "inactive");
+    let _ = s.gate("c-1");
+    assert!(!told("a-1") && told("b-1"), "{}", s.seated());
 }
 
 #[test]
