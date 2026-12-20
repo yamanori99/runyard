@@ -255,6 +255,9 @@ const MEMO_MAX: usize = 512;
 #[derive(Default)]
 pub struct Memo {
     answers: std::sync::Mutex<BTreeMap<String, (String, serde_json::Value)>>,
+    /// A fingerprint of the token each owner's answers were had with: an answer is kept for
+    /// that token only.
+    tokens: std::sync::Mutex<BTreeMap<String, u64>>,
     rate: std::sync::Mutex<Option<Rate>>,
     counted: std::sync::atomic::AtomicU32,
 }
@@ -292,6 +295,26 @@ impl Memo {
     fn forget(&self, owner: &str, path: &str) {
         if let Ok(mut a) = self.answers.lock() {
             a.remove(&Self::key(owner, path));
+        }
+    }
+
+    /// The owner's token is `token` now: if it is another one than before, what was kept for
+    /// the owner is forgotten, so that everything is asked for in full with the new token (its
+    /// expiry comes with a full answer).
+    fn token_is(&self, owner: &str, token: &str) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        token.hash(&mut h);
+        let now = h.finish();
+        let Ok(mut t) = self.tokens.lock() else {
+            return;
+        };
+        if t.insert(owner.to_string(), now)
+            .is_some_and(|was| was != now)
+            && let Ok(mut a) = self.answers.lock()
+        {
+            let mine = format!("{owner} ");
+            a.retain(|k, _| !k.starts_with(&mine));
         }
     }
 
@@ -410,6 +433,9 @@ impl Curl {
             .is_some_and(|r| r.spent(now_epoch()))
         {
             return Err(ApiError::RateLimited);
+        }
+        if let Some(m) = memo {
+            m.token_is(owner, token);
         }
         let condition = memo
             .and_then(|m| m.etag(owner, path))
@@ -2544,6 +2570,12 @@ mod tests {
         assert_eq!((saw(), memo.counted()), ((4, 1), 1));
         assert_eq!(api.ask(&at, TOKEN, "acme", path), changed);
         assert_eq!(saw(), (5, 2));
+        // another token for the owner: asked in full again (the token's expiry comes with a
+        // full answer), and kept for the new token
+        assert_eq!(api.ask(&at, "another-token", "acme", path), changed);
+        assert_eq!(saw(), (6, 2));
+        assert_eq!(api.ask(&at, "another-token", "acme", path), changed);
+        assert_eq!(saw(), (7, 3));
         // without the memory (a single request, as `runyard token` makes): no condition
         let plain = Curl {
             dir: PathBuf::new(),
@@ -2551,7 +2583,7 @@ mod tests {
             memo: None,
         };
         assert_eq!(plain.ask(&at, TOKEN, "acme", path), changed);
-        assert_eq!(saw(), (6, 2));
+        assert_eq!(saw(), (8, 3));
     }
 
     #[test]

@@ -145,11 +145,15 @@ fn answer(m: &mut Mock, path: &str, auth: bool) -> (u16, String) {
     }
 }
 
-/// A weak ETag of an answer's body, in GitHub's form.
-fn etag(body: &str) -> String {
+/// A weak ETag of an answer, in GitHub's form: of its body, and of the token's expiry. The
+/// stand-in knows one token, and the test changes that token's expiry where a person would set
+/// another token; runyard-scout asks in full again with another token, so here the answers to
+/// "another token" get another ETag.
+fn etag(body: &str, expires: Option<&str>) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     body.hash(&mut h);
+    expires.hash(&mut h);
     format!("W/\"{:016x}\"", h.finish())
 }
 
@@ -182,16 +186,17 @@ fn serve(mock: Arc<Mutex<Mock>>) -> R<u16> {
             // As GitHub: an ETag of the body with every 200, and to a request that names that
             // ETag (If-None-Match) a 304 without a body. The rate limit's headers say plenty is
             // left, so the pace of runyard-scout's looks stays the one the test sets.
-            let (code, body, expires) = match mock.lock() {
+            let (code, body, expires, tag) = match mock.lock() {
                 Ok(mut m) => {
                     let (c, b) = answer(&mut m, &path, auth);
-                    let same = c == 200 && condition.as_deref() == Some(etag(&b).as_str());
+                    let tag = etag(&b, m.expires.as_deref());
+                    let same = c == 200 && condition.as_deref() == Some(tag.as_str());
                     if same {
                         m.not_modified += 1;
                     }
-                    (if same { 304 } else { c }, b, m.expires.clone())
+                    (if same { 304 } else { c }, b, m.expires.clone(), tag)
                 }
-                Err(_) => (500, "{}".into(), None),
+                Err(_) => (500, "{}".into(), None, String::new()),
             };
             let expires = expires
                 .map(|e| format!("github-authentication-token-expiration: {e}\r\n"))
@@ -201,13 +206,11 @@ fn serve(mock: Arc<Mutex<Mock>>) -> R<u16> {
             let _ = match code {
                 304 => write!(
                     w,
-                    "HTTP/1.1 304 X\r\netag: {}\r\n{expires}{rate}Connection: close\r\n\r\n",
-                    etag(&body)
+                    "HTTP/1.1 304 X\r\netag: {tag}\r\n{expires}{rate}Connection: close\r\n\r\n"
                 ),
                 200 => write!(
                     w,
-                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\netag: {}\r\n{expires}{rate}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    etag(&body),
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\netag: {tag}\r\n{expires}{rate}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 ),
                 _ => write!(
