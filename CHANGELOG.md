@@ -8,12 +8,12 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [0.23.0] - 2026-12-20
 
-### Changed
+### Action required
 
-- **Breaking:** the settings `os-update-window`, `os-update-days` and `os-update-offset` are now `maintenance-window`, `maintenance-days` and `maintenance-offset`. A host renames its own on update; `sync` stops until the declaration uses the new names (#212).
-- **Breaking:** `max-concurrent-jobs` and `min-free-gib` default to `auto` (from the host's memory, CPUs and disk), no longer 2 and 20. `sync` sets an undeclared value back to the default: declare a number to keep it (#216).
+- The settings `os-update-window`, `os-update-days` and `os-update-offset` are now `maintenance-window`, `maintenance-days` and `maintenance-offset`. A host renames its own on update; `sync` stops until the declaration uses the new names (#212).
+- `max-concurrent-jobs` and `min-free-gib` default to `auto` (from the host's memory, CPUs and disk), no longer 2 and 20. `sync` sets an undeclared value back to the default: declare a number to keep it (#216).
 
-### Added
+### Highlights
 
 - `sync` registers again a runner whose registration GitHub no longer has (#222).
 - `doctor` checks everything runyard leaves on a host against its records, and names leftovers, including those of older versions (#185, #190, #218).
@@ -21,7 +21,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - `status` and `doctor` name jobs GitHub cancelled as "not acquired", and warn when a host has no read token (#205, #212).
 - `sync` refuses two hosts with the same machine name or the same `/etc/machine-id` (#204, #212).
 
-### Fixed
+### Fixes
 
 - Removing the runners of a renamed repository's old name no longer deletes the new name's runners on GitHub (#222).
 - Hosts no longer use up the read token's rate limit (#224).
