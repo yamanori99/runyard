@@ -30,6 +30,9 @@ pub struct Options {
 }
 
 pub fn run(host: &Host, opts: &Options) -> Result<i32, String> {
+    if opts.events {
+        crate::host::read_from_machine();
+    }
     let checks = collect(host, opts);
     if opts.plain {
         print_plain(&checks);
@@ -372,7 +375,8 @@ fn check_hook(host: &Host, file: &str) -> Check {
             Level::Warn,
             &name,
             format!(
-                "{abs} is not the entry point this runyard installs; repair the host (runyard init --host <host>)"
+                "{abs} is not the entry point this runyard installs; repair the host ({})",
+                crate::host::on_machine("init")
             ),
         ),
         Err(e) => c(Level::Fail, &name, format!("cannot read {abs}: {e}")),
@@ -429,7 +433,8 @@ fn check_release(host: &Host) -> Check {
             Level::Fail,
             "release",
             format!(
-                "{e}: runyard-master, runyard-wreck and runyard-clerk must be links to the program of release {id}; repair the host (runyard init --host <host>)"
+                "{e}: runyard-master, runyard-wreck and runyard-clerk must be links to the program of release {id}; repair the host ({})",
+                crate::host::on_machine("init")
             ),
         );
     }
@@ -448,7 +453,8 @@ fn check_release(host: &Host) -> Check {
             Level::Warn,
             "release",
             format!(
-                "/usr/local/bin/runyard differs from the program of release {id}; repair the host (runyard init --host <host>)"
+                "/usr/local/bin/runyard differs from the program of release {id}; repair the host ({})",
+                crate::host::on_machine("init")
             ),
         ),
     }
@@ -693,7 +699,7 @@ fn check_read_tokens(host: &Host, conf: &sys::Conf) -> Option<Check> {
         return None;
     }
     let have = crate::host::master::demand::token_owners(&dir);
-    let how = "runyard token set OWNER --host <host>";
+    let how = crate::host::on_machine("token set OWNER");
     if have.is_empty() {
         return Some(c(
             Level::Warn,
@@ -1007,8 +1013,9 @@ fn check_runner_package(host: &Host) -> Check {
             Level::Fail,
             "package",
             format!(
-                "no actions-runner tarball in {}; reinstall it with runyard init --host <this host> from your machine",
-                sys::DIST
+                "no actions-runner tarball in {}; reinstall it from your machine: {}",
+                sys::DIST,
+                crate::host::on_machine("init")
             ),
         )
     } else {
@@ -1645,12 +1652,13 @@ fn check_reboot(host: &Host) -> Check {
             Level::Warn,
             "reboot",
             format!(
-                "a reboot is required to finish updates ({}); OS maintenance does it in its next window, drained (or now: sudo runyard os-update)",
+                "a reboot is required to finish updates ({}); OS maintenance does it in its next window, drained (or now: {})",
                 if pkgs.is_empty() {
                     "packages unknown".to_string()
                 } else {
                     pkgs.join(", ")
-                }
+                },
+                crate::host::fix_cmd("os-update")
             ),
         )
     } else {
@@ -1716,8 +1724,8 @@ fn check_credentials(i: &Instance, name: &str) -> Check {
                     Level::Fail,
                     name,
                     format!(
-                        "sign-in file {f} is missing ({e}); register again: runyard add {} --reregister",
-                        i.target_arg()
+                        "sign-in file {f} is missing ({e}); register again: {}",
+                        crate::host::fix_cmd(&format!("add {} --reregister", i.target_arg()))
                     ),
                 );
             }
@@ -1729,9 +1737,9 @@ fn check_credentials(i: &Instance, name: &str) -> Check {
                         Level::Fail,
                         name,
                         format!(
-                            "sign-in file {f} is damaged ({} bytes, not valid JSON); register again: runyard add {} --reregister",
+                            "sign-in file {f} is damaged ({} bytes, not valid JSON); register again: {}",
                             b.len(),
-                            i.target_arg()
+                            crate::host::fix_cmd(&format!("add {} --reregister", i.target_arg()))
                         ),
                     );
                 }
@@ -1750,8 +1758,9 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
             Level::Warn,
             &name,
             format!(
-                "removed (not registered, no service); its user {} and its files remain. Delete them with: sudo runyard remove {} --purge",
-                i.user(), i.name
+                "removed (not registered, no service); its user {} and its files remain. Delete them with: {}",
+                i.user(),
+                crate::host::fix_cmd(&format!("remove {} --purge", i.name))
             ),
         ));
         return out;
@@ -1783,8 +1792,11 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
                 Level::Fail,
                 &name,
                 format!(
-                    "service {unit} is {} ({}) but {}: the runner looks online to GitHub and takes no job, and a job sent to it waits; thaw it with: sudo runyard start {}",
-                    s.active, s.sub, s.freezer, i.name
+                    "service {unit} is {} ({}) but {}: the runner looks online to GitHub and takes no job, and a job sent to it waits; thaw it with: {}",
+                    s.active,
+                    s.sub,
+                    s.freezer,
+                    crate::host::fix_cmd(&format!("start {}", i.name))
                 ),
             )),
             Ok(s) if s.active == "active" => out.push(c(
@@ -1810,18 +1822,18 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
                 &name,
                 format!(
                     "service {unit} is {} ({}): the runner stopped because GitHub rejected its sign-in \
-                     (\"registration has been deleted\"). A wrong clock causes this too: fix the clock first \
-                     (see the time checks), then run sudo runyard start {}; if it fails the same way, \
-                     re-register with runyard add {} --reregister",
-                    s.active, s.sub, i.name, i.target_arg()
+                     (\"registration has been deleted\"). runyard sync registers it again once GitHub no \
+                     longer has it. A wrong clock causes this too (see the time checks): with the clock \
+                     right, if sync finds it still on GitHub, start it with: {}",
+                    s.active, s.sub, crate::host::fix_cmd(&format!("start {}", i.name))
                 ),
             )),
             Ok(s) => out.push(c(
                 Level::Fail,
                 &name,
                 format!(
-                    "service {unit} is {} ({}); start it with: sudo runyard start {}",
-                    s.active, s.sub, i.name
+                    "service {unit} is {} ({}); start it with: {}",
+                    s.active, s.sub, crate::host::fix_cmd(&format!("start {}", i.name))
                 ),
             )),
             Err(e) => out.push(c(
@@ -1864,8 +1876,8 @@ fn check_instance(host: &Host, i: &Instance, offline: bool) -> Vec<Check> {
             Level::Fail,
             &name,
             format!(
-                "actions-runner/.env: {e}; the runner is not started. Register it again: sudo runyard remove {} --purge, then runyard sync",
-                i.name
+                "actions-runner/.env: {e}; the runner is not started. Register it again: {}, then runyard sync",
+                crate::host::fix_cmd(&format!("remove {} --purge", i.name))
             ),
         ),
     });

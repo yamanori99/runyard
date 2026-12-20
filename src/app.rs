@@ -588,6 +588,10 @@ struct AddArgs {
     /// deleted the registration). Removes the local registration first; the user and files are kept.
     #[arg(long)]
     reregister: bool,
+    /// Used by sync: register this runner (#N) again, as --reregister does, when GitHub no longer
+    /// has its registration. May be given more than once.
+    #[arg(long, value_name = "N", hide = true)]
+    reregister_member: Vec<u32>,
     /// With --host: also set the repository variable CI_RUNS_ON so its jobs go to these runners.
     #[arg(long)]
     set_runs_on: bool,
@@ -793,11 +797,17 @@ fn run(cli: Cli) -> Result<i32, String> {
         return update_here(u);
     }
     if !cfg!(target_os = "linux") {
-        return Err(
-            "this command acts on a runner host (Linux); from this machine, pass --host <name> \
-             (for example: runyard status --host host-a). scratch is only available on the host."
-                .into(),
-        );
+        return Err(match cli.cmd {
+            Cmd::Scratch(_) => {
+                "scratch runs where you are; log in to the host and run `runyard scratch` there"
+                    .into()
+            }
+            _ => {
+                "this command acts on a runner host (Linux); from this machine, add --host <name> \
+                  to it (for example: runyard status --host host-a)"
+                    .into()
+            }
+        });
     }
     let host = sys::Host::new(cli.root);
     match cli.cmd {
@@ -812,6 +822,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 removal_token_file: a.removal_token_file,
                 count: a.count,
                 reregister: a.reregister,
+                reregister_members: a.reregister_member,
                 from_sync: a.from_sync,
             },
         ),

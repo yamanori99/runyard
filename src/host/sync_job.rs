@@ -45,6 +45,10 @@ pub enum JobStep {
         labels: Option<String>,
         token: String,
         removal_token: String,
+        /// Members whose registration GitHub no longer has: registered again (each while it is
+        /// not running). Sent only to a host that says it can (RUNYARD-REREGISTER).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reregister: Vec<u32>,
     },
     Remove {
         instance: String,
@@ -112,10 +116,22 @@ impl JobStep {
                 repo,
                 instance,
                 count,
+                reregister,
                 ..
             } => {
                 let _ = instance;
-                format!("add {repo}: {count} runner(s) #1..{count}")
+                if reregister.is_empty() {
+                    format!("add {repo}: {count} runner(s) #1..{count}")
+                } else {
+                    format!(
+                        "add {repo}: {count} runner(s) #1..{count}, registering {} again",
+                        reregister
+                            .iter()
+                            .map(|n| format!("#{n}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
             }
             JobStep::Remove { instance, .. } => {
                 format!("remove {}", crate::instance::display_of(instance))
@@ -156,9 +172,13 @@ impl JobStep {
                 instance,
                 count,
                 labels,
+                reregister,
                 ..
             } => {
                 let t = crate::target::Target::parse(repo, !repo.contains('/'))?;
+                if let Some(n) = reregister.iter().find(|n| !(1..=*count).contains(*n)) {
+                    return Err(format!("invalid runner #{n} to register again"));
+                }
                 // the base of the runner keys
                 if instance != &crate::target::key_base(&t) {
                     return Err(format!("invalid runner name '{instance}'"));
@@ -653,8 +673,10 @@ pub fn run(file: &Path) -> i32 {
                 labels,
                 token,
                 removal_token,
+                reregister,
             } => {
                 let c = count.to_string();
+                let again: Vec<String> = reregister.iter().map(u32::to_string).collect();
                 let mut a = vec![
                     "add",
                     repo,
@@ -670,6 +692,9 @@ pub fn run(file: &Path) -> i32 {
                 ];
                 if let Some(l) = labels {
                     a.extend(["--labels", l]);
+                }
+                for n in &again {
+                    a.extend(["--reregister-member", n]);
                 }
                 if !repo.contains('/') {
                     a.push("--org");
@@ -953,6 +978,16 @@ mod tests {
                 labels: Some("a b".into()),
                 token: String::new(),
                 removal_token: String::new(),
+                reregister: vec![],
+            },
+            JobStep::Add {
+                repo: "o/r".into(),
+                instance: "r".into(),
+                count: 2,
+                labels: None,
+                token: String::new(),
+                removal_token: String::new(),
+                reregister: vec![3],
             },
         ];
         for b in bad {

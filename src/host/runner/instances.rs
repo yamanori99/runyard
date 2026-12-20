@@ -419,8 +419,33 @@ pub fn verify_sha256(path: &Path, want: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// GitHub's id of the registration in a runner's home (its .runner), if it can be read.
+fn registration_id(home: &Path) -> Option<u64> {
+    let t = fs::read_to_string(home.join("actions-runner").join(".runner")).ok()?;
+    crate::instance::parse_runner_file(&t).ok()?.id
+}
+
+/// Another runner of this host that holds the same registration on GitHub as `inst` (the same
+/// id), if there is one. A runner is registered with --replace under the machine's name
+/// (`<machine>-<n>`), so a repository renamed on GitHub is still the repository the old name's
+/// runners are registered to: the new name's runner takes their registration over, id and all.
+/// Unregistering the old one on GitHub would then delete the new one's.
+pub fn holder_of_same_registration(root: &Path, inst: &str) -> Option<String> {
+    let id = registration_id(&root.join(inst))?;
+    let mut others: Vec<String> = fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n != inst && crate::target::valid_instance(n))
+        .filter(|n| registration_id(&root.join(n)) == Some(id))
+        .collect();
+    others.sort();
+    others.into_iter().next()
+}
+
 /// Unregister (with the removal token, given to config.sh in its environment), remove the unit,
-/// and with `purge` delete the user and its home.
+/// and with `purge` delete the user and its home. A registration that another runner of this
+/// host holds too ([`holder_of_same_registration`]) is only forgotten here: it is that runner's.
 pub fn remove_instance(
     p: &Paths,
     inst: &str,
@@ -432,7 +457,30 @@ pub fn remove_instance(
     let user = crate::instance::user_of(inst);
     let rd = root.join(inst).join("actions-runner");
     uninstall_unit(p, &root, inst, out);
-    if rd.join(".runner").is_file() {
+    let holder = rd
+        .join(".runner")
+        .is_file()
+        .then(|| holder_of_same_registration(&root, inst))
+        .flatten();
+    if let Some(other) = holder {
+        out.line(&format!(
+            "its registration on GitHub is also {}'s (registered later under the same name to the same repository, which was renamed or moved): left on GitHub, forgotten here only",
+            crate::instance::display_of(&other)
+        ));
+        let st = Command::new("runuser")
+            .args(["-u", &user, "--", "./config.sh", "remove", "--local"])
+            .current_dir(&rd)
+            .env_clear()
+            .env("PATH", SAFE_PATH)
+            .env("LANG", "C.UTF-8")
+            .env("HOME", root.join(inst))
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| format!("cannot run config.sh remove --local: {e}"))?;
+        if !st.success() {
+            return Err(format!("config.sh remove --local failed ({st})"));
+        }
+    } else if rd.join(".runner").is_file() {
         let t = token.ok_or("a removal token is needed to unregister the runner")?;
         out.line("unregistering the runner from GitHub");
         let st = Command::new("runuser")
@@ -471,6 +519,33 @@ pub fn remove_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_registration_two_runners_hold_is_found() {
+        let d = std::env::temp_dir().join(format!("runyard-shared-reg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let runner = |inst: &str, id: u64, url: &str| {
+            let a = d.join(inst).join("actions-runner");
+            fs::create_dir_all(&a).unwrap();
+            fs::write(
+                a.join(".runner"),
+                format!("\u{feff}{{\"agentId\": {id}, \"agentName\": \"m-1\", \"gitHubUrl\": \"{url}\"}}"),
+            )
+            .unwrap();
+        };
+        // the old name's runner, and the renamed repository's, which took it over (same id)
+        runner("o.old.1", 7, "https://github.com/o/old");
+        runner("o.new.1", 7, "https://github.com/o/new");
+        // another repository's runner #1: the same name on GitHub, another registration
+        runner("o.other.1", 8, "https://github.com/o/other");
+        assert_eq!(
+            holder_of_same_registration(&d, "o.old.1").as_deref(),
+            Some("o.new.1")
+        );
+        assert_eq!(holder_of_same_registration(&d, "o.other.1"), None);
+        assert_eq!(holder_of_same_registration(&d, "o.none.1"), None);
+        let _ = fs::remove_dir_all(&d);
+    }
 
     const INST: &str = "acme.app.1";
 

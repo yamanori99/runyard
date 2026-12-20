@@ -18,6 +18,8 @@ pub struct AddOpts {
     pub token_file: Option<PathBuf>,
     pub removal_token_file: Option<PathBuf>,
     pub reregister: bool,
+    /// These runners only (#N), as with `reregister` (sync: GitHub no longer has them).
+    pub reregister_members: Vec<u32>,
     /// Runners for this repository (instances <base>-1 ... <base>-N). None: the host's limit on
     /// concurrent jobs, so that one busy repository can use every seat.
     pub count: Option<u32>,
@@ -146,7 +148,7 @@ pub fn add(host: &Host, o: &AddOpts) -> Result<i32, String> {
         let home = host.p(conf.runner_root()).join(&inst);
         let mut existing = instance::load(host, &inst, home.clone());
         // Only the runners that are down (a registration GitHub no longer accepts).
-        if o.reregister
+        if (o.reregister || o.reregister_members.contains(&n))
             && existing.registration.is_ok()
             && existing
                 .unit
@@ -437,10 +439,24 @@ fn unregister_later(i: &Instance) -> Result<(), String> {
     let Ok(r) = &i.registration else {
         return Ok(());
     };
+    // the registration is another runner's too (see holder_of_same_registration): not deleted
+    if let Some(root) = i.home.parent()
+        && let Some(other) =
+            crate::host::runner::instances::holder_of_same_registration(root, &i.name)
+    {
+        crate::host::say(&format!(
+            "runyard: {}: its registration on GitHub is also {}'s; it is left on GitHub",
+            i.name,
+            crate::instance::display_of(&other)
+        ));
+        return forget_local_registration(i);
+    }
     let dir = deregister_dir();
     crate::host::mkdir_mode(&dir, 0o755)
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let v = serde_json::json!({ "instance": i.name, "url": r.url, "runner_name": r.runner_name });
+    // the id, not the name, is what sync deletes: after a repository is renamed, its old address
+    // leads to the new one, where another runner of this host may have the same name
+    let v = serde_json::json!({ "instance": i.name, "url": r.url, "runner_name": r.runner_name, "runner_id": r.id });
     crate::host::write_atomic(
         &dir.join(format!("{}.json", i.name)),
         format!("{v}\n").as_bytes(),

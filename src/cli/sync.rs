@@ -668,6 +668,8 @@ impl Fleet {
 pub struct Record {
     pub name: String,
     pub url: String,
+    /// Its name on GitHub (`<machine>-<n>`); empty if the record does not say.
+    pub runner_name: String,
     /// Registered with --disableupdate: systemd starts its listener, runyard keeps its version.
     pub direct: bool,
 }
@@ -692,6 +694,11 @@ pub struct HostState {
     pub install_events: bool,
     /// Its `host sync-start` can install a build first (--install): it returns at once.
     pub sync_install: bool,
+    /// Its `add` can register named runners again (--reregister-member).
+    pub can_reregister: bool,
+    /// Runners (by record name) whose registration GitHub no longer has: filled in by sync from
+    /// GitHub, not by the host.
+    pub gone: BTreeSet<String>,
     /// Every repository the host has served (owner/repo, lower case).
     pub served: BTreeSet<String>,
     /// The repositories whose jobs warn that their README lacks the keep-private badge; None:
@@ -715,6 +722,8 @@ pub struct Pending {
     pub instance: String,
     pub url: String,
     pub runner_name: String,
+    /// GitHub's id of the registration; None in a record from before 0.23, which only names it.
+    pub runner_id: Option<u64>,
 }
 
 impl HostState {
@@ -760,6 +769,7 @@ if runyard host install --help >/dev/null 2>&1; then echo RUNYARD-INSTALL; fi
 if runyard host sync-follow --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-EVENTS; fi
 if runyard host install --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-INSTALL-EVENTS; fi
 if runyard host sync-start --help 2>/dev/null | grep -q -- --install; then echo RUNYARD-SYNC-INSTALL; fi
+if runyard add --help 2>/dev/null | grep -q -- --reregister-member; then echo RUNYARD-REREGISTER; fi
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
@@ -790,6 +800,11 @@ pub fn parse_state(text: &str) -> HostState {
             st.records.push(Record {
                 name: name.trim().to_string(),
                 url,
+                runner_name: v
+                    .get("runner_name")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
                 direct: v.get("start").and_then(|x| x.as_str()) == Some("direct"),
             });
         } else if let Some(j) = line.strip_prefix("RUNYARD-DEREG ") {
@@ -799,6 +814,7 @@ pub fn parse_state(text: &str) -> HostState {
                     instance: g("instance"),
                     url: g("url"),
                     runner_name: g("runner_name"),
+                    runner_id: v.get("runner_id").and_then(|x| x.as_u64()),
                 });
             }
         } else if let Some(t) = line.strip_prefix("RUNYARD-FOLLOW") {
@@ -842,6 +858,8 @@ pub fn parse_state(text: &str) -> HostState {
             st.install_events = true;
         } else if line == "RUNYARD-SYNC-INSTALL" {
             st.sync_install = true;
+        } else if line == "RUNYARD-REREGISTER" {
+            st.can_reregister = true;
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
         } else if line == "RUNYARD-CONF" {
@@ -970,6 +988,14 @@ pub enum Step {
         count: u32,
         members: Vec<u32>,
         labels: Option<String>,
+    },
+    /// Runners whose registration GitHub no longer has (deleted on GitHub, or by GitHub after
+    /// 14 days offline): registered again by `add`, each while it is not running.
+    Reregister {
+        repo: String,
+        base: String,
+        count: u32,
+        members: Vec<u32>,
     },
     /// The repositories whose jobs are to warn that their README lacks the keep-private badge.
     Badges {
@@ -1187,6 +1213,36 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
         let mut nums = have.get(&r.full).cloned().unwrap_or_default();
         nums.sort_unstable();
         let want: Vec<u32> = (1..=count).collect();
+        // registered on the host, but no longer on GitHub (st.gone, from GitHub): they cannot
+        // sign in, so they are registered again; a host whose `add` cannot do that says so
+        let mut gone: Vec<u32> = st
+            .records
+            .iter()
+            .filter(|x| st.gone.contains(&x.name))
+            .filter(|x| repo_of_url(&x.url).is_some_and(|u| u.eq_ignore_ascii_case(&r.full)))
+            .filter_map(|x| target::member_number(&r.base, &x.name))
+            .filter(|n| *n <= count)
+            .collect();
+        gone.sort_unstable();
+        if !gone.is_empty() && relabel.is_none() {
+            if st.can_reregister {
+                steps.push(Step::Reregister {
+                    repo: r.full.clone(),
+                    base: r.base.clone(),
+                    count,
+                    members: gone.clone(),
+                });
+            } else {
+                notes.push(format!(
+                    "{}: GitHub no longer has the registration of {}, and the host's runyard cannot register them again; once the host runs 0.23.0 or later, runyard sync does",
+                    r.full,
+                    gone.iter()
+                        .map(|n| format!("#{n}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
         if nums == want {
             let mut old: Vec<u32> = st
                 .records
@@ -1205,7 +1261,9 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
                     labels: Some(l.clone()),
                 });
             } else if old.is_empty() {
-                in_sync.push((r.full.clone(), count, r.base.clone()));
+                if gone.is_empty() {
+                    in_sync.push((r.full.clone(), count, r.base.clone()));
+                }
             } else {
                 steps.push(Step::Switch {
                     repo: r.full.clone(),
@@ -1291,7 +1349,7 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
     // then removals (they may wait for a job), and the update last (it waits for every job)
     steps.sort_by_key(|s| match s {
         Step::Config { .. } | Step::Badges { .. } => 0,
-        Step::Add { .. } | Step::Switch { .. } => 1,
+        Step::Add { .. } | Step::Switch { .. } | Step::Reregister { .. } => 1,
         Step::Remove { .. } => 2,
         Step::Update { .. } => 3,
     });
@@ -1369,6 +1427,19 @@ pub fn describe(s: &Step) -> String {
             match labels {
                 Some(l) => format!("with the labels {l}"),
                 None => "so that runyard keeps the actions/runner version".into(),
+            }
+        ),
+        Step::Reregister { repo, members, .. } => format!(
+            "register {repo}: {} again (GitHub no longer has {}; each when it is not running)",
+            members
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if members.len() == 1 {
+                "its registration"
+            } else {
+                "their registrations"
             }
         ),
         Step::Add {
@@ -1920,15 +1991,22 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         instead,
         ..Newest::default()
     };
+    // what GitHub has of each repository's runners, asked once for every host
+    let mut on_github: BTreeMap<String, Result<BTreeSet<String>, String>> = BTreeMap::new();
     for h in chosen(&fleet, o) {
         match read_state(&h.name) {
-            Ok(state) => {
+            Ok(mut state) => {
+                let mut unknown = vec![];
+                state.gone = gone_on_github(&fleet, h, &state, &mut on_github, &mut unknown);
                 let want = newest.wanted(&h.want);
                 if let Err(e) = &want {
                     rp.warn(&format!("{}: {e}; its runyard is left as it is", h.name));
                 }
                 let plan = plan_host(&fleet, h, &state, want.as_ref().ok());
                 print_host(&mut rp, h, &state, &plan);
+                for u in &unknown {
+                    rp.warn(u);
+                }
                 past_the_router(&mut rp, h, &state, !rdap_off(o));
                 if let Some(m) = other_machine_name(&h.name, &state) {
                     rp.warn(&format!(
@@ -2289,8 +2367,23 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         let mut forget = vec![];
         for p in &l.state.pending {
             match delete_on_github(p) {
-                Ok(()) => {
+                Ok(Deleted::Now) => {
                     rp.ok(&format!("deleted runner {} on GitHub", p.runner_name));
+                    forget.push(p.instance.clone());
+                }
+                Ok(Deleted::Gone) => {
+                    rp.ok(&format!(
+                        "runner {} was no longer on GitHub; nothing to delete",
+                        p.runner_name
+                    ));
+                    forget.push(p.instance.clone());
+                }
+                Ok(Deleted::Left(why)) => {
+                    rp.warn(&format!(
+                        "runner {} of {} was not deleted on GitHub: {why}",
+                        p.runner_name,
+                        crate::instance::display_of(&p.instance)
+                    ));
                     forget.push(p.instance.clone());
                 }
                 Err(e) => {
@@ -2410,8 +2503,27 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     })
 }
 
-/// Delete a runner registration on GitHub by its name (gh on this machine).
-fn delete_on_github(p: &Pending) -> Result<(), String> {
+/// What became of a registration that sync was to delete on GitHub.
+#[derive(Debug, PartialEq, Eq)]
+enum Deleted {
+    /// Deleted now.
+    Now,
+    /// Not on GitHub any more (deleted by hand, or by GitHub after 14 days offline).
+    Gone,
+    /// Left on GitHub, with why: it could not be told to be this registration.
+    Left(String),
+}
+
+fn not_found(e: &str) -> bool {
+    e.contains("404") || e.contains("Not Found")
+}
+
+/// Delete a runner registration on GitHub (gh on this machine): by its id, which no other
+/// registration ever has. A record from before 0.23 names it only: that is deleted only while
+/// the repository is still known by the name it was registered to. After a rename the old name
+/// leads to the renamed repository, where the runner of that name can be another one of this
+/// host's (runners are named after the machine): such a record is left alone, and said.
+fn delete_on_github(p: &Pending) -> Result<Deleted, String> {
     let repo = repo_of_url(&p.url).ok_or_else(|| format!("not a repository: {}", p.url))?;
     if p.runner_name.is_empty()
         || !p
@@ -2421,10 +2533,52 @@ fn delete_on_github(p: &Pending) -> Result<(), String> {
     {
         return Err(format!("unexpected runner name '{}'", p.runner_name));
     }
+    let base = if repo.contains('/') {
+        format!("repos/{repo}")
+    } else {
+        format!("orgs/{repo}")
+    };
+    if let Some(id) = p.runner_id {
+        let name = match gh_out(&[
+            "api",
+            &format!("{base}/actions/runners/{id}"),
+            "--jq",
+            ".name",
+        ]) {
+            Ok(n) => n,
+            Err(e) if not_found(&e) => return Ok(Deleted::Gone),
+            Err(e) => return Err(e),
+        };
+        if !name.eq_ignore_ascii_case(&p.runner_name) {
+            return Ok(Deleted::Left(format!(
+                "GitHub's runner {id} is named {name}, not {}",
+                p.runner_name
+            )));
+        }
+        return match gh_out(&[
+            "api",
+            "-X",
+            "DELETE",
+            &format!("{base}/actions/runners/{id}"),
+        ]) {
+            Ok(_) => Ok(Deleted::Now),
+            Err(e) if not_found(&e) => Ok(Deleted::Gone),
+            Err(e) => Err(e),
+        };
+    }
+    if repo.contains('/') {
+        let now = gh_out(&["api", &base, "--jq", ".full_name"])?;
+        if !now.eq_ignore_ascii_case(&repo) {
+            return Ok(Deleted::Left(format!(
+                "{repo} is now {now}, where a runner named {} may be another one of the host's; the record does not say which registration it was (before 0.23). Delete it on GitHub by hand if it is not in use, or GitHub deletes it after 14 days offline",
+                p.runner_name
+            )));
+        }
+    }
     for page in 1..=10 {
         let ids = gh_out(&[
             "api",
-            &format!("repos/{repo}/actions/runners?per_page=100&page={page}"),
+            &format!("{base}/actions/runners?per_page=100&page={page}"),
             "--jq",
             &format!(".runners[] | select(.name == \"{}\") | .id", p.runner_name),
         ])?;
@@ -2436,13 +2590,13 @@ fn delete_on_github(p: &Pending) -> Result<(), String> {
                 "api",
                 "-X",
                 "DELETE",
-                &format!("repos/{repo}/actions/runners/{id}"),
+                &format!("{base}/actions/runners/{id}"),
             ])?;
-            return Ok(());
+            return Ok(Deleted::Now);
         }
         let count = gh_out(&[
             "api",
-            &format!("repos/{repo}/actions/runners?per_page=100&page={page}"),
+            &format!("{base}/actions/runners?per_page=100&page={page}"),
             "--jq",
             ".runners | length",
         ])?;
@@ -2450,8 +2604,80 @@ fn delete_on_github(p: &Pending) -> Result<(), String> {
             break;
         }
     }
-    // not there: already deleted (by hand, or by GitHub after 14 days offline)
-    Ok(())
+    Ok(Deleted::Gone)
+}
+
+/// The names of the runners GitHub has for a repository (owner/repo) or an organization.
+fn runner_names_on_github(target: &str) -> Result<BTreeSet<String>, String> {
+    let base = if target.contains('/') {
+        format!("repos/{target}")
+    } else {
+        format!("orgs/{target}")
+    };
+    let mut names = BTreeSet::new();
+    for page in 1..=10 {
+        let got = gh_out(&[
+            "api",
+            &format!("{base}/actions/runners?per_page=100&page={page}"),
+            "--jq",
+            ".runners[].name",
+        ])?;
+        let n = got.lines().filter(|l| !l.trim().is_empty()).count();
+        names.extend(got.lines().map(|l| l.trim().to_ascii_lowercase()));
+        if n < 100 {
+            break;
+        }
+    }
+    names.remove("");
+    Ok(names)
+}
+
+/// The host's runners for the repositories the declaration gives it that GitHub no longer has
+/// (by name; names are compared as GitHub does, case ignored). `seen` keeps what GitHub said of
+/// each repository, for the other hosts. A repository whose runners could not be read is said
+/// in `unknown` and none of its runners is taken as gone.
+fn gone_on_github(
+    fleet: &Fleet,
+    h: &HostSpec,
+    st: &HostState,
+    seen: &mut BTreeMap<String, Result<BTreeSet<String>, String>>,
+    unknown: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut gone = BTreeSet::new();
+    for rec in &st.records {
+        if rec.runner_name.is_empty() {
+            continue;
+        }
+        let Some(repo) = repo_of_url(&rec.url) else {
+            continue;
+        };
+        if !fleet
+            .repos
+            .iter()
+            .any(|r| r.hosts.contains(&h.name) && r.full.eq_ignore_ascii_case(&repo))
+        {
+            continue;
+        }
+        let key = repo.to_ascii_lowercase();
+        let names = seen
+            .entry(key)
+            .or_insert_with(|| runner_names_on_github(&repo));
+        match names {
+            Ok(n) if !n.contains(&rec.runner_name.to_ascii_lowercase()) => {
+                gone.insert(rec.name.clone());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let line = format!(
+                    "could not ask GitHub which runners {repo} has ({e}); whether its runners are still registered was not checked"
+                );
+                if !unknown.contains(&line) {
+                    unknown.push(line);
+                }
+            }
+        }
+    }
+    gone
 }
 
 /// The exit of the remote command when `host install` did not install the build.
@@ -2548,7 +2774,14 @@ fn start_host(
             }
             | Step::Switch {
                 repo, base, count, ..
+            }
+            | Step::Reregister {
+                repo, base, count, ..
             } => {
+                let reregister = match s {
+                    Step::Reregister { members, .. } => members.clone(),
+                    _ => vec![],
+                };
                 let spec = fleet
                     .repos
                     .iter()
@@ -2563,6 +2796,7 @@ fn start_host(
                     labels: spec.labels.clone(),
                     token: a.path().to_string(),
                     removal_token: b.path().to_string(),
+                    reregister,
                 });
                 files.extend([a, b]);
             }
@@ -2928,6 +3162,7 @@ runs-on = false
                 .map(|(n, r)| Record {
                     name: n.to_string(),
                     url: format!("https://github.com/{r}"),
+                    runner_name: format!("m-{}", n.rsplit('.').next().unwrap_or("")),
                     direct: true,
                 })
                 .collect(),
@@ -3303,6 +3538,56 @@ runs-on = false
         assert!(p.steps.is_empty(), "{:?}", p.steps);
         assert_eq!(p.notes.len(), 1);
         assert!(p.notes[0].contains("left alone"));
+    }
+
+    #[test]
+    fn a_runner_github_no_longer_has_is_registered_again() {
+        let f = fleet(FILE);
+        let mut s = state(
+            &[("acme.paper-2026.1", "acme/paper-2026")],
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+        );
+        s.gone.insert("acme.paper-2026.1".into());
+        s.can_reregister = true;
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
+        assert_eq!(
+            p.steps,
+            vec![Step::Reregister {
+                repo: "acme/paper-2026".into(),
+                base: "acme.paper-2026".into(),
+                count: 1,
+                members: vec![1],
+            }]
+        );
+        // not shown as already as declared
+        assert!(p.in_sync.is_empty(), "{:?}", p.in_sync);
+        assert!(describe(&p.steps[0]).starts_with("register acme/paper-2026: #1 again"));
+        // a host whose runyard cannot do it: said, nothing planned
+        s.can_reregister = false;
+        let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("cannot register them again")),
+            "{:?}",
+            p.notes
+        );
+    }
+
+    #[test]
+    fn the_host_says_it_can_register_again_and_ids_of_removed_runners() {
+        let st = parse_state(
+            "RUNYARD-VERSION runyard 0.23.0\nRUNYARD-REREGISTER\nRUNYARD-DEREG {\"instance\":\"o.r.1\",\"url\":\"https://github.com/o/r\",\"runner_name\":\"m-1\",\"runner_id\":42}\nRUNYARD-RECORD o.r.1\n{\"url\":\"https://github.com/o/r\",\"runner_name\":\"m-1\"}\nRUNYARD-CONF\n",
+        );
+        assert!(st.can_reregister);
+        assert_eq!(st.pending[0].runner_id, Some(42));
+        assert_eq!(st.records[0].runner_name, "m-1");
+        let old = parse_state(
+            "RUNYARD-VERSION runyard 0.22.0\nRUNYARD-DEREG {\"instance\":\"o.r.1\",\"url\":\"https://github.com/o/r\",\"runner_name\":\"m-1\"}\n",
+        );
+        assert!(!old.can_reregister);
+        assert_eq!(old.pending[0].runner_id, None);
     }
 
     #[test]
