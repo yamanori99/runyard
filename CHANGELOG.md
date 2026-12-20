@@ -6,6 +6,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-20
+
 ### Added
 
 - `status` and `doctor` name, for a day, the jobs GitHub cancelled as "not acquired by Runner of type self-hosted even after multiple attempts", so that they can be re-run. runyard-scout looks up each queued job that leaves the queue: one that ended cancelled with no runner, in a run that failed with no failed job, is taken for such a job. The journal names it too.
@@ -58,6 +60,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Known issues
 
 - GitHub sometimes keeps a queued job for a runner that never receives it, and cancels the job after a while as "not acquired by Runner of type self-hosted even after multiple attempts". It has been seen when many jobs of one repository are queued at once; a likely cause is that a runner, which runs one job per start, is offered a second job just as it took one, and leaves it. Re-run the job: it goes to a runner that is online. `status` and `doctor` name such a job after it has waited 10 minutes, and for a day after GitHub cancelled it.
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.22.0...v0.23.0
 
 ## [0.22.1] - 2026-12-16
 
