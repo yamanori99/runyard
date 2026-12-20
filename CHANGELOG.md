@@ -10,28 +10,18 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Action required
 
-- The settings `os-update-window`, `os-update-days` and `os-update-offset` are now `maintenance-window`, `maintenance-days` and `maintenance-offset`. A host renames its own on update; `sync` stops until the declaration uses the new names (#212).
-- `max-concurrent-jobs` and `min-free-gib` default to `auto` (from the host's memory, CPUs and disk), no longer 2 and 20. `sync` sets an undeclared value back to the default: declare a number to keep it (#216).
+- `os-update-*` settings are now `maintenance-*`: rename them in your declaration.
+- `max-concurrent-jobs` and `min-free-gib` default to `auto`: declare a number to keep yours.
 
 ### Highlights
 
-- `sync` registers again a runner whose registration GitHub no longer has (#222).
-- `doctor` checks everything runyard leaves on a host against its records, and names leftovers, including those of older versions (#185, #190, #218).
-- The values a host's decisions depend on (memory reserve, job sizes, CPU gate and others) are settings, with ranges that `sync` enforces (#216).
-- `status` and `doctor` name jobs GitHub cancelled as "not acquired", and warn when a host has no read token (#205, #212).
-- `sync` refuses two hosts with the same machine name or the same `/etc/machine-id` (#204, #212).
-
-### Fixes
-
-- Removing the runners of a renamed repository's old name no longer deletes the new name's runners on GitHub (#222).
-- Hosts no longer use up the read token's rate limit (#224).
-- A removed runner's standby no longer takes the host's free seat (#217).
-- `sync` asks every host's `sudo` password at the start, and no longer shows a host's output as raw JSON (#215, #220).
-- `status` names the job each busy runner runs again (#201). Other fixes are in the pull requests.
+- `sync` registers again runners whose registration GitHub lost.
+- `doctor` names everything runyard leaves on a host that its records do not explain.
+- Fixed: renaming a repository no longer deletes its runners on GitHub; hosts stay within the read token's rate limit.
 
 ### Known issues
 
-- GitHub sometimes cancels a queued job as "not acquired by Runner of type self-hosted even after multiple attempts". Re-run it; `status` and `doctor` name such jobs for a day.
+- Jobs GitHub cancels as "not acquired": re-run them.
 
 **Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.22.0...v0.23.0
 
