@@ -589,8 +589,9 @@ struct AddArgs {
     #[arg(long)]
     reregister: bool,
     /// Used by sync: register this runner (#N) again, as --reregister does, when GitHub no longer
-    /// has its registration. May be given more than once.
-    #[arg(long, value_name = "N", hide = true)]
+    /// has its registration. May be given more than once. Shown in --help: sync looks for it
+    /// there to tell whether the host can do this.
+    #[arg(long, value_name = "N")]
     reregister_member: Vec<u32>,
     /// With --host: also set the repository variable CI_RUNS_ON so its jobs go to these runners.
     #[arg(long)]
@@ -611,7 +612,7 @@ struct AddArgs {
     /// Used by sync: how many runners (#1 ... #N), the host's seats (max-concurrent-jobs), so
     /// that sync's plan and the host agree. Before 0.21 a setting of its own; it is refused
     /// without --from-sync (a repository always gets as many runners as the host has seats).
-    #[arg(long, value_name = "N", hide = true)]
+    #[arg(long, value_name = "N")]
     count: Option<u32>,
     /// Ignored (before 0.7.0: the directory of the host scripts).
     #[arg(long, hide = true)]

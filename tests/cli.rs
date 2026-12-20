@@ -2379,6 +2379,25 @@ fn the_role_names_run_their_subcommands() {
     }
 }
 
+/// sync tells what a host's runyard can do by the options its --help shows (STATE_SCRIPT in
+/// src/cli/sync.rs): each option it looks for must be shown, not hidden.
+#[test]
+fn the_options_sync_looks_for_are_in_the_help() {
+    for (args, flag) in [
+        (&["add", "--help"][..], "--reregister-member"),
+        (&["host", "sync-start", "--help"][..], "--install"),
+        (&["host", "sync-follow", "--help"][..], "--events"),
+        (&["host", "install", "--help"][..], "--events"),
+    ] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_runyard"))
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains(flag), "runyard {}: {out}", args.join(" "));
+    }
+}
+
 /// git in `dir`, with an author of its own and nothing from the user's configuration.
 fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     let o = Command::new("git")
