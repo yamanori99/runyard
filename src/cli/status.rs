@@ -354,7 +354,7 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             };
         }
     }
-    let scout = host.p("/run/runyard-scout");
+    let scout = host.p("/run/runyard-scout/out");
     for r in rows.iter_mut().filter(|r| r.state.starts_with("busy: ")) {
         if let Some(u) = &r.inst.unit {
             r.job = crate::host::clerk::job_link::load_in(&scout, u);
@@ -485,11 +485,13 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
     let (warn, share) = crate::host::master::share::report(&conf);
     said(rp, warn, &format!("per job: {share}"));
     if crate::host::master::enabled(&conf).is_some() {
-        let d = crate::host::master::demand::load(&host.p("/run/runyard-scout/demand.json"));
+        let d = crate::host::master::demand::load(&host.p("/run/runyard-scout/out/demand.json"));
         let (line, problem) = crate::host::master::demand::summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
-            crate::host::master::demand::load_started(&host.p("/run/runyard-scout/scout.started")),
+            crate::host::master::demand::load_started(
+                &host.p("/run/runyard-scout/out/scout.started"),
+            ),
         );
         said(rp, problem, &format!("seats: {line}"));
         if let Some(u) = crate::host::master::demand::unserved_summary(
@@ -507,19 +509,19 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
         if let Some(o) = crate::host::master::demand::public_summary(d.as_ref()) {
             rp.fail(&o);
         }
-        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-scout/stuck"));
+        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-scout/out/stuck"));
         if let Some(s) = crate::host::master::stuck::summary(&stuck) {
             rp.warn(&s);
         }
         let lost = crate::host::master::not_acquired::read(
-            &host.p("/run/runyard-scout/not-acquired"),
+            &host.p("/run/runyard-scout/out/not-acquired"),
             crate::host::master::demand::now_epoch(),
         );
         if let Some(s) = crate::host::master::not_acquired::summary(&lost) {
             rp.warn(&s);
         }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
-            &host.p("/run/runyard-scout/token-expiry"),
+            &host.p("/run/runyard-scout/out/token-expiry"),
             crate::host::master::demand::now_epoch(),
         ) {
             rp.warn(&e);

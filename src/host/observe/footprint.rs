@@ -71,6 +71,21 @@ pub const SYSTEM_DIRS: &[&str] = &[
 /// Where runyard-master and the runners' units keep the seats (host/master/seats.rs).
 const SEATS: &str = "/run/runyard-seats";
 
+/// Where root tells each runner's job hooks what they need to know (host/master/job_files.rs).
+const JOB: &str = "/run/runyard-job";
+
+/// The files about single runners in the seats' directory (by their names) and in the job
+/// hooks' (by their paths), each with its unit.
+fn runner_files(host: &Host) -> Vec<(String, String)> {
+    let mut all = seat_files(&names(&host.p(SEATS)));
+    all.extend(
+        seat_files(&names(&host.p(JOB)))
+            .into_iter()
+            .map(|(n, u)| (format!("{JOB}/{n}"), u)),
+    );
+    all
+}
+
 /// The files of the seats' directory about one runner: those whose name ends in a runner unit's
 /// name (`wait.<unit>`, `grant.<unit>`, `env.<unit>`, ...), with that unit. A removed runner's
 /// files held the host's free seat for a day (2026-12-18).
@@ -147,7 +162,7 @@ pub fn expected(host: &Host, conf: &sys::Conf) -> Expected {
     // each recorded runner
     let isolated = crate::host::netns::isolated(conf);
     let index = host.p(format!("{}/index", crate::host::netns::dir().display()));
-    let seat_files_here = seat_files(&names(&host.p(SEATS)));
+    let seat_files_here = runner_files(host);
     for key in recorded(host) {
         e.require(Kind::RunnerDir, key.clone());
         let unit = crate::instance::unit_for(&key);
@@ -238,10 +253,7 @@ pub fn seen(host: &Host, conf: &sys::Conf) -> Vec<Seen> {
     }
     add(
         Kind::SeatRecord,
-        seat_files(&names(&host.p(SEATS)))
-            .into_iter()
-            .map(|(f, _)| f)
-            .collect(),
+        runner_files(host).into_iter().map(|(f, _)| f).collect(),
     );
     add(Kind::Linger, names(&host.p("/var/lib/systemd/linger")));
     add(Kind::Crontab, names(&host.p("/var/spool/cron/crontabs")));
@@ -363,6 +375,14 @@ mod tests {
             &format!("{SEATS}/grant.runyard-runner@example.old.2.service"),
             "1.0\n",
         );
+        // what root wrote for the job hooks of a runner: the same
+        for u in ["example.paper.1", "example.old.2"] {
+            write(
+                &host,
+                &format!("{JOB}/stuck.runyard-runner@{u}.service"),
+                "x\n",
+            );
+        }
         let found: Vec<String> = look(&host, &conf)
             .into_iter()
             .filter(|f| f.key.starts_with("seat file"))
@@ -371,6 +391,7 @@ mod tests {
         assert_eq!(
             found,
             [
+                "seat file /run/runyard-job/stuck.runyard-runner@example.old.2.service",
                 "seat file grant.runyard-runner@example.old.2.service",
                 "seat file wait.runyard-runner@example.old.2.service"
             ]

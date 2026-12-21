@@ -217,10 +217,10 @@ pub fn busy(d: &std::path::Path) -> bool {
     })
 }
 
-/// Where runyard-master records why it stopped a runner's job, for the job-completed hook:
-/// <seat dir>/stopped.<unit>, "<pid of Runner.Worker>\n<reason>".
+/// Where runyard-master records why it stopped a runner's job, for the job-completed hook of
+/// that runner only (job_files.rs): "<pid of Runner.Worker>\n<reason>".
 pub fn stopped_file(unit: &str) -> std::path::PathBuf {
-    super::seats::dir().join(format!("stopped.{unit}"))
+    super::job_files::file(super::job_files::STOPPED, unit)
 }
 
 /// M1: may a runner go online now, given the online ones (`others`), on what runyard-observe saw
@@ -438,9 +438,10 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
         now - since
     );
     let worker = super::job_cgroup::worker_of(&v.unit);
-    let _ = fs::write(
-        stopped_file(&v.unit),
-        format!("{}\n{reason}\n", worker.unwrap_or(0)),
+    let _ = super::job_files::put(
+        super::job_files::STOPPED,
+        &v.unit,
+        format!("{}\n{reason}\n", worker.unwrap_or(0)).as_bytes(),
     );
     let n = stop_job(&v.unit);
     w.last_stop = Some(now);
@@ -459,22 +460,15 @@ pub fn tick(conf: &Conf, online: &[String], w: &mut Watch, out: &mut dyn crate::
 
 /// A record of a stopped job outlives its job only until runyard-master's next look after it.
 fn forget_stopped(online: &[String]) {
-    let Ok(rd) = fs::read_dir(super::seats::dir()) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(unit) = name.strip_prefix("stopped.") else {
-            continue;
-        };
-        let pid: i32 = fs::read_to_string(e.path())
+    for unit in super::job_files::units(super::job_files::STOPPED) {
+        let pid: i32 = fs::read_to_string(stopped_file(&unit))
             .unwrap_or_default()
             .lines()
             .next()
             .and_then(|l| l.trim().parse().ok())
             .unwrap_or(0);
-        if !online.iter().any(|u| u == unit) || super::job_cgroup::worker_of(unit) != Some(pid) {
-            let _ = fs::remove_file(e.path());
+        if !online.contains(&unit) || super::job_cgroup::worker_of(&unit) != Some(pid) {
+            super::job_files::remove(super::job_files::STOPPED, &unit);
         }
     }
 }

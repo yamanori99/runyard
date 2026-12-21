@@ -96,7 +96,7 @@ impl H {
             touch(&t.path().join(f));
         }
         // this runner holds a seat, as every runner online does (0.19: the seats keep the limit)
-        touch(&t.path().join(format!("seats/seat.{UNIT}")));
+        touch(&t.path().join(format!("job/seat.{UNIT}")));
         let _ = std::os::unix::fs::symlink(
             t.path().join("outside"),
             work.join("repo/repo/link-to-outside"),
@@ -144,6 +144,7 @@ impl H {
                 format!("{} {}", self.p("tmp").display(), self.p("shm").display()),
             )
             .env("RUNYARD_SEAT_DIR", self.p("seats"))
+            .env("RUNYARD_JOB_DIR", self.p("job"))
             .env("RUNYARD_SCOUT_DIR", self.p("scout"))
             .env("RUNYARD_TEST_UNIT", UNIT)
             .stdin(Stdio::null());
@@ -400,7 +401,7 @@ fn a_job_runs_only_on_a_runner_that_holds_a_seat() {
         r.out
     );
     // no seat: the job is refused with the reason, before anything of it runs
-    let _ = fs::remove_file(h.p(&format!("seats/seat.{UNIT}")));
+    let _ = fs::remove_file(h.p(&format!("job/seat.{UNIT}")));
     let r = h.hook("job-started", &push_env(&h, &[]));
     assert!(
         !r.ok()
@@ -476,7 +477,8 @@ fn a_job_is_told_its_memory_limit_and_when_it_was_killed_for_it() {
 fn job_completed_says_why_runyard_stopped_the_job() {
     let h = H::new("stopped");
     let unit = "runyard-runner@me.repo.1.service";
-    let seats = h.p("seats");
+    // what runyard-master wrote for this runner's hooks (job_files.rs)
+    let seats = h.p("job");
     let _ = fs::create_dir_all(&seats);
     let reason = "runyard stopped the steps of this job because the host ran short of memory: the job used 5.6 GiB";
     let worker = "4242";
@@ -488,7 +490,7 @@ fn job_completed_says_why_runyard_stopped_the_job() {
     let ws = h.ws("repo/repo");
     let env = [
         ("GITHUB_WORKSPACE", ws.as_str()),
-        ("RUNYARD_SEAT_DIR", s.as_str()),
+        ("RUNYARD_JOB_DIR", s.as_str()),
         ("RUNYARD_TEST_UNIT", unit),
         ("RUNYARD_TEST_WORKER_PID", worker),
     ];
@@ -561,9 +563,10 @@ fn a_job_warns_when_its_readme_lacks_the_keep_private_badge() {
 #[test]
 fn a_job_warns_of_jobs_of_its_repository_that_github_has_not_handed_over() {
     let h = H::new("stuck");
-    let _ = std::fs::create_dir_all(h.p("scout"));
+    // what runyard-master passed on to this runner of runyard-scout's list (job_files.rs)
+    let stuck = format!("job/stuck.{UNIT}");
     std::fs::write(
-        h.p("scout/stuck"),
+        h.p(&stuck),
         "me/repo\thttps://github.com/me/repo/actions/runs/1/job/2\t12\n",
     )
     .unwrap();
@@ -576,7 +579,7 @@ fn a_job_warns_of_jobs_of_its_repository_that_github_has_not_handed_over() {
     };
     assert!(r.ok() && warns(&r.out), "{}", r.out);
     std::fs::write(
-        h.p("scout/stuck"),
+        h.p(&stuck),
         "other/repo\thttps://github.com/other/repo/actions/runs/1/job/2\t12\n",
     )
     .unwrap();

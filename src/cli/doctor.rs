@@ -624,11 +624,13 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
     };
     let mut chk = check_unit_active("runyard-master.service", name);
     if chk.level == Level::Ok {
-        let d = crate::host::master::demand::load(&host.p("/run/runyard-scout/demand.json"));
+        let d = crate::host::master::demand::load(&host.p("/run/runyard-scout/out/demand.json"));
         let (how, problem) = crate::host::master::demand::summary(
             d.as_ref(),
             crate::host::master::demand::now_epoch(),
-            crate::host::master::demand::load_started(&host.p("/run/runyard-scout/scout.started")),
+            crate::host::master::demand::load_started(
+                &host.p("/run/runyard-scout/out/scout.started"),
+            ),
         );
         chk.detail = format!(
             "at most {limit} runners online (one per job that may run); runyard-master.service active; seats go {how}"
@@ -644,7 +646,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             chk.detail = format!("{}; {u}", chk.detail);
         }
         if let Some((e, _)) = crate::host::master::demand::expiry_summary(
-            &host.p("/run/runyard-scout/token-expiry"),
+            &host.p("/run/runyard-scout/out/token-expiry"),
             crate::host::master::demand::now_epoch(),
         ) {
             chk.level = Level::Warn;
@@ -661,7 +663,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             chk.level = Level::Fail;
             chk.detail = format!("{}; {o}", chk.detail);
         }
-        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-scout/stuck"));
+        let stuck = crate::host::master::stuck::read(&host.p("/run/runyard-scout/out/stuck"));
         if let Some(s) = crate::host::master::stuck::summary(&stuck) {
             if chk.level == Level::Ok {
                 chk.level = Level::Warn;
@@ -669,7 +671,7 @@ fn check_master(host: &Host, conf: &sys::Conf) -> Check {
             chk.detail = format!("{}; {s}", chk.detail);
         }
         let lost = crate::host::master::not_acquired::read(
-            &host.p("/run/runyard-scout/not-acquired"),
+            &host.p("/run/runyard-scout/out/not-acquired"),
             crate::host::master::demand::now_epoch(),
         );
         if let Some(s) = crate::host::master::not_acquired::summary(&lost) {

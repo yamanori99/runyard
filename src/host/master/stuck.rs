@@ -1,6 +1,7 @@
 //! Queued jobs that GitHub has not handed to this host's idle runners: runyard-scout names them
 //! here, `runyard status` and `doctor` show them, and a job of the same repository warns of them
-//! in its log, so that someone re-runs them. GitHub sometimes gives a queued job to a runner and
+//! in its log, so that someone re-runs them (runyard-master passes each runner the jobs of its own
+//! repository, job_files.rs: a job does not see this file). GitHub sometimes gives a queued job to a runner and
 //! keeps it there although no runner here ever receives it; after a while GitHub cancels it as
 //! "not acquired by Runner ... even after multiple attempts". A re-run goes to a runner that is
 //! online (Known issues in CHANGELOG.md).
@@ -24,13 +25,17 @@ pub fn path() -> PathBuf {
     crate::host::scout::dir().join("stuck")
 }
 
-/// One line each: owner/repo, URL, minutes (tab-separated). Readable by the job hook, which runs
-/// as the runner's user.
-pub fn write(file: &Path, list: &[Stuck]) {
-    let text: String = list
-        .iter()
+/// One line each: owner/repo, URL, minutes (tab-separated).
+pub fn text(list: &[Stuck]) -> String {
+    list.iter()
         .map(|s| format!("{}\t{}\t{}\n", s.repo, s.url, s.minutes))
-        .collect();
+        .collect()
+}
+
+/// runyard-scout's list, of every repository: for runyard-master, status and doctor. A job's hook
+/// reads its runner's own part (job_files.rs).
+pub fn write(file: &Path, list: &[Stuck]) {
+    let text = text(list);
     if text.is_empty() {
         let _ = fs::remove_file(file);
     } else {
