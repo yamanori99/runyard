@@ -212,14 +212,23 @@ jobs:
       - name: check-public
         env:
           DENYLIST: ${{ secrets.RUNYARD_DENYLIST }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           # The denylist is the repository secret RUNYARD_DENYLIST (one term per line). Without it
-          # (pull requests from forks get no secrets) that step is skipped and says so.
+          # the check fails, except on a pull request from a fork, which gets no secrets: there
+          # that step is skipped and says so.
           if [[ -n "${DENYLIST}" ]]; then
             printf '%s\n' "${DENYLIST}" > "${RUNNER_TEMP}/denylist.txt"
             export RUNYARD_DENYLIST="${RUNNER_TEMP}/denylist.txt"
-          elif [[ ! -f lab/denylist.txt ]]; then
+          elif [[ -f lab/denylist.txt ]]; then
+            : # a private checkout keeps its own
+          elif [[ "${HEAD_REPO:-${REPO}}" == "${REPO}" ]]; then
+            echo "::error::the repository secret RUNYARD_DENYLIST is not set: the operator's own words cannot be checked"
+            exit 1
+          else
+            echo "a pull request from a fork gets no secrets: the denylist is not checked"
             export RUNYARD_DENYLIST=none
           fi
           cargo xtask check-public --worktree
