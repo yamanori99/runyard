@@ -12,6 +12,7 @@ cargo test --locked --workspace     # also drives the built program against stan
 shellcheck -x host/*.sh install.sh
 actionlint .github/workflows/*.yml templates/workflows/*.yml
 cargo xtask check-public --worktree # secrets and site-specific values (Gitleaks)
+cargo xtask check-public --text FILE # the same, on the text of a pull request
 cargo xtask systemd-test            # the real systemd 259 in a container (needs Docker)
 ```
 

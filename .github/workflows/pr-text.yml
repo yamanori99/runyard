@@ -1,0 +1,66 @@
+# The title and body of a pull request, checked like the package (cargo xtask check-public --text):
+# Gitleaks with the site-specific rules and the operator's denylist. The text is public on the
+# pull request's page, and a squash merge may copy it into the commit message on main. Only
+# known names can be caught this way; AGENTS.md says what a pull request's text leaves out.
+# Runs again when the title or the body is edited.
+name: Pull request text
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-text-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  text:
+    name: pull request text (Gitleaks, denylist)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Rust of rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Install Gitleaks
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: check-public --text
+        env:
+          DENYLIST: ${{ secrets.RUNYARD_DENYLIST }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          printf '%s\n\n%s\n' "${TITLE}" "${BODY}" > "${RUNNER_TEMP}/pull-request.md"
+          # The denylist is the repository secret RUNYARD_DENYLIST (one term per line). Without it
+          # the check fails, except on a pull request from a fork, which gets no secrets: there
+          # that step is skipped and says so.
+          if [[ -n "${DENYLIST}" ]]; then
+            printf '%s\n' "${DENYLIST}" > "${RUNNER_TEMP}/denylist.txt"
+            export RUNYARD_DENYLIST="${RUNNER_TEMP}/denylist.txt"
+          elif [[ "${HEAD_REPO:-${REPO}}" == "${REPO}" ]]; then
+            echo "::error::the repository secret RUNYARD_DENYLIST is not set: the operator's own words cannot be checked"
+            exit 1
+          else
+            echo "a pull request from a fork gets no secrets: the denylist is not checked"
+            export RUNYARD_DENYLIST=none
+          fi
+          cargo xtask check-public --text "${RUNNER_TEMP}/pull-request.md"
