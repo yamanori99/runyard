@@ -44,12 +44,56 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
     Some(days * 86400 + h * 3600 + m * 60 + sec)
 }
 
-/// Local clock minus GitHub's clock, in seconds (positive: this machine is ahead).
+/// How many answers of GitHub the clock is compared with. One is not enough: the Date header of
+/// api.github.com differs from answer to answer by several seconds, and an answer can carry a
+/// time a minute old (64 s, seen in CI on 2026-12-21), which alone would refuse a right clock or,
+/// in runyard-clock, set it a minute wrong.
+pub const SAMPLES: usize = 3;
+
+/// Local clock minus GitHub's clock, in seconds (positive: this machine is ahead): the median of
+/// [`SAMPLES`] answers, so that one answer far from the others does not decide.
 pub fn skew_against_github() -> Result<i64, String> {
     if !sys::have("curl") {
         return Err("curl is not installed".into());
     }
-    let o = sys::capture("curl", &["-sSI", "-m", "10", "https://api.github.com/"]);
+    let mut skews = Vec::with_capacity(SAMPLES);
+    let mut error = None;
+    for _ in 0..SAMPLES {
+        match one_skew() {
+            Ok(s) => skews.push(s),
+            Err(e) => error = Some(e),
+        }
+    }
+    median(&mut skews).ok_or_else(|| error.unwrap_or_else(|| "no answer from GitHub".into()))
+}
+
+/// The median; of an even number, the mean of the two in the middle. None when empty.
+pub fn median(v: &mut [i64]) -> Option<i64> {
+    v.sort_unstable();
+    let n = v.len();
+    let hi = *v.get(n / 2)?;
+    if n % 2 == 1 {
+        Some(hi)
+    } else {
+        Some((*v.get(n / 2 - 1)? + hi).div_euclid(2))
+    }
+}
+
+/// One answer: local clock minus the Date header of api.github.com. `Cache-Control: no-cache`
+/// asks a cache on the way not to hand back an answer it keeps (the root of the API may be kept
+/// 60 s).
+fn one_skew() -> Result<i64, String> {
+    let o = sys::capture(
+        "curl",
+        &[
+            "-sSI",
+            "-m",
+            "10",
+            "-H",
+            "Cache-Control: no-cache",
+            "https://api.github.com/",
+        ],
+    );
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -207,6 +251,16 @@ mod tests {
         );
         assert_eq!(parse_http_date("11 Dec 2026"), None);
         assert_eq!(parse_http_date("Fri, 11 Foo 2026 09:31:00 GMT"), None);
+    }
+
+    #[test]
+    fn one_answer_far_from_the_others_does_not_decide() {
+        assert_eq!(median(&mut []), None);
+        assert_eq!(median(&mut [64]), Some(64));
+        assert_eq!(median(&mut [1, 64, -2]), Some(1));
+        assert_eq!(median(&mut [64, 65, 1]), Some(64));
+        assert_eq!(median(&mut [3, -5]), Some(-1));
+        assert_eq!(median(&mut [-3, -4]), Some(-4));
     }
 
     #[test]

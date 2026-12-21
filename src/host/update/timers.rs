@@ -103,7 +103,8 @@ impl Out for Prefixed {
 
 /// Keep the clock right even where NTP cannot get through. A clock that is off makes GitHub
 /// reject the runners' sign-in, and a rejected runner stops for good. If NTP reports the clock
-/// synchronized, nothing is changed; otherwise the time is taken from GitHub's HTTPS Date header (1 s resolution).
+/// synchronized, nothing is changed; otherwise the time is taken from GitHub's HTTPS Date header (1 s
+/// resolution), the median of several answers.
 pub fn clock() -> i32 {
     let say = |s: &str| crate::host::say(&format!("runyard-clock: {s}"));
     let wait = crate::host::secs_or("RUNYARD_CLOCK_WAIT", 30.0) as u64;
@@ -116,30 +117,25 @@ pub fn clock() -> i32 {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    let mut remote = None;
+    // GitHub's time, from the median of several answers (one answer can be a minute old); tried
+    // for a minute, since at boot the network may not be up yet
+    let mut skew = None;
     for i in 0..6 {
-        let o = sys::capture("curl", &["-sSI", "-m", "10", "https://api.github.com/"]);
-        if let Some(h) = o.stdout.lines().find_map(|l| {
-            let l = l.trim_end_matches('\r');
-            l.strip_prefix("date: ")
-                .or_else(|| l.strip_prefix("Date: "))
-                .map(String::from)
-        }) && let Some(t) = crate::host::clock::parse_http_date(&h)
-        {
-            remote = Some(t);
+        if let Ok(s) = crate::host::clock::skew_against_github() {
+            skew = Some(s);
             break;
         }
         if i < 5 {
             std::thread::sleep(std::time::Duration::from_secs(10));
         }
     }
-    let Some(remote) = remote else {
+    let Some(skew) = skew else {
         say(
             "NTP is not synchronized and GitHub's Date header could not be read; clock left as it is",
         );
         return 1;
     };
-    let skew = crate::host::unix_now() - remote;
+    let remote = crate::host::unix_now() - skew;
     if skew.abs() > 2 {
         let at = format!("@{remote}");
         let o = sys::capture("date", &["-u", "-s", &at]);
