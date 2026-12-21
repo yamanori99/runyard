@@ -4,7 +4,7 @@
 //!   committed tree (or, with --worktree, the files git tracks or would track, as they are now),
 //!   without lab/ (the operator's own notes). A public repository is started from such a tree,
 //!   without history.
-//! - `check-public [--worktree | DIR]`: check the package before anything is published
+//! - `check-public [--worktree | DIR | --text FILE]`: check the package before anything is published
 //!   (docs/design.md, "No site in the package"):
 //!   1. Gitleaks with .gitleaks.toml: secrets, private addresses, .local host names, e-mail
 //!      addresses, home directories, Japanese text;
@@ -21,6 +21,9 @@
 //!   (~/.config/runyard, $XDG_CONFIG_HOME honoured). Without one the check fails; RUNYARD_DENYLIST=none skips
 //!   step 2 and says so. Findings are printed redacted, so that a CI log does not publish what it
 //!   found. Gitleaks is $GITLEAKS, else `gitleaks` on PATH.
+//!
+//!   With `--text FILE`, only steps 1 and 2, on FILE: a pull request's title and body, which a
+//!   squash merge copies into the commit message on main (lint.yml, job `pull request text`).
 //! - `systemd-test [--keep]`: runyard against the real systemd 259 of Ubuntu 26.04 in a Docker
 //!   container (systemd.rs).
 //! - `skew-test [--from release|oldest|dev] [--keep]`: this checkout's runyard syncs a host that the latest
@@ -58,6 +61,7 @@ fn main() -> ExitCode {
         ["export", dir] => export(&root(), Mode::Commit, Path::new(dir)).map(|()| 0),
         ["check-public"] => check_public(Source::Export(Mode::Commit)),
         ["check-public", "--worktree"] => check_public(Source::Export(Mode::Worktree)),
+        ["check-public", "--text", file] => check_public(Source::Text(PathBuf::from(file))),
         ["check-public", dir] => check_public(Source::Dir(PathBuf::from(dir))),
         ["systemd-test"] => systemd::run(&root(), false),
         ["systemd-test", "--keep"] => systemd::run(&root(), true),
@@ -73,7 +77,7 @@ fn main() -> ExitCode {
         ["release", "backport", sha, dir] => release::backport(Path::new(dir), sha),
         ["sim"] => sim::run(20),
         ["sim", n] => n.parse().map_err(|_| format!("sim: not a number of runs: {n}")).and_then(sim::run),
-        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR]\n       cargo xtask systemd-test [--keep]\n       cargo xtask netns-test (changes this machine's network)\n       cargo xtask skew-test [--from release|oldest|dev] [--keep]\n       cargo xtask release prepare\n       cargo xtask release next-dev [minor|patch]\n       cargo xtask release backport SHA [DIR]\n       cargo xtask sim [RUNS]".into()),
+        _ => Err("usage: cargo xtask export [--worktree] DIR\n       cargo xtask check-public [--worktree | DIR | --text FILE]\n       cargo xtask systemd-test [--keep]\n       cargo xtask netns-test (changes this machine's network)\n       cargo xtask skew-test [--from release|oldest|dev] [--keep]\n       cargo xtask release prepare\n       cargo xtask release next-dev [minor|patch]\n       cargo xtask release backport SHA [DIR]\n       cargo xtask sim [RUNS]".into()),
     };
     match r {
         Ok(0) => ExitCode::SUCCESS,
@@ -100,6 +104,9 @@ enum Mode {
 enum Source {
     Export(Mode),
     Dir(PathBuf),
+    /// The text of a pull request (its title and body), which a squash merge makes the commit
+    /// message on main: steps 1 and 2 only.
+    Text(PathBuf),
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -338,6 +345,7 @@ fn check_public(src: Source) -> Result<i32, String> {
     let root = root();
     let work = scratch()?;
     let mut r = Report { failed: false };
+    let text_only = matches!(src, Source::Text(_));
     let tree = match src {
         Source::Export(mode) => {
             let t = work.0.join("tree");
@@ -356,6 +364,13 @@ fn check_public(src: Source) -> Result<i32, String> {
             if !ok {
                 return Err(format!("cannot copy {}", d.display()));
             }
+            t
+        }
+        Source::Text(f) => {
+            let t = work.0.join("tree");
+            fs::create_dir_all(&t).map_err(|e| format!("cannot create {}: {e}", t.display()))?;
+            fs::copy(&f, t.join("pull-request.md"))
+                .map_err(|e| format!("cannot read {}: {e}", f.display()))?;
             t
         }
     };
@@ -435,6 +450,14 @@ fn check_public(src: Source) -> Result<i32, String> {
             }
             _ => print!("{}", String::from_utf8_lossy(&o.stdout)),
         }
+    }
+
+    if text_only {
+        if r.failed {
+            return Ok(1);
+        }
+        r.say("ok: nothing found in the text that must not be published");
+        return Ok(0);
     }
 
     // 3. lab/ never goes out

@@ -6,6 +6,7 @@ For coding agents and people changing runyard. Short on purpose: the design is i
 
 - `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`. CI runs these.
 - `cargo xtask check-public --worktree`: Gitleaks, the denylist (`RUNYARD_DENYLIST`) and the Rust rules.
+- The title and the body follow "What a pull request says" below.
 - If the change touches the dependencies, also `cargo deny check` (deny.toml).
 - If the change touches what runs on a host (`src/host/`, `host/`, the hooks), also `cargo xtask systemd-test` (Docker, privileged).
 - Say what you did not check. A check printed as `NOT VERIFIED HERE` has not passed, and anything that only a real host can show has not been shown.
@@ -23,6 +24,7 @@ For coding agents and people changing runyard. Short on purpose: the design is i
 - **No panics in the program.** `unwrap`, `expect`, `panic!` and indexing are denied (`src/lib.rs`). Failures are `Result` values that say what went wrong and why. Settings are read strictly, and unknown keys are refused.
 - **Stand-ins behave like the real thing.** A fake command in tests must do what the real one does to its input (for example, systemd's expansion of `$` in a transient unit's command line).
 - **Nothing personal or site-specific.** This includes host names, addresses, user names and repository names, in code, tests, examples and docs. Use reserved values: `example.com`, `192.0.2.0/24`, `198.51.100.0/24`, `2001:db8::/32`.
+- **What a pull request says.** This repository is public: a pull request's title, body and comments, commit messages and release notes are read by anyone, and a squash merge copies the body into the commit message on main. They describe the change in the words of the code, and the case it handles as a test or a reading of the code shows it. They leave out what "Nothing personal or site-specific" names, what was seen on a real host (its journal, its status, amounts, timings, the build it ran) and the dates and times of events. Observations from real hosts stay in the operator's private notes. CI checks the title and body with `cargo xtask check-public --text` (`.github/workflows/pr-text.yml`), which catches only known names.
 - **Never weaken a test to make it pass.** Do not skip, loosen or delete a test; fix the cause.
 - **Safe by default on a host.** A running job is never cut. When a check cannot decide, it fails closed and says why in words that need no further explanation. Users are not asked to make safety decisions.
 - **Versions.** Follow SemVer. Before 1.0, a breaking change raises the minor version.
