@@ -966,6 +966,39 @@ esac"#,
 }
 
 #[test]
+fn one_answer_of_github_a_minute_old_does_not_fail_the_clock() {
+    // api.github.com can answer with a Date a minute old (64 s in CI on 2026-12-21): the first
+    // answer here is that one, the others are right
+    let f = Fake::new("stale-date");
+    f.host();
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*)
+    n=$(cat "$FAKE_DIR/curl-n" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_DIR/curl-n"
+    if [ "$n" = 0 ]; then at='-64 seconds'; else at='now'; fi
+    printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u -d "$at" '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[OK     ] clock vs GitHub"), "{out}");
+    // the clock is still refused when most answers say it is off
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*)
+    n=$(cat "$FAKE_DIR/curl-n2" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_DIR/curl-n2"
+    if [ "$n" = 0 ]; then at='now'; else at='-64 seconds'; fi
+    printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u -d "$at" '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[FAIL   ] clock vs GitHub"), "{out}");
+}
+
+#[test]
 fn doctor_and_status_explain_a_rejected_runner() {
     let f = Fake::new("rejected");
     f.host();
