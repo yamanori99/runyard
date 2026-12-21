@@ -1,5 +1,9 @@
 # Development
 
+[![CI](https://img.shields.io/github/actions/workflow/status/yamanori99/runyard/lint.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/yamanori99/runyard/actions/workflows/lint.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/yamanori99/runyard/badges/coverage.json&style=flat-square)](https://github.com/yamanori99/runyard/actions/workflows/coverage.yml)
+[![Development build](https://img.shields.io/github/v/release/yamanori99/runyard?include_prereleases&sort=date&filter=*-DEV.*&display_name=release&style=flat-square&color=blue&label=dev&logo=github&logoColor=white)](https://github.com/yamanori99/runyard/releases?q=prerelease%3Atrue&expanded=true)
+
 runyard is a Rust workspace. `cargo test` drives the built program against stand-ins of `systemctl`, `gh` and the like ([Testing](#testing)). It builds on Linux and macOS. On Windows, work in WSL2: the program uses Unix-only APIs, and the hosts it manages are Linux.
 
 ```sh
@@ -10,6 +14,10 @@ actionlint .github/workflows/*.yml templates/workflows/*.yml
 cargo xtask check-public --worktree # secrets and site-specific values (Gitleaks)
 cargo xtask systemd-test            # the real systemd 259 in a container (needs Docker)
 ```
+
+## Development builds
+
+CI builds every commit of `main` and publishes it as a pre-release, numbered like `0.24.0-DEV.3`. The dev badge at the top shows the newest. `runyard update --dev` installs the newest development build, and `runyard update --dev <commit>` the build of one commit. A host follows them with `channel = "dev"` in the declaration ([sync](sync.md#on-each-host)).
 
 ## Layout
 
@@ -115,7 +123,7 @@ Those are checked on a real host. [design.md](design.md#not-verified-on-a-real-h
 
 Coverage counts two things: `cargo test`, and the real-systemd test.
 
-- On every push to main, CI counts both and makes the README badge from the sum.
+- On every push to main, CI counts both and makes the coverage badge at the top of this page from the sum.
 - A pull request counts both too when it changes what runs on a host: `src/host/`, `host/`, `scheduler/`, doctor, the settings, the build, or the test itself. The list is in `.github/workflows/coverage.yml`. Otherwise it counts `cargo test` only.
 
 To count them here:
