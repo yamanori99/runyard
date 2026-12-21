@@ -8,6 +8,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- `sync` with changes on more than one host shows each host's progress under that host's name. Before, it all came under the last host started, and one host's lines could read as another's.
 - The clock check against GitHub (before a runner registers or starts, in `doctor`, and in `runyard-clock` where NTP does not get through) takes the median of three answers of api.github.com instead of one. One answer can carry a Date a minute old: `runyard start` then refused a right clock as "64 s ahead of GitHub", and `runyard-clock` would have set the clock a minute back.
 
 ## [0.23.0] - 2026-12-20
