@@ -2362,6 +2362,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
 
     // Start a job on every host first, then show them: closing the view stops nothing.
     let mut started = vec![];
+    // the host whose heading came last: what follows it is read as that host's
+    let mut last_heading: Option<&str> = None;
     let mut results: Vec<(String, Outcome, String)> = vec![];
     for l in &live {
         let mut forget = vec![];
@@ -2411,6 +2413,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             continue;
         }
         rp.heading(&l.spec.name, None);
+        last_heading = Some(&l.spec.name);
         match start_host(&fleet, l, &forget, o.wait_timeout, &mut rp) {
             Ok(true) => started.push(l),
             Ok(false) => {
@@ -2422,6 +2425,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
     for l in &started {
+        // each host was started under its heading, and others may have been started since:
+        // its output follows under its own heading again
+        if last_heading != Some(l.spec.name.as_str()) {
+            rp.heading(&l.spec.name, None);
+            last_heading = Some(&l.spec.name);
+        }
         rp.flush();
         let s = follow_sync(&l.spec.name, &l.state, &mut rp)?;
         let (how, made) = made(l, l.plan.steps.len());
