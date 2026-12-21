@@ -5,6 +5,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The oldest version a sync takes over: the minor release before this one (`OLDEST_FROM`, which
+/// each minor raises), so these tests follow it.
+fn oldest_taken_over() -> String {
+    let mut v = env!("CARGO_PKG_VERSION").split(['.', '-']);
+    let major = v.next().unwrap();
+    let minor: u64 = v.next().unwrap().parse().unwrap();
+    format!("{major}.{}.0", minor - 1)
+}
+
 const TOKEN: &str = "AAAATESTTOKEN0123456789ZZ";
 
 struct Fake {
@@ -954,6 +963,39 @@ esac"#,
     );
     let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
     assert!(out.contains("[OK     ] clock vs GitHub"), "{out}");
+}
+
+#[test]
+fn one_answer_of_github_a_minute_old_does_not_fail_the_clock() {
+    // api.github.com can answer with a Date a minute old (64 s in CI on 2026-12-21): the first
+    // answer here is that one, the others are right
+    let f = Fake::new("stale-date");
+    f.host();
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*)
+    n=$(cat "$FAKE_DIR/curl-n" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_DIR/curl-n"
+    if [ "$n" = 0 ]; then at='-64 seconds'; else at='now'; fi
+    printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u -d "$at" '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[OK     ] clock vs GitHub"), "{out}");
+    // the clock is still refused when most answers say it is off
+    f.tool(
+        "curl",
+        r#"case "$*" in
+  *-sSI*)
+    n=$(cat "$FAKE_DIR/curl-n2" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_DIR/curl-n2"
+    if [ "$n" = 0 ]; then at='now'; else at='-64 seconds'; fi
+    printf 'HTTP/2 200\r\ndate: %s\r\n\r\n' "$(date -u -d "$at" '+%a, %d %b %Y %H:%M:%S GMT')" ;;
+  *) printf 200 ;;
+esac"#,
+    );
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "doctor", "--plain"]);
+    assert!(out.contains("[FAIL   ] clock vs GitHub"), "{out}");
 }
 
 #[test]
@@ -2017,20 +2059,21 @@ fn head() -> String {
 
 #[test]
 fn a_host_left_on_its_old_build_is_not_as_declared() {
+    let old = oldest_taken_over();
     // the install ended without switching (a job ran past the wait, a step failed, it was
     // stopped): whatever the host said, its version says it
     let f = Fake::new("sync-not-switched");
     fake_sync(
         &f,
         &SYNC_STATE
-            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.80")
+            .replace("runyard 0.8.0", &format!("runyard {old}-DEV.80"))
             .replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
     );
     f.published_dev();
     let c = head();
     fs::write(
         f.dir.join("after"),
-        "runyard 0.22.0-DEV.80 (abcdef1, dev build)\n",
+        format!("runyard {old}-DEV.80 (abcdef1, dev build)\n"),
     )
     .unwrap();
     f.write(
@@ -2044,7 +2087,7 @@ fn a_host_left_on_its_old_build_is_not_as_declared() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(
         out.contains(&format!(
-            "host-a: still 0.22.0-DEV.80 (abcdef1): dev build {} was not switched in",
+            "host-a: still {old}-DEV.80 (abcdef1): dev build {} was not switched in",
             &c[..7]
         )),
         "{out}"
@@ -2054,11 +2097,12 @@ fn a_host_left_on_its_old_build_is_not_as_declared() {
 
 #[test]
 fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
+    let old = oldest_taken_over();
     let f = Fake::new("sync-install");
     fake_sync(
         &f,
         &SYNC_STATE
-            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.80")
+            .replace("runyard 0.8.0", &format!("runyard {old}-DEV.80"))
             .replace("RUNYARD-CONF", "RUNYARD-INSTALL\nRUNYARD-CONF"),
     );
     f.published_dev();
@@ -2066,7 +2110,7 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
     // the host runs the build after the update
     fs::write(
         f.dir.join("after"),
-        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+        format!("runyard {old}-DEV.1 ({}, dev build)\n", &c[..7]),
     )
     .unwrap();
     f.write(
@@ -2102,11 +2146,12 @@ fn sync_installs_the_pinned_build_with_host_install_under_the_same_sudo() {
 
 #[test]
 fn a_hosts_install_and_sync_said_as_events_are_laid_out_here() {
+    let old = oldest_taken_over();
     let f = Fake::new("sync-events");
     fake_sync(
         &f,
         &SYNC_STATE
-            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.24")
+            .replace("runyard 0.8.0", &format!("runyard {old}-DEV.24"))
             .replace(
                 "RUNYARD-CONF",
                 "RUNYARD-INSTALL\nRUNYARD-EVENTS\nRUNYARD-INSTALL-EVENTS\nRUNYARD-CONF",
@@ -2137,7 +2182,7 @@ exit 0"#,
     // the host runs the build after the update
     fs::write(
         f.dir.join("after"),
-        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+        format!("runyard {old}-DEV.1 ({}, dev build)\n", &c[..7]),
     )
     .unwrap();
     f.write(
@@ -2203,13 +2248,14 @@ fn sync_offers_a_newer_runyard_for_this_machine_first() {
 
 #[test]
 fn sync_updates_a_host_before_host_install_the_way_it_was() {
+    let old = oldest_taken_over();
     let f = Fake::new("sync-old-update");
     // a development build of 0.22: the oldest a sync takes over
     fake_sync(
         &f,
         &SYNC_STATE.replace(
             "runyard 0.8.0",
-            "runyard 0.22.0-DEV.60 (abc1234, dev build)",
+            &format!("runyard {old}-DEV.60 (abc1234, dev build)"),
         ),
     );
     f.published_dev();
@@ -2217,7 +2263,7 @@ fn sync_updates_a_host_before_host_install_the_way_it_was() {
     // the host runs the build after the update
     fs::write(
         f.dir.join("after"),
-        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+        format!("runyard {old}-DEV.1 ({}, dev build)\n", &c[..7]),
     )
     .unwrap();
     f.write(
@@ -2614,11 +2660,12 @@ fn doctor_fails_a_runner_whose_env_was_changed() {
 /// have drained.
 #[test]
 fn hosts_that_install_in_their_sync_are_all_started_before_one_is_followed() {
+    let old = oldest_taken_over();
     let f = Fake::new("sync-install-first");
     fake_sync(
         &f,
         &SYNC_STATE
-            .replace("runyard 0.8.0", "runyard 0.22.0-DEV.24")
+            .replace("runyard 0.8.0", &format!("runyard {old}-DEV.24"))
             .replace(
                 "RUNYARD-CONF",
                 "RUNYARD-INSTALL\nRUNYARD-EVENTS\nRUNYARD-INSTALL-EVENTS\nRUNYARD-SYNC-INSTALL\nRUNYARD-CONF",
@@ -2642,7 +2689,7 @@ exit 0"#,
     let c = head();
     fs::write(
         f.dir.join("after"),
-        format!("runyard 0.22.0-DEV.1 ({}, dev build)\n", &c[..7]),
+        format!("runyard {old}-DEV.1 ({}, dev build)\n", &c[..7]),
     )
     .unwrap();
     f.write(

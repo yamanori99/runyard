@@ -4053,15 +4053,24 @@ runs-on = false
         assert_eq!(s.records[0].url, "https://github.com/o/r");
         assert_eq!(s.conf.values["RUNYARD_MAX_CONCURRENT_JOBS"], "3");
         assert_eq!(s.version_triple(), Some((0, 7, 2)));
-        let dev =
-            parse_state("RUNYARD-VERSION runyard 0.22.0-DEV (abc1234, dev build)\nRUNYARD-CONF\n");
-        assert_eq!(dev.version_triple(), Some((0, 22, 0)));
+        // follow MIN_HOST_VERSION, which each minor raises
+        let (a, b, c) = MIN_HOST_VERSION;
+        let dev = parse_state(&format!(
+            "RUNYARD-VERSION runyard {a}.{b}.{c}-DEV (abc1234, dev build)\nRUNYARD-CONF\n"
+        ));
+        assert_eq!(dev.version_triple(), Some((a, b, c)));
         assert!(dev.new_enough());
         assert!(!s.new_enough());
         assert_eq!(s.program(), "runyard");
-        let t = parse_state("RUNYARD-VERSION runyard 0.22.0 (abc)\nRUNYARD-CONF\n");
+        let t = parse_state(&format!(
+            "RUNYARD-VERSION runyard {a}.{b}.{c} (abc)\nRUNYARD-CONF\n"
+        ));
         assert!(t.new_enough());
-        assert!(!parse_state("RUNYARD-VERSION runyard 0.21.3 (abc)\nRUNYARD-CONF\n").new_enough());
+        let older = format!(
+            "RUNYARD-VERSION runyard {a}.{}.3 (abc)\nRUNYARD-CONF\n",
+            b - 1
+        );
+        assert!(!parse_state(&older).new_enough());
         assert_eq!(t.program(), "runyard");
         assert!(parse_state("RUNYARD-VERSION none\n").version.is_none());
         let u = parse_state(
