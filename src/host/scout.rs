@@ -157,7 +157,7 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15, and less often
 /// while the rate limit runs low, demand::paced; after the rate limit is used up, when GitHub
-/// counts again; after another error, after a minute). Not while an update or OS maintenance
+/// counts again; after a pause GitHub asked for; after another error, after a minute). Not while an update or OS maintenance
 /// runs.
 fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     let now = crate::host::uptime();
@@ -190,10 +190,10 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
         crate::host::secs_or("RUNYARD_UNSERVED_POLL", demand::UNSERVED_SECS as f64) as i64;
     let limited = st.rate_limited();
     st.limited_at = demand::limited_times(prev.as_ref(), limited, epoch);
+    // GitHub is not to be asked now: what is looked for less often stays as it was
+    let held = limited || t.memo.paused(demand::now_epoch()).is_some();
     match prev {
-        Some(p)
-            if limited || (epoch - p.unserved_at < unserved_every && epoch >= p.unserved_at) =>
-        {
+        Some(p) if held || (epoch - p.unserved_at < unserved_every && epoch >= p.unserved_at) => {
             st.unserved = p.unserved;
             st.unserved_at = p.unserved_at;
             st.unserved_error = p.unserved_error;
@@ -225,7 +225,7 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     // repositories made public after their runners were registered: no seat for them
     let prev_public = t.demand.as_ref().map(|d| (d.public.clone(), d.public_at));
     match prev_public {
-        Some((p, at)) if limited || (epoch - at < demand::public_secs() && epoch >= at) => {
+        Some((p, at)) if held || (epoch - at < demand::public_secs() && epoch >= at) => {
             st.public = p;
             st.public_at = at;
         }
@@ -257,6 +257,19 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
             Some(_) if limited => demand::after_limit(st.rate, epoch),
             Some(_) => poll.max(60.0),
         };
+    // not before the pause GitHub asked for is over
+    st.paused_until = t.memo.paused(demand::now_epoch());
+    if let Some(until) = st.paused_until {
+        t.next_look = t.next_look.max(now + (until - epoch) as f64);
+        if t.demand.as_ref().and_then(|d| d.paused_until) != st.paused_until {
+            out.line(&format!(
+                "{}; GitHub is asked again in {:.0} s, and the last answers count until they are {} s old",
+                demand::ApiError::Pause,
+                t.next_look - now,
+                demand::FRESH_SECS
+            ));
+        }
+    }
     let before = t.demand.as_ref().and_then(|d| d.fallback.clone());
     if before != st.fallback {
         match &st.fallback {
@@ -314,6 +327,10 @@ fn not_acquired(t: &mut Scout, api: &dyn demand::Api, now: i64, out: &mut dyn Ou
         .map(|g| st.repos.get(g).unwrap_or(g).as_str())
         .collect();
     t.lost.saw(&queued, &|repo| unknown.contains(repo), now);
+    // GitHub asked for a pause: no try is spent on it
+    if t.memo.paused(demand::now_epoch()).is_some() {
+        return;
+    }
     let lost = t.lost.look(api, now);
     for l in &lost {
         out.line(&format!(
@@ -333,6 +350,10 @@ fn identify(t: &mut Scout, u: &str, out: &mut dyn Out) {
         return;
     }
     let now = crate::host::uptime();
+    // GitHub asked for a pause: no try is spent on it
+    if t.memo.paused(demand::now_epoch()).is_some() {
+        return;
+    }
     let (next, tries) = t.unconfirmed.get(u).copied().unwrap_or((now, 0));
     if now < next || tries >= 10 {
         return;

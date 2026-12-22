@@ -1300,6 +1300,37 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         },
     )?;
     c.ok("a read token GitHub says expires within 14 days: status and doctor say so (from the answers' github-authentication-token-expiration)");
+    // too many requests in a short time, though thousands are left of the hour's: a minute's
+    // pause (GitHub gives no time), in which it is not asked, and then the queue again
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = Some(429);
+    }
+    let paused = "journalctl -u runyard-scout --no-pager -o cat | grep -c 'GitHub asked for a pause.*asked again in' || true";
+    wait_for("runyard-scout pauses", 90, &mut || {
+        Ok(must(paused)?.trim() != "0")
+    })?;
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = None;
+    }
+    let asked = || mock.lock().map_or(0, |m| m.with_token);
+    // the look during which GitHub refused may still end
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let before = asked();
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    if asked() != before {
+        return Err(format!(
+            "runyard-scout asked GitHub {} time(s) in the pause it asked for",
+            asked() - before
+        ));
+    }
+    wait_for("GitHub is asked again after the pause", 60, &mut || {
+        Ok(asked() > before)
+    })?;
+    wait_for("the queue is known again", 30, &mut || {
+        let s = must("runyard status")?;
+        Ok(s.contains("whose jobs are queued") && !s.contains("asked for a pause"))
+    })?;
+    c.ok("GitHub's secondary rate limit: runyard-scout does not ask for a minute, then knows the queue again");
     // GitHub refuses the token: back to turns, and doctor warns
     if let Ok(mut m) = mock.lock() {
         m.force_status = Some(401);
