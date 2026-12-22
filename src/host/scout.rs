@@ -271,6 +271,22 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
             None => out.line("seats go to the repositories whose jobs are queued (asked GitHub)"),
         }
     }
+    // a repository whose queue GitHub does not tell, once, and when it is known again
+    if st.fallback.is_none() {
+        let was = t.demand.as_ref().map(|d| d.unknown.clone());
+        let was = was.unwrap_or_default();
+        let name = |g: &String| st.repos.get(g).cloned().unwrap_or_else(|| g.clone());
+        for (g, u) in st.unknown.iter().filter(|(g, _)| !was.contains_key(*g)) {
+            out.line(&format!(
+                "{}: queued jobs unknown, so its runners get seats by turns: {}",
+                name(g),
+                u.why
+            ));
+        }
+        for g in was.keys().filter(|g| st.groups.contains_key(*g)) {
+            out.line(&format!("{}: queued jobs known again", name(g)));
+        }
+    }
     demand::save(&demand::state_path(), &st);
     t.demand = Some(st);
     stuck_jobs(t, out);
@@ -278,8 +294,8 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
 }
 
 /// The queued jobs that left the queue are looked up: one GitHub cancelled as not acquired is
-/// named in the journal and kept for status and doctor (not_acquired.rs). Only on a full look at
-/// the demand: without it, a job missing from the queue says nothing.
+/// named in the journal and kept for status and doctor (not_acquired.rs). Only where the queue is
+/// known: elsewhere a job missing from it says nothing.
 fn not_acquired(t: &mut Scout, api: &dyn demand::Api, now: i64, out: &mut dyn Out) {
     let Some(st) = t.demand.as_ref().filter(|s| s.fallback.is_none()) else {
         return;
@@ -292,7 +308,12 @@ fn not_acquired(t: &mut Scout, api: &dyn demand::Api, now: i64, out: &mut dyn Ou
             n.jobs.iter().map(move |j| (repo.clone(), j.url.clone()))
         })
         .collect();
-    t.lost.saw(&queued, now);
+    let unknown: BTreeSet<&str> = st
+        .unknown
+        .keys()
+        .map(|g| st.repos.get(g).unwrap_or(g).as_str())
+        .collect();
+    t.lost.saw(&queued, &|repo| unknown.contains(repo), now);
     let lost = t.lost.look(api, now);
     for l in &lost {
         out.line(&format!(

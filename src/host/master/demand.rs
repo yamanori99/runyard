@@ -62,6 +62,17 @@ pub enum ApiError {
     BadReply(String),
 }
 
+impl ApiError {
+    /// An answer about one repository that the next request would get again: 403, 404, a redirect.
+    fn lasting(&self) -> bool {
+        match self {
+            ApiError::NoAccess { .. } => true,
+            ApiError::Http { status, .. } => (300..500).contains(status),
+            _ => false,
+        }
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -79,7 +90,11 @@ impl fmt::Display for ApiError {
             ),
             ApiError::NoAccess { path, status } => write!(
                 f,
-                "GitHub answered {status} for {path}: the read token does not cover this repository (give it Actions: read and Metadata: read on it)"
+                "GitHub answered {status} for {path}: the read token does not cover this repository (give it Actions: read and Metadata: read on it), or the repository is gone"
+            ),
+            ApiError::Http { path, status } if matches!(status, 301 | 302 | 307 | 308) => write!(
+                f,
+                "GitHub answered HTTP {status} for {path}: the repository was renamed or transferred"
             ),
             ApiError::RateLimited => write!(f, "GitHub's rate limit for the read token is used up"),
             ApiError::Http { path, status } => {
@@ -769,17 +784,36 @@ pub fn need_of(api: &dyn Api, s: &Served, now: i64) -> Result<Need, ApiError> {
     Ok(need)
 }
 
+/// Why a group's queue is not known.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Unknown {
+    pub why: String,
+    /// Unix time GitHub was asked.
+    pub at: i64,
+    /// GitHub would say the same again (ApiError::lasting): asked again after REFUSED_SECS.
+    #[serde(default)]
+    pub lasting: bool,
+}
+
+/// GitHub is asked again about a repository it refused to tell of (deleted, renamed, or out of the
+/// token's reach) after this many seconds, not at every look: its best practices ask for that.
+pub const REFUSED_SECS: i64 = 600;
+
 /// What runyard-scout last learned, for the seat queue and status.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     /// Unix time of the look.
     pub at: i64,
-    /// Need per runner group (seats::group), when every repository could be asked.
+    /// Need per runner group (seats::group), for those whose repositories could be asked.
     pub groups: BTreeMap<String, Need>,
     /// owner/repo per runner group, for status.
     #[serde(default)]
     pub repos: BTreeMap<String, String>,
-    /// Why the demand is unknown and seats go by turns, if so.
+    /// Groups whose queue GitHub does not tell, while others' is known: only their runners get
+    /// seats by turns.
+    #[serde(default)]
+    pub unknown: BTreeMap<String, Unknown>,
+    /// Why the demand is unknown as a whole and all seats go by turns, if so.
     #[serde(default)]
     pub fallback: Option<String>,
     /// Private repositories of an owner with a read token here that have no runner on this host
@@ -851,8 +885,17 @@ impl State {
             .min()
             .unwrap_or(self.at);
         let age = u64::try_from(now - oldest).unwrap_or(0);
-        runyard_scheduler::fresh::classify(Some((self.groups.clone(), age)), FRESH_SECS as u64)
-            .fresh()
+        let mut groups = self.groups.clone();
+        for g in self.unknown.keys() {
+            groups.insert(
+                g.clone(),
+                Need {
+                    unknown: true,
+                    ..Need::default()
+                },
+            );
+        }
+        runyard_scheduler::fresh::classify(Some((groups, age)), FRESH_SECS as u64).fresh()
     }
 }
 
@@ -1058,7 +1101,10 @@ fn ask_all(api: &(dyn Api + Sync), tasks: &[Served], now: i64) -> Vec<Result<Nee
 
 /// One look: the need of every served repository, or the reason it is unknown. A group GitHub
 /// does not answer for this time keeps its answer of `prev` while that is fresh (State::group_at),
-/// so that one slow or failing repository does not take the demand of all the others away.
+/// so that one slow or failing repository does not take the demand of all the others away. One
+/// whose queue stays unknown is named in State::unknown, and the others' demand still counts;
+/// only when none is known, or the rate limit is used up, is the demand unknown as a whole
+/// (State::fallback).
 pub fn look(
     api: &(dyn Api + Sync),
     served: &BTreeMap<String, Served>,
@@ -1085,6 +1131,14 @@ pub fn look(
     let mut asks: Vec<(String, Served)> = vec![];
     let mut unknown: BTreeMap<String, ApiError> = BTreeMap::new();
     for (g, s) in served {
+        // GitHub refused to tell of it a moment ago, and would again
+        if let Some(u) = prev
+            .and_then(|p| p.unknown.get(g))
+            .filter(|u| u.lasting && now >= u.at && now - u.at < REFUSED_SECS)
+        {
+            st.unknown.insert(g.clone(), u.clone());
+            continue;
+        }
         if !s.repo.is_empty() {
             asks.push((g.clone(), s.clone()));
             continue;
@@ -1146,15 +1200,16 @@ pub fn look(
             }
         }
     }
-    let mut failed: Vec<String> = vec![];
+    let limited = unknown.values().any(|e| *e == ApiError::RateLimited);
     for (g, e) in unknown {
         // only a passing failure (GitHub not reached, or its own error) keeps the last answer: a
-        // token GitHub rejects, or none, means seats by turns at once, as before
+        // token GitHub rejects, or none, means turns at once
         let passing = match &e {
             ApiError::Unreachable(_) => true,
             ApiError::Http { status, .. } => *status >= 500,
             _ => false,
         };
+        let lasting = e.lasting();
         let e = e.to_string();
         let kept = prev.filter(|_| passing).and_then(|p| {
             let at = p.group_at.get(&g).copied().unwrap_or(p.at);
@@ -1168,11 +1223,23 @@ pub fn look(
                 st.group_at.insert(g.clone(), at);
                 st.late.insert(g, e);
             }
-            None if !failed.contains(&e) => failed.push(e),
-            None => {}
+            None => {
+                let u = Unknown {
+                    why: e,
+                    at: now,
+                    lasting,
+                };
+                st.unknown.insert(g, u);
+            }
         }
     }
-    if !failed.is_empty() {
+    if !st.unknown.is_empty() && (limited || st.groups.is_empty()) {
+        let mut failed: Vec<&str> = vec![];
+        for u in st.unknown.values() {
+            if !failed.contains(&u.why.as_str()) {
+                failed.push(&u.why);
+            }
+        }
         st.fallback = Some(failed.join("; "));
     } else if served.is_empty() {
         st.fallback = Some("no runner records found".into());
@@ -1373,6 +1440,33 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
             late.join("; ")
         )
     };
+    // the repositories GitHub does not tell of: only their runners take turns
+    let unknown: Vec<String> = st
+        .unknown
+        .iter()
+        .map(|(g, u)| {
+            let repo = st.repos.get(g).cloned().unwrap_or_else(|| g.clone());
+            let again = if u.lasting {
+                format!("; asked again every {} min", REFUSED_SECS / 60)
+            } else {
+                String::new()
+            };
+            format!("{repo} ({}{again})", u.why)
+        })
+        .collect();
+    let unknown = if unknown.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; queued jobs unknown, so seats go by turns for: {}",
+            unknown.join("; ")
+        )
+    };
+    // as with the whole demand: a missing token is no problem by itself
+    let refused = st
+        .unknown
+        .values()
+        .any(|u| !u.why.starts_with("no read token"));
     let left = match st.rate {
         Some(r) if r.reset > now => format!(
             "; {} of {} requests left to the read token's user until GitHub counts again",
@@ -1394,10 +1488,10 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
     };
     (
         format!(
-            "to the repositories whose jobs are queued (GitHub asked {age} s ago{left}): {}{late}{used_up}",
+            "to the repositories whose jobs are queued (GitHub asked {age} s ago{left}): {}{late}{unknown}{used_up}",
             waiting.join("; ")
         ),
-        limited > 0,
+        limited > 0 || refused,
     )
 }
 
@@ -1731,6 +1825,7 @@ mod tests {
                     url: "https://github.com/acme/paper/actions/runs/7/job/70".into(),
                     waited: 60,
                 }],
+                unknown: false,
             })
         );
     }
@@ -1769,6 +1864,56 @@ mod tests {
         );
         assert!(ok.fresh(150).is_some());
         assert!(ok.fresh(100 + FRESH_SECS + 1).is_none());
+    }
+
+    #[test]
+    fn one_repository_github_does_not_tell_of_leaves_the_others_known() {
+        let (paper, gone) = ("runyard-runner@acme.paper", "runyard-runner@acme.gone");
+        let ask = "/repos/acme/gone/actions/runs?status=queued&per_page=10";
+        let mut m = BTreeMap::new();
+        m.insert(paper.to_string(), served());
+        m.insert(
+            gone.to_string(),
+            Served {
+                repo: "gone".into(),
+                ..served()
+            },
+        );
+        let api = |answer: Option<Result<serde_json::Value, ApiError>>| Fake {
+            answers: answer.into_iter().map(|a| (ask.to_string(), a)).collect(),
+            asked: Asked::new(vec![]),
+        };
+        let asked = |a: &Fake| a.asked.borrow().iter().any(|p| p == ask);
+        let mut cache = GroupCache::default();
+        for (status, why) in [
+            (404, "or the repository is gone"),
+            (301, "the repository was renamed or transferred"),
+        ] {
+            let refused = classify("acme", ask, status, "");
+            let st = look(&api(Some(refused)), &m, &mut cache, 100, None);
+            assert_eq!(st.fallback, None, "{status}");
+            let known = st.fresh(100).unwrap();
+            assert!(!known[paper].unknown && known[gone].unknown, "{status}");
+            let (line, problem) = summary(Some(&st), 100, None);
+            assert!(
+                problem
+                    && line.starts_with("to the repositories whose jobs are queued")
+                    && line.contains("seats go by turns for: acme/gone (GitHub answered")
+                    && line.contains(why)
+                    && line.contains("asked again every 10 min"),
+                "{line}"
+            );
+            // not asked again at once, and still unknown; asked after a while, and known again
+            let a = api(None);
+            let st = look(&a, &m, &mut cache, 99 + REFUSED_SECS, Some(&st));
+            assert!(!asked(&a) && st.unknown.contains_key(gone));
+            let st = look(&a, &m, &mut cache, 100 + REFUSED_SECS, Some(&st));
+            assert!(asked(&a) && st.unknown.is_empty() && st.groups.contains_key(gone));
+        }
+        // the rate limit is the user's, not one repository's: nothing is taken as known
+        let limited = api(Some(Err(ApiError::RateLimited)));
+        let st = look(&limited, &m, &mut cache, 100, None);
+        assert!(st.rate_limited() && st.fresh(100).is_none());
     }
 
     #[test]
@@ -2186,7 +2331,7 @@ mod tests {
         // the demand is as old as its oldest answer
         assert!(second.fresh(100 + FRESH_SECS).is_some());
         assert!(second.fresh(101 + FRESH_SECS).is_none());
-        // once r1's last answer is too old, the demand is unknown: seats by turns
+        // once r1's last answer is too old, its queue is unknown, and only its runners take turns
         let third = look(
             &one_down,
             &m,
@@ -2194,17 +2339,25 @@ mod tests {
             200,
             Some(&second),
         );
-        assert!(
-            third
-                .fallback
-                .as_deref()
-                .is_some_and(|f| f.contains("timed out"))
-        );
-        assert!(third.fresh(200).is_none());
-        // without an earlier answer, as before: unknown
+        let r1_unknown = |st: &State, now: i64| {
+            assert_eq!(st.fallback, None);
+            assert!(!st.groups.contains_key("runyard-runner@acme.r1"));
+            assert!(
+                st.unknown["runyard-runner@acme.r1"]
+                    .why
+                    .contains("timed out")
+            );
+            // GitHub may answer at the next look: asked again then
+            assert!(!st.unknown["runyard-runner@acme.r1"].lasting);
+            let known = st.fresh(now).unwrap();
+            assert_eq!(known.len(), 3);
+            assert!(known.iter().all(|(g, n)| n.unknown == g.ends_with(".r1")));
+        };
+        r1_unknown(&third, 200);
+        // without an earlier answer: unknown at once
         let alone = look(&one_down, &m, &mut GroupCache::default(), 150, None);
-        assert!(alone.fresh(150).is_none());
-        // a token GitHub rejects is no passing failure: seats by turns at once
+        r1_unknown(&alone, 150);
+        // a token GitHub rejects is no passing failure: the last answer is not kept
         let mut answers = BTreeMap::new();
         answers.insert(
             "/repos/acme/r1/actions/runs?status=queued&per_page=10".to_string(),
@@ -2217,13 +2370,22 @@ mod tests {
             asked: Asked::new(vec![]),
         };
         let fourth = look(&rejected, &m, &mut GroupCache::default(), 150, Some(&first));
-        assert!(fourth.fresh(150).is_none());
+        assert!(!fourth.groups.contains_key("runyard-runner@acme.r1"));
+        assert!(fourth.late.is_empty());
         assert!(
-            fourth
-                .fallback
-                .as_deref()
-                .is_some_and(|f| f.contains("rejected"))
+            fourth.unknown["runyard-runner@acme.r1"]
+                .why
+                .contains("rejected")
         );
+        assert!(fourth.fresh(150).unwrap()["runyard-runner@acme.r1"].unknown);
+        // rejected for every repository: nothing is known, and all seats go by turns
+        let r1 = BTreeMap::from([(
+            "runyard-runner@acme.r1".to_string(),
+            m["runyard-runner@acme.r1"].clone(),
+        )]);
+        let all = look(&rejected, &r1, &mut GroupCache::default(), 150, None);
+        assert!(all.fresh(150).is_none());
+        assert!(all.fallback.is_some_and(|f| f.contains("rejected")));
     }
 
     // ---- the rate limit: answers remembered, the pace of the looks ----------------------------

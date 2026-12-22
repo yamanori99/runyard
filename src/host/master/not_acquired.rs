@@ -62,8 +62,8 @@ pub struct Watch {
 
 impl Watch {
     /// The queue as GitHub showed it at `now` (owner/repo and job pages): a job no longer there is
-    /// due to be looked up.
-    pub fn saw(&mut self, queued: &[(String, String)], now: i64) {
+    /// due to be looked up, unless the queue of its repository is `unknown` now.
+    pub fn saw(&mut self, queued: &[(String, String)], unknown: &dyn Fn(&str) -> bool, now: i64) {
         for (repo, url) in queued {
             if parse_url(url).is_none() {
                 continue;
@@ -76,7 +76,7 @@ impl Watch {
             w.due = None;
         }
         for (url, w) in self.jobs.iter_mut() {
-            if w.due.is_none() && !queued.iter().any(|(_, u)| u == url) {
+            if w.due.is_none() && !unknown(&w.repo) && !queued.iter().any(|(_, u)| u == url) {
                 w.due = Some(now + SETTLE_SECS);
             }
         }
@@ -322,9 +322,13 @@ mod tests {
             json!({"status": "completed", "conclusion": "failure"}),
             json!({"jobs": []}),
         );
-        w.saw(&q, 100);
+        let known = |_: &str| false;
+        w.saw(&q, &known, 100);
         assert!(w.look(&gh, 200).is_empty(), "still queued: not looked up");
-        w.saw(&[], 300);
+        // its repository's queue is unknown: that the job is not seen says nothing
+        w.saw(&[], &|_| true, 200);
+        assert!(w.look(&gh, 200 + SETTLE_SECS).is_empty(), "queue unknown");
+        w.saw(&[], &known, 300);
         assert!(w.look(&gh, 305).is_empty(), "not before it settles");
         let lost = w.look(&gh, 300 + SETTLE_SECS);
         assert_eq!(lost.len(), 1);
