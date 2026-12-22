@@ -583,6 +583,7 @@ mod tests {
                 other_labels: 0,
                 names: vec![],
                 jobs: vec![],
+                unknown: false,
             },
         );
         d.insert(
