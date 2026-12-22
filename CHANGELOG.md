@@ -12,6 +12,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- When GitHub refuses requests because too many came in a short time (its secondary rate limit), runyard waits as long as GitHub asks, or a minute and longer each time it is refused again. Before, it took the hour's requests as used up, and seats could go by turns for up to an hour. `status` and `doctor` say that GitHub asked for a pause.
 - One repository that GitHub does not tell of (deleted, renamed, or out of the read token's reach) no longer puts every repository's seats by turns. Only its own runners take turns, and queued jobs of the other repositories come first. GitHub is asked about it again every 10 minutes, no longer at every look. `status` and `doctor` name the repository and why.
 - `sync` with changes on more than one host shows each host's progress under that host's name. Before, it all came under the last host started, and one host's lines could read as another's.
 - The clock check against GitHub (before a runner registers or starts, in `doctor`, and in `runyard-clock` where NTP does not get through) takes the median of three answers of api.github.com instead of one. One answer can carry a Date a minute old: `runyard start` then refused a right clock as "64 s ahead of GitHub", and `runyard-clock` would have set the clock a minute back.
