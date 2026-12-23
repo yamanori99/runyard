@@ -205,7 +205,8 @@ fn systemctl(a: &[String]) -> bool {
             true
         }
         ["start", u, ..] => {
-            if !has("active", u) {
+            // a unit named in $FAKE/start-skips stays inactive (its ExecCondition skipped the start)
+            if !has("active", u) && !has("start-skips", u) {
                 append("active", u);
             }
             append("log", &format!("start {u}"));

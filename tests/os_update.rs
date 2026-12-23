@@ -31,6 +31,7 @@ fn host(name: &str) -> Sandbox {
         ("RUNYARD_LOG_DIR", "logs"),
         ("RUNYARD_REBOOT_REQUIRED", "reboot-required"),
         ("RUNYARD_RECORDS", "records"),
+        ("RUNYARD_SEAT_DIR", "seats"),
     ] {
         let p = s.s(v);
         s.setenv(k, &p);
@@ -207,6 +208,48 @@ fn a_reboot_keeps_the_runners_stopped_until_they_come_back() {
         last(&s)
     );
     assert!(!s.exists("var/maintenance/state") && !s.exists("var/os-update/pending-reboot"));
+}
+
+#[test]
+fn runners_on_standby_after_the_reboot_came_back() {
+    // Right after a boot no runner is online until the job network has been checked: each one is
+    // on standby (offline on purpose, waiting for a seat). That is not a failure.
+    let s = host("standby");
+    s.set("upgradable", KERNEL);
+    os(&s, T0, &["--scheduled"], &[("FAKE_NEEDS_REBOOT", "1")]);
+    // the starts after the boot are skipped: the job network has not been checked yet
+    s.set(
+        "start-skips",
+        "runyard-runner@o.r.1.service\nrunyard-runner@o.r.2.service\n",
+    );
+    let _ = std::fs::remove_file(s.p("reboot-required"));
+    for k in ["o.r.1", "o.r.2"] {
+        s.set(&format!("seats/wait.runyard-runner@{k}.service"), "1.0\n");
+    }
+    recover(&s, T0 + 300, &[("RUNYARD_TEST_BOOT_ID", "boot-2")]);
+    assert!(
+        last(&s).contains(" ok rebooted for updates; all 2 runner(s) came back (0 online, 0 starting, 2 on standby)"),
+        "{}",
+        last(&s)
+    );
+}
+
+#[test]
+fn a_runner_neither_online_nor_on_standby_after_the_reboot_is_a_failure() {
+    let s = host("down");
+    s.set("upgradable", KERNEL);
+    os(&s, T0, &["--scheduled"], &[("FAKE_NEEDS_REBOOT", "1")]);
+    // o.r.2 does not start, and it is not on standby either
+    s.set("start-skips", "runyard-runner@o.r.2.service\n");
+    let _ = std::fs::remove_file(s.p("reboot-required"));
+    recover(&s, T0 + 300, &[("RUNYARD_TEST_BOOT_ID", "boot-2")]);
+    assert!(
+        last(&s)
+            .contains(" failed rebooted for updates; NOT running: runyard-runner@o.r.2.service")
+            && !last(&s).contains("o.r.1"),
+        "{}",
+        last(&s)
+    );
 }
 
 #[test]
