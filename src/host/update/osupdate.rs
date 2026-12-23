@@ -235,16 +235,32 @@ pub fn after_boot(p: &Paths, out: &mut dyn Out) {
         }
         return;
     }
+    // Came back: online, starting, or on standby (offline on purpose, waiting for a seat). Right
+    // after a boot every runner is on standby until runyard-probe has checked the job network,
+    // so a runner that is merely offline is not a failure; one in no such state is.
     let enabled = drain::units_enabled();
     let active = drain::units_active();
-    let down: Vec<&String> = enabled.iter().filter(|u| !active.contains(u)).collect();
+    let states = crate::host::master::seats::unit_states();
+    let (mut online, mut starting, mut standby) = (0, 0, 0);
+    let mut down: Vec<&String> = vec![];
+    for u in &enabled {
+        if active.contains(u) {
+            online += 1;
+        } else if states.get(u).map(String::as_str) == Some("activating") {
+            starting += 1;
+        } else if crate::host::master::seats::is_standby(u) {
+            standby += 1;
+        } else {
+            down.push(u);
+        }
+    }
     let _ = fs::remove_file(p.os_dir.join("pending-reboot"));
     if down.is_empty() {
         record(
             p,
             "ok",
             &format!(
-                "rebooted for updates; all {} runner(s) came back",
+                "rebooted for updates; all {} runner(s) came back ({online} online, {starting} starting, {standby} on standby)",
                 enabled.len()
             ),
         );
