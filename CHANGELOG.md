@@ -12,6 +12,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ### Fixed
 
+- OS maintenance no longer records a reboot as failed when the runners are on standby after it. Right after a boot every runner waits for the job network to be checked, so the check after the reboot named them all as not running.
 - When GitHub refuses requests because too many came in a short time (its secondary rate limit), runyard waits as long as GitHub asks, or a minute and longer each time it is refused again. Before, it took the hour's requests as used up, and seats could go by turns for up to an hour. `status` and `doctor` say that GitHub asked for a pause.
 - One repository that GitHub does not tell of (deleted, renamed, or out of the read token's reach) no longer puts every repository's seats by turns. Only its own runners take turns, and queued jobs of the other repositories come first. GitHub is asked about it again every 10 minutes, no longer at every look. `status` and `doctor` name the repository and why.
 - `sync` with changes on more than one host shows each host's progress under that host's name. Before, it all came under the last host started, and one host's lines could read as another's.
