@@ -5,9 +5,10 @@
 # cherry-pick that conflicts outside CHANGELOG.md, gets a comment instead, to be backported by
 # hand.
 #
-# It acts as the repository's GitHub App (variable RELEASE_APP_ID, secret RELEASE_APP_PRIVATE_KEY),
-# so that the backport's pull request gets its CI. Only for pull requests from this repository
-# (a fork's gets no secrets), and only once merged, so the code it runs is main's.
+# It acts as the repository's GitHub App (variable RELEASE_APP_ID, secret RELEASE_APP_PRIVATE_KEY of
+# the environment `release`, which main and release-* may use: a merged pull request's run is on
+# main), so that the backport's pull request gets its CI. Only for pull requests from this
+# repository (a fork's gets no secrets), and only once merged, so the code it runs is main's.
 name: Backport
 
 on:
@@ -29,6 +30,9 @@ jobs:
       github.event.pull_request.merged
       && github.event.pull_request.head.repo.full_name == github.repository
       && contains(github.event.pull_request.labels.*.name, 'backport')
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

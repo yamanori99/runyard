@@ -18,9 +18,10 @@
 # cargo applies them, pushes and opens the pull requests.
 #
 # Both act as the repository's GitHub App (variable RELEASE_APP_ID, secret
-# RELEASE_APP_PRIVATE_KEY; permissions Contents and Pull requests, read and write), not as
-# GITHUB_TOKEN: GitHub starts no workflow for what GITHUB_TOKEN pushes or opens, so the pull
-# requests would get no CI and the tag no release.
+# RELEASE_APP_PRIVATE_KEY of the environment `release`, which main and release-* may use;
+# permissions Contents and Pull requests, read and write), not as GITHUB_TOKEN: GitHub starts no
+# workflow for what GITHUB_TOKEN pushes or opens, so the pull requests would get no CI and the
+# tag no release.
 name: Release PR
 
 on:
@@ -71,6 +72,9 @@ jobs:
   open:
     name: open the release pull request
     needs: prepare
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -211,6 +215,9 @@ jobs:
     name: tag the release and start the next -DEV
     needs: [release-commit, next-dev]
     if: needs.release-commit.outputs.version
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
