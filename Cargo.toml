@@ -52,4 +52,4 @@ members = ["scheduler", "xtask", "testkit"]
 
 # The Rust of rust-toolchain.toml (major.minor): runyard follows the newest stable
 [workspace.package]
-rust-version = "1.100"
+rust-version = "1.101"

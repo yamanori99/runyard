@@ -6,6 +6,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Changed
+
+- Building runyard takes Rust 1.101 (`rust-toolchain.toml`). The prebuilt releases are not affected.
+
 ### Fixed
 
 - OS maintenance no longer records a reboot as failed when the runners are on standby after it. Right after a boot every runner waits for the job network to be checked, so the check after the reboot named them all as not running.
