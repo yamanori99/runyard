@@ -1,35 +1,97 @@
-# Backports (AGENTS.md, "Releases"): a pull request to main merged with the label `backport` is
+# Backports (AGENTS.md, "Releases"): a pull request merged to main with the label `backport` is
 # cherry-picked onto the branch of the current minor version, release-X.Y, as a pull request
 # there. The CHANGELOG line goes under Fixed of that branch's [Unreleased] (`cargo xtask release
 # backport`, built from main); a pull request that adds anything but a fix there, or a
 # cherry-pick that conflicts outside CHANGELOG.md, gets a comment instead, to be backported by
-# hand.
+# hand. For a pull request merged without the label, run this workflow by hand on main with its
+# number.
 #
 # It acts as the repository's GitHub App (variable RELEASE_APP_ID, secret RELEASE_APP_PRIVATE_KEY of
-# the environment `release`, which main and release-* may use: a merged pull request's run is on
-# main), so that the backport's pull request gets its CI. Only for pull requests from this
-# repository (a fork's gets no secrets), and only once merged, so the code it runs is main's.
+# the environment `release`, which main and release-* may use), so that the backport's pull request
+# gets its CI. It runs on main only, on the push of the merge or by hand, and not on pull_request:
+# such a run can have refs/pull/N/merge as its ref, which the environment refuses. `which` has no
+# secret and lets through only a pull request of this repository that is merged to main, so the
+# code that runs beside the key is main's.
 name: Backport
 
 on:
-  pull_request:
-    types: [closed, labeled]
+  push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Number of the merged pull request to backport (it needs no label)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: backport-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
+  which:
+    name: which pull request?
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.which.outputs.number }}
+      sha: ${{ steps.which.outputs.sha }}
+    steps:
+      - id: which
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.number }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          if [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]; then
+            if [[ ! "${NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::not the number of a pull request"
+              exit 1
+            fi
+          else
+            # the pull request whose merge this push is; GitHub may name it a moment later
+            for _ in 1 2 3 4 5 6; do
+              NUMBER="$(gh api "repos/${repo}/commits/${GITHUB_SHA}/pulls" \
+                --jq "[.[] | select(.merge_commit_sha == \"${GITHUB_SHA}\")][0].number // empty")"
+              if [[ -n "${NUMBER}" ]]; then break; fi
+              sleep 10
+            done
+            if [[ -z "${NUMBER}" ]]; then
+              echo "::warning::GitHub names no pull request for ${GITHUB_SHA}; if it is to be backported, run this workflow by hand with its number"
+              exit 0
+            fi
+          fi
+          pull="$(gh api "repos/${repo}/pulls/${NUMBER}")"
+          if ! jq -e --arg repo "${repo}" \
+            '.merged and .base.ref == "main" and .head.repo.full_name == $repo' <<<"${pull}" > /dev/null; then
+            if [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]; then
+              echo "::error::#${NUMBER} is not a pull request of this repository merged to main"
+              exit 1
+            fi
+            echo "#${NUMBER} is not a pull request of this repository merged to main"
+            exit 0
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" != workflow_dispatch ]] \
+            && ! jq -e 'any(.labels[]; .name == "backport")' <<<"${pull}" > /dev/null; then
+            echo "#${NUMBER} has no label backport"
+            exit 0
+          fi
+          {
+            echo "number=${NUMBER}"
+            echo "sha=$(jq -r .merge_commit_sha <<<"${pull}")"
+          } >> "${GITHUB_OUTPUT}"
+
   backport:
     name: cherry-pick onto release-X.Y
-    if: >-
-      github.event.pull_request.merged
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(github.event.pull_request.labels.*.name, 'backport')
+    needs: which
+    if: needs.which.outputs.number
+    concurrency:
+      group: backport-${{ needs.which.outputs.number }}
+      cancel-in-progress: false
     environment:
       name: release
       deployment: false
@@ -47,7 +109,7 @@ jobs:
       # main as merged: the commit to cherry-pick and the xtask that edits CHANGELOG.md
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ needs.which.outputs.sha }}
           path: main
           persist-credentials: false
           fetch-depth: 2
@@ -60,12 +122,12 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SLUG: ${{ steps.app.outputs.app-slug }}
-          SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          TITLE: ${{ github.event.pull_request.title }}
+          SHA: ${{ needs.which.outputs.sha }}
+          NUMBER: ${{ needs.which.outputs.number }}
         run: |
           set -euo pipefail
           repo="${GITHUB_REPOSITORY}"
+          title="$(gh api "repos/${repo}/pulls/${NUMBER}" --jq .title)"
           say() {
             gh api "repos/${repo}/issues/${NUMBER}/comments" -f body="$1" > /dev/null
             echo "$1"
@@ -102,8 +164,8 @@ jobs:
           fi
           git add -A
           git switch -q -c "${head}"
-          git commit -q -m "${TITLE} (backport of #${NUMBER})" -m "(cherry picked from commit ${SHA})"
+          git commit -q -m "${title} (backport of #${NUMBER})" -m "(cherry picked from commit ${SHA})"
           git push -q origin "${head}"
-          url="$(gh api "repos/${repo}/pulls" -f title="${TITLE} (backport of #${NUMBER})" -f head="${head}" -f base="${base}" \
+          url="$(gh api "repos/${repo}/pulls" -f title="${title} (backport of #${NUMBER})" -f head="${head}" -f base="${base}" \
             -f body="Backports #${NUMBER} to ${base} for its next patch release (AGENTS.md, \"Releases\")." --jq .html_url)"
           say "Backport to ${base}: ${url}"
