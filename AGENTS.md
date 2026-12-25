@@ -40,12 +40,12 @@ For coding agents and people changing runyard. Short on purpose: the design is i
   4. Merging it is the approval. The workflow then tags the commit, and `release.yml` publishes the release.
   5. Pull requests then put the branches on their next `-DEV`. After X.Y.0, `main` goes to X.(Y+1).0-DEV; the workflow creates `release-X.Y` at the tag, with a pull request to X.Y.1-DEV, and deletes the older `release-*`. After a patch X.Y.Z, `release-X.Y` goes to X.Y.(Z+1)-DEV.
 
-  The workflow acts as the repository's GitHub App (variable `RELEASE_APP_ID`, secret `RELEASE_APP_PRIVATE_KEY`), because nothing that `GITHUB_TOKEN` pushes starts a workflow.
+  The workflow acts as the repository's GitHub App (variable `RELEASE_APP_ID`, secret `RELEASE_APP_PRIVATE_KEY` of the environment `release`, which only `main` and `release-*` may use), because nothing that `GITHUB_TOKEN` pushes starts a workflow.
 - **Soak before the release.** A release starts from a development build that has updated a real host and run its jobs overnight. A host on `channel = "dev"` installs the newest build of `main` in its maintenance window. Before the Release PR, check on that host:
   - it runs the build of the commit the Release PR starts from (`runyard status --host <host>` names it);
   - `runyard doctor --host <host>` finds no failure;
   - the night's jobs ran.
 
   A fix found then goes to `main`, and the soak starts again from its build. The Release PR of a patch on `release-X.Y` is soaked the same way where a host follows that branch. Otherwise its fixes were soaked on `main`.
-- **Fixes for the release branch.** A fix is made on `main`. Label its pull request `backport`, before or after the merge. `.github/workflows/backport.yml` then cherry-picks it onto `release-X.Y` as a pull request there, with its CHANGELOG line under Fixed of that branch's `[Unreleased]`. Where the cherry-pick conflicts, or the pull request adds more than a fix to the CHANGELOG, the workflow says so on the pull request, and the backport is made by hand.
+- **Fixes for the release branch.** A fix is made on `main`. Label its pull request `backport` before the merge; for one already merged, run the workflow Backport by hand on `main` with its number (Actions → Backport → Run). `.github/workflows/backport.yml` then cherry-picks it onto `release-X.Y` as a pull request there, with its CHANGELOG line under Fixed of that branch's `[Unreleased]`. Where the cherry-pick conflicts, or the pull request adds more than a fix to the CHANGELOG, the workflow says so on the pull request, and the backport is made by hand.
 - **Pull requests to `main`.** Commits need no cryptographic signature. Do not sign with a key GitHub does not know, because GitHub then shows the commit as Unverified.
