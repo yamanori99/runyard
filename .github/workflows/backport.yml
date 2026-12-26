@@ -156,9 +156,11 @@ jobs:
               exit 0
             fi
           fi
-          # the CHANGELOG line, under Fixed of the branch's [Unreleased]
+          # the CHANGELOG line, under Fixed of the branch's [Unreleased]; from main's directory, so
+          # that rustup takes main's Rust: the branch's may be too old for main's xtask
           git checkout -q HEAD -- CHANGELOG.md
-          if ! out="$(cargo run -q --manifest-path ../main/Cargo.toml -p xtask -- release backport "${SHA}" "${PWD}" 2>&1)"; then
+          branch="${PWD}"
+          if ! out="$(cd ../main && cargo run -q -p xtask -- release backport "${SHA}" "${branch}" 2>&1)"; then
             say "Not backported to ${base}: ${out##*$'\n'}"
             exit 0
           fi
