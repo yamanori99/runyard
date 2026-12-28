@@ -1906,7 +1906,10 @@ fn direct(c: &mut Check) -> R<()> {
         must(
             "runyard config set allow-networks 192.168.77.1/32:lab-test-printer >/dev/null && /root/runyard host network-check >/dev/null",
         )?;
-        must(&format!("systemctl restart {unit}"))?;
+        // without the last answer, which the wait would take for the new one
+        must(&format!(
+            "rm -f {rd}/_diag/probe.txt && systemctl restart {unit}"
+        ))?;
         let seen = probe("the job's network probe with an exception")?;
         if !seen.contains("192.168.77.1: NOT DENIED") {
             return Err(format!("the exception did not open 192.168.77.1:\n{seen}"));
