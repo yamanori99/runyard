@@ -122,7 +122,7 @@ To make a repository public after all:
 
 ## Day to day
 
-- `runyard status --host <host>` shows a host, and `runyard doctor --host <host>` checks it. Both look at one host at a time.
+- `runyard status --all` shows every host in one line each. `runyard status --host <host>` shows one host, and `runyard doctor --host <host>` checks it.
 - `runyard sync` is how you change hosts. It shows a plan, asks once, and ends with one line: either everything is as declared, or what to type next. A runyard you built yourself (`cargo build`) only shows the plan, unless you pass `--allow-local-build`.
 - `runyard update` updates runyard on your workstation only. Each host updates itself in its maintenance window, and `runyard sync` brings it to the version your declaration names.
 - If GitHub cancels a job as "not acquired", or a runner's stop cuts a job off, `status` names the job for a day. Re-run it on GitHub ([docs/hosts.md](docs/hosts.md#jobs-that-need-a-re-run)).

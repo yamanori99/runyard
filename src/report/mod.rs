@@ -123,6 +123,10 @@ pub enum Event {
         head: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+    /// The hosts of `status --all`, one line each: how it is, its name, what there is to say.
+    Hosts {
+        hosts: Vec<Check>,
+    },
     /// A check of `doctor`. The checks of a section are laid out together, by their section.
     Check(Check),
     /// The last line: whether things are as declared, and what to do if not.
@@ -452,6 +456,14 @@ impl<'a> Report<'a> {
                         )
                         .into_iter()
                         .map(|l| format!("\u{0}  {l}")),
+                    );
+                }
+                Event::Hosts { hosts } => {
+                    // wrapped already, by the column the details start at
+                    lines.extend(
+                        checks::hosts(hosts, st, self.width)
+                            .into_iter()
+                            .map(|l| format!("\u{0}{l}")),
                     );
                 }
                 Event::Check(_) => {

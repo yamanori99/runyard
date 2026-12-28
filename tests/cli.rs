@@ -300,6 +300,177 @@ fn status_json() {
     assert_eq!(inst[1]["registration_error"], "not registered");
 }
 
+fn summary(f: &Fake) -> serde_json::Value {
+    let (code, out, err) = f.run(&["--root", &root_arg(f), "status", "--summary"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out.lines().count(), 1, "one line: {out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+#[test]
+fn status_summary_says_what_is_wrong_and_what_it_could_not_tell() {
+    let f = Fake::new("summary");
+    f.host();
+    let v = summary(&f);
+    assert_eq!(v["schema"], 1);
+    assert_eq!((&v["runners"], &v["busy"]), (&1.into(), &1.into()), "{v}");
+    assert_eq!(v["faults"], serde_json::json!([]), "{v}");
+    assert_eq!(v["undetermined"], serde_json::json!([]), "{v}");
+    assert_eq!(v["reboot_pending"], false);
+    assert!(v["next_window"].as_i64().is_some(), "{v}");
+    let (_, json, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["reboot_pending"], false);
+
+    // a reboot waits: the same in the summary, the JSON and the display
+    f.write("var/run/reboot-required", "");
+    assert_eq!(summary(&f)["reboot_pending"], true);
+    let (_, json, _) = f.run(&["--root", &root_arg(&f), "status", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["reboot_pending"], true);
+    let (_, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert!(out.contains("a reboot is pending"), "{out}");
+
+    // the journal cannot be read (an account outside systemd-journal and adm)
+    f.tool("journalctl", "echo 'insufficient permissions' >&2; exit 1");
+    let v = summary(&f);
+    assert_eq!(v["busy"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["faults"], serde_json::json!([]), "{v}");
+
+    // a runner between two jobs is no fault, a failed one is
+    f.tool(
+        "systemctl",
+        "printf 'ActiveState=activating\nSubState=auto-restart\nResult=success\n'",
+    );
+    assert_eq!(summary(&f)["faults"], serde_json::json!([]));
+    f.tool(
+        "systemctl",
+        "printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\n'",
+    );
+    assert_eq!(
+        summary(&f)["faults"],
+        serde_json::json!(["example/paper-2026 #1 failed"])
+    );
+    // systemd does not answer: not known, and not well
+    f.tool("systemctl", "echo 'no bus' >&2; exit 1");
+    let v = summary(&f);
+    assert_eq!(v["faults"], serde_json::json!([]), "{v}");
+    assert!(
+        v["undetermined"][0].as_str().unwrap().contains("no bus"),
+        "{v}"
+    );
+    // a runner with a record and no unit is not one that was removed
+    f.write("etc/runyard/instances/example.draft.1.json", "{}");
+    assert_eq!(
+        summary(&f)["faults"],
+        serde_json::json!(["example/draft #1 not installed"])
+    );
+}
+
+#[test]
+fn status_summary_names_an_interrupted_update_once() {
+    let f = Fake::new("summary-left");
+    f.host();
+    f.tool(
+        "systemctl",
+        "printf 'ActiveState=inactive\nSubState=dead\n'",
+    );
+    f.write(
+        "var/lib/runyard/maintenance/state",
+        "updating since 2026-12-11 09:00:00Z\npid 999999999\n",
+    );
+    f.write(
+        "var/lib/runyard/maintenance/drained",
+        &format!("{PAPER_UNIT}\n"),
+    );
+    let v = summary(&f);
+    assert_eq!(
+        v["faults"],
+        serde_json::json!(["an update was interrupted"]),
+        "{v}"
+    );
+    assert_eq!(v["maintenance"], serde_json::Value::Null);
+}
+
+#[test]
+fn status_all_has_a_line_for_every_host_whatever_one_of_them_does() {
+    let f = Fake::new("status-all");
+    f.host();
+    f.write("var/run/reboot-required", "");
+    let file = f.dir.join("home/.config/runyard/runyard.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let hosts = |names: &[&str]| {
+        let tables: String = names.iter().map(|n| format!("[hosts.{n}]\n")).collect();
+        fs::write(&file, format!("status-timeout = 3\n{tables}")).unwrap();
+    };
+    let well = r#"{"schema":1,"runners":4,"busy":1,"maintenance":null,"faults":[],"undetermined":[],"reboot_pending":false,"os_update":true,"next_window":null}"#;
+    f.tool(
+        "ssh",
+        &format!(
+            r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+while [ "$1" != -- ]; do shift; done
+case "$2" in
+  host-a) echo 'a line of the login shell'; echo '{well}' ;;
+  host-b) exec {bin} --root {root} status --summary ;;
+  host-c) echo '{{"schema":2}}' ;;
+  host-d) echo 'ssh: connect to host host-d port 22: Connection refused' >&2; exit 255 ;;
+  host-e) echo "error: unexpected argument '--summary' found" >&2; echo 'For more information' >&2; exit 2 ;;
+  host-f) exec sleep 30 ;;
+  host-g) echo 'sh: 1: runyard: not found' >&2; exit 127 ;;
+esac"#,
+            bin = env!("CARGO_BIN_EXE_runyard"),
+            root = root_arg(&f),
+        ),
+    );
+    hosts(&[
+        "host-a", "host-b", "host-c", "host-d", "host-e", "host-f", "host-g",
+    ]);
+    let start = std::time::Instant::now();
+    let (code, out, err) = f.run_dev(&["status", "--all"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(start.elapsed().as_secs() < 20, "asked at the same time");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 7, "{out}");
+    assert_eq!(lines[0], "ok host-a  4 runners, 1 busy");
+    assert!(
+        lines[1].starts_with("!! host-b  reboot pending, next window "),
+        "{out}"
+    );
+    assert!(
+        lines[2].starts_with("?? host-c  unknown: its runyard answers in another form"),
+        "{out}"
+    );
+    assert_eq!(lines[3], "XX host-d  unreachable: connection refused");
+    assert_eq!(
+        lines[4],
+        "?? host-e  unknown: its runyard is too old for this list"
+    );
+    assert_eq!(lines[5], "XX host-f  unreachable: no answer within 3 s");
+    assert_eq!(
+        lines[6],
+        "?? host-g  unknown: runyard is not installed there"
+    );
+    // nothing is asked that could wait for a password
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("BatchMode=yes") && calls.contains("ConnectTimeout=3"),
+        "{calls}"
+    );
+    assert!(!calls.contains("sudo"), "{calls}");
+
+    // a pending reboot is done by the host itself: nothing is wrong
+    hosts(&["host-a", "host-b"]);
+    assert_eq!(f.run_dev(&["status", "--all"]).0, 0);
+
+    let (code, _, err) = f.run_dev(&["status", "--all", "--host", "host-a"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot be used with"), "{err}");
+    fs::write(&file, "status-timeout = 0\n[hosts.host-a]\n").unwrap();
+    let (code, _, err) = f.run_dev(&["status", "--all"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("status-timeout must be 1 to 600"), "{err}");
+}
+
 #[test]
 fn doctor_fails_when_a_resident_role_is_down_or_its_look_is_old() {
     let f = Fake::new("doctor-roles");

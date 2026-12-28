@@ -55,6 +55,7 @@ The keys:
 | `labels` | `[repos."<owner>/<repo>"]` | Extra labels for the repository's runners. |
 | `runs-on` | `[repos."<owner>/<repo>"]` | Whether `sync` sets `CI_RUNS_ON` on the repository (default `true`). |
 | `exclude` | top of the file | Repositories that are never served, even when an owner's look finds them. |
+| `status-timeout` | top of the file | How many seconds `runyard status --all` waits for a host's answer (1 to 600, default 20). |
 
 `[repos."<owner>/<repo>"]` only sets the details of a repository that `serve` names or finds. Which hosts run it is said by `serve` alone. Settings of a repository that no host serves do nothing, and `sync` says so.
 

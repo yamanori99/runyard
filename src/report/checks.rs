@@ -56,6 +56,35 @@ fn mark(st: Style, l: Level) -> String {
     }
 }
 
+/// The lines of `status --all`: the names form a column, and a long line goes on under its
+/// detail (`width` 0: it is not broken).
+pub(super) fn hosts(hosts: &[Check], st: Style, width: usize) -> Vec<String> {
+    let name = hosts
+        .iter()
+        .map(|h| h.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut out = vec![];
+    for h in hosts {
+        let m = mark(st, h.level);
+        // the ASCII marks are two characters wide, the others one
+        let start = if st.unicode { 1 } else { 2 } + 1 + name + 2;
+        let details = if width > 0 {
+            crate::ui::wrap(&h.detail, width.saturating_sub(start))
+        } else {
+            vec![h.detail.clone()]
+        };
+        for (i, d) in details.iter().enumerate() {
+            out.push(if i == 0 {
+                format!("{m} {:<name$}  {d}", h.name)
+            } else {
+                format!("{}{d}", " ".repeat(start))
+            });
+        }
+    }
+    out
+}
+
 /// Split at the first "; " that is not inside parentheses: a detail's parts go on lines of their
 /// own, a parenthesized remark stays whole.
 pub(super) fn top_level_split(s: &str) -> Option<(&str, &str)> {

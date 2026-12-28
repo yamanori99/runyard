@@ -749,7 +749,12 @@ fn check_os_update(host: &Host, conf: &sys::Conf) -> Vec<Check> {
             "runyard-os-update.timer",
             "OS maintenance timer",
         ));
-        let line = crate::cli::status::os_update_line(host, conf).unwrap_or_default();
+        let line = crate::cli::status::os_update_line(
+            host,
+            conf,
+            &crate::cli::status::reboot_pending(host),
+        )
+        .unwrap_or_default();
         let last = if host.is_fake() {
             None
         } else {
