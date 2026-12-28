@@ -143,6 +143,20 @@ pub fn window_at(pl: &Plan, now: i64) -> Option<(String, i64, i64)> {
     None
 }
 
+/// When this host's next cycle starts, after `now`.
+pub fn next_start(pl: &Plan, now: i64) -> Option<i64> {
+    let days = parse_days(&pl.days)?;
+    let day = now.div_euclid(86400);
+    // the day before too: an offset can put the start past midnight
+    (day - 1..=day + 7)
+        .filter(|d| {
+            DAYS.get(d.rem_euclid(7) as usize)
+                .is_some_and(|x| days.contains(x))
+        })
+        .map(|d| d * 86400 + (pl.start_min + pl.offset_min) * 60)
+        .find(|t| *t > now)
+}
+
 pub fn epoch_now() -> i64 {
     now()
 }
@@ -553,6 +567,24 @@ pub fn main(o: Opts) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_start_is_on_a_day_of_the_plan_at_this_hosts_minute() {
+        let pl = |days: &str| Plan {
+            enabled: true,
+            window: "18:00-21:00".into(),
+            days: days.into(),
+            start_min: 18 * 60,
+            len_min: 180,
+            offset_min: 20,
+        };
+        let at = 18 * 3600 + 20 * 60;
+        // day 0 is a Thursday, day 2 a Saturday
+        assert_eq!(next_start(&pl("daily"), 0), Some(at));
+        assert_eq!(next_start(&pl("daily"), at), Some(86400 + at));
+        assert_eq!(next_start(&pl("sat"), 0), Some(2 * 86400 + at));
+        assert_eq!(next_start(&pl("sat"), 2 * 86400 + at), Some(9 * 86400 + at));
+    }
 
     #[test]
     fn the_last_success_from_the_history() {

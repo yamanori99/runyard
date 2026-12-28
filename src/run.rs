@@ -12,6 +12,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 /// A command that runyard reads the output of: it can never wait for input.
 pub struct Captured {
@@ -43,6 +45,17 @@ pub fn check_unattended(remote: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Read a pipe to its end beside the program, so that a full pipe does not hold it up.
+fn read_beside(mut pipe: impl std::io::Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
 impl Captured {
     /// `ssh -T` to `host`, running `remote`.
     pub fn ssh(host: &str, remote: &str) -> Result<Captured, String> {
@@ -55,9 +68,24 @@ impl Captured {
     }
 
     fn ssh_with(extra: &[&str], host: &str, remote: &str) -> Result<Captured, String> {
+        Captured::ssh_connecting(extra, host, remote, 10)
+    }
+
+    /// As [`Captured::ssh`], with `limit` for the connection (for [`Captured::output_within`]).
+    pub fn ssh_within(host: &str, remote: &str, limit: Duration) -> Result<Captured, String> {
+        Captured::ssh_connecting(&[], host, remote, limit.as_secs().max(1))
+    }
+
+    fn ssh_connecting(
+        extra: &[&str],
+        host: &str,
+        remote: &str,
+        connect_secs: u64,
+    ) -> Result<Captured, String> {
         check_unattended(remote)?;
         let mut cmd = Command::new("ssh");
-        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
+        cmd.args(["-o", "BatchMode=yes", "-o"])
+            .arg(format!("ConnectTimeout={connect_secs}"))
             .args(extra)
             .args(["-T", "--", host, remote]);
         Ok(Captured {
@@ -94,6 +122,45 @@ impl Captured {
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("cannot run {what}: {e}"))
+    }
+
+    /// Its output, with no input; None if it has not ended within `limit` (it is stopped then).
+    pub fn output_within(mut self, limit: Duration) -> Result<Option<Output>, String> {
+        let what = self.what.clone();
+        let end = Instant::now() + limit;
+        let mut child = self
+            .cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run {what}: {e}"))?;
+        let out = child.stdout.take().map(read_beside);
+        let err = child.stderr.take().map(read_beside);
+        let status = loop {
+            match child.try_wait().map_err(|e| format!("{what}: {e}"))? {
+                Some(st) => break st,
+                None if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(None);
+                }
+            }
+        };
+        // Not waited for without a limit: an ssh that stays in the background to share its
+        // connection (ControlPersist) keeps the error output open.
+        let rest = |p: Option<Receiver<Vec<u8>>>, limit: Duration| {
+            p.and_then(|p| p.recv_timeout(limit).ok())
+                .unwrap_or_default()
+        };
+        let left = end.saturating_duration_since(Instant::now());
+        let short = Duration::from_millis(200);
+        Ok(Some(Output {
+            status,
+            stdout: rest(out, left.max(short)),
+            stderr: rest(err, short),
+        }))
     }
 
     /// Its output, with `input` as its whole input.
@@ -202,6 +269,24 @@ impl Interactive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_does_not_end_is_given_up() {
+        let within = |script: &str, ms: u64| {
+            Captured::program("sh", &["-c", script])
+                .output_within(Duration::from_millis(ms))
+                .unwrap()
+        };
+        assert!(within("sleep 30", 200).is_none());
+        let o = within("echo out; echo err >&2; exit 3", 20_000).unwrap();
+        assert_eq!(o.status.code(), Some(3));
+        assert_eq!((o.stdout, o.stderr), (b"out\n".to_vec(), b"err\n".to_vec()));
+        // a child left behind that holds the error output open is not waited for
+        let start = Instant::now();
+        let o = within("sleep 30 >/dev/null & echo out", 20_000).unwrap();
+        assert_eq!(o.stdout, b"out\n");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn sudo_without_n_is_refused_in_a_captured_command() {

@@ -6,6 +6,7 @@ use crate::sys::{self, Host};
 
 /// The unit of a runner that has just ended a job and starts again in a few seconds.
 const BETWEEN_JOBS: &str = "between jobs";
+const REJECTED_BY_GITHUB: &str = "sign-in rejected by GitHub";
 
 pub struct Row {
     pub inst: Instance,
@@ -13,6 +14,8 @@ pub struct Row {
     pub state: String,
     pub last: String,
     pub jobs: Vec<Job>,
+    /// Why its jobs could not be read from its unit's journal.
+    pub unread: Option<String>,
     /// The GitHub job it runs, as runyard-master found it (host/clerk/job_link.rs); only while busy.
     pub job: Option<crate::host::clerk::job_link::JobRef>,
 }
@@ -201,7 +204,7 @@ fn describe(inst: &Instance, journal_lines: usize) -> Row {
             let service = match instance::service_state(unit) {
                 Ok(s) if s.active != "active" && instance::rejected_by_github(unit) => {
                     format!(
-                        "{} ({}): sign-in rejected by GitHub; runyard sync registers it again (runyard doctor tells more)",
+                        "{} ({}): {REJECTED_BY_GITHUB}; runyard sync registers it again (runyard doctor tells more)",
                         s.active, s.sub
                     )
                 }
@@ -231,6 +234,7 @@ fn describe(inst: &Instance, journal_lines: usize) -> Row {
         state,
         last,
         jobs,
+        unread: jobs_err.filter(|_| inst.unit.is_some()),
         job: None,
     }
 }
@@ -288,6 +292,148 @@ pub fn summarize(jobs: &[Job], err: Option<&str>, journal_lines: usize) -> (Stri
     (state, last)
 }
 
+/// What `status` found on this host: its own display, its JSON and the [`Summary`] for the list
+/// of all hosts are made from it.
+pub struct Look {
+    pub conf: sys::Conf,
+    pub rows: Vec<Row>,
+    pub maint: Maintenance,
+    /// Whether an update waits for a reboot; Err says why that could not be read.
+    pub reboot: Result<bool, String>,
+}
+
+/// Whether an update waits for a reboot of the host.
+pub fn reboot_pending(host: &Host) -> Result<bool, String> {
+    let p = host.p("/var/run/reboot-required");
+    p.try_exists()
+        .map_err(|e| format!("cannot read {}: {e}", p.display()))
+}
+
+/// This host in short, as one line of JSON (`status --summary`): what the list of all hosts
+/// (`status --all`, status_list.rs) asks each of them for. Made without root.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Summary {
+    /// Changes when a field changes meaning or goes; a new field (with a default) leaves it.
+    pub schema: u64,
+    pub runners: usize,
+    /// None: the runners' journal could not be read.
+    pub busy: Option<usize>,
+    /// The update that runs now.
+    pub maintenance: Option<String>,
+    /// What should run and does not.
+    pub faults: Vec<String>,
+    /// What could not be read, so that the host cannot be called well.
+    pub undetermined: Vec<String>,
+    pub reboot_pending: bool,
+    /// OS maintenance is on: it does a pending reboot.
+    pub os_update: bool,
+    /// When this host's next maintenance starts (unix seconds).
+    pub next_window: Option<i64>,
+}
+
+impl Summary {
+    pub const SCHEMA: u64 = 1;
+}
+
+/// A runner's fault in a few words, if it has one. `Err`: it could not be told.
+fn fault(host: &Host, r: &Row, maint: &Maintenance) -> Result<Option<String>, String> {
+    let name = r.inst.display_name();
+    if is_removed(&r.inst) {
+        // Without root the registration cannot be read. `remove` deletes the record, so a runner
+        // that has one is not removed: its unit is missing.
+        let record = instance::record_path(host, &r.inst.name);
+        return record
+            .try_exists()
+            .map(|there| there.then(|| format!("{name} not installed")))
+            .map_err(|e| format!("cannot read {}: {e}", record.display()));
+    }
+    if let Some(e) = r.service.strip_prefix("unknown: ") {
+        return Err(format!("{name}: {e}"));
+    }
+    if r.state.starts_with(FROZEN) {
+        // an update that runs holds runners on purpose
+        return Ok((!maint.live).then(|| format!("{name} frozen")));
+    }
+    if r.service.starts_with("active")
+        || [BETWEEN_JOBS, PAUSED, "stopped for update"].contains(&r.service.as_str())
+    {
+        return Ok(None);
+    }
+    if r.service.contains(REJECTED_BY_GITHUB) {
+        return Ok(Some(format!("{name} {REJECTED_BY_GITHUB}")));
+    }
+    // "failed (failed)": the state without systemd's sub-state
+    let service = r.service.split(" (").next().unwrap_or(&r.service);
+    Ok(Some(format!("{name} {service}")))
+}
+
+pub fn summary(host: &Host, look: &Look, now: i64) -> Summary {
+    use crate::host::update::osupdate;
+    let mut faults = vec![];
+    let mut undetermined = vec![];
+    // a state that is there and cannot be read must not pass for none
+    for f in ["state", "drained"] {
+        let p = host.p(MAINT_DIR).join(f);
+        if let Err(e) = std::fs::File::open(&p)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            undetermined.push(format!("cannot read {}: {e}", p.display()));
+        }
+    }
+    if look.maint.leftover() {
+        faults.push("an update was interrupted".to_string());
+    }
+    for r in &look.rows {
+        // said once, by the interrupted update
+        if r.service == LEFT_STOPPED {
+            continue;
+        }
+        match fault(host, r, &look.maint) {
+            Ok(f) => faults.extend(f),
+            Err(e) => undetermined.push(e),
+        }
+    }
+    let reboot = match &look.reboot {
+        Ok(b) => *b,
+        Err(e) => {
+            undetermined.push(e.clone());
+            false
+        }
+    };
+    let plan = osupdate::plan(&look.conf, &hostname(host));
+    if let Err(e) = &plan {
+        undetermined.push(format!("invalid setting: {e}"));
+    }
+    let runners = || look.rows.iter().filter(|r| !is_removed(&r.inst));
+    Summary {
+        schema: Summary::SCHEMA,
+        runners: runners().count(),
+        busy: runners()
+            .all(|r| r.unread.is_none())
+            .then(|| runners().filter(|r| r.state.starts_with("busy: ")).count()),
+        maintenance: look.maint.text.clone().filter(|_| look.maint.live),
+        faults,
+        undetermined,
+        reboot_pending: reboot,
+        os_update: plan.as_ref().is_ok_and(|p| p.enabled),
+        next_window: plan
+            .ok()
+            .filter(|p| p.enabled)
+            .and_then(|p| osupdate::next_start(&p, now)),
+    }
+}
+
+/// `status --summary`.
+pub fn run_summary(host: &Host) -> Result<i32, String> {
+    let s = summary(
+        host,
+        &look(host)?,
+        crate::host::update::osupdate::epoch_now(),
+    );
+    crate::out::data(&serde_json::to_string(&s).map_err(|e| e.to_string())?);
+    Ok(0)
+}
+
 pub struct Options {
     pub json: bool,
     /// What it shows as events (JSON lines), for the machine that asked over SSH to lay out.
@@ -296,11 +442,8 @@ pub struct Options {
     pub verbose: bool,
 }
 
-pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
-    if o.events {
-        crate::host::read_from_machine();
-    }
-    let (json, show_jobs, verbose) = (o.json, o.jobs, o.verbose);
+/// Look at every runner of this host and what waits on it.
+pub fn look(host: &Host) -> Result<Look, String> {
     let conf = host.conf()?;
     let instances = instance::discover(host)?;
     let mut rows: Vec<Row> = instances.iter().map(|i| describe(i, 2000)).collect();
@@ -360,6 +503,25 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             r.job = crate::host::clerk::job_link::load_in(&scout, u);
         }
     }
+    Ok(Look {
+        conf,
+        rows,
+        maint,
+        reboot: reboot_pending(host),
+    })
+}
+
+pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
+    if o.events {
+        crate::host::read_from_machine();
+    }
+    let (json, show_jobs, verbose) = (o.json, o.jobs, o.verbose);
+    let Look {
+        conf,
+        rows,
+        maint,
+        reboot,
+    } = look(host)?;
     let space = sys::disk_space(&host.p(conf.runner_root()));
     let mem = std::fs::read_to_string(host.p("/proc/meminfo"))
         .ok()
@@ -375,6 +537,8 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             "min_free_gib": conf.min_free_gib(space.map(|s| s.1)),
             "maintenance": maint.text,
             "maintenance_leftover": maint.leftover(),
+            // null: could not be read
+            "reboot_pending": reboot.as_ref().ok(),
             "seats": crate::seat_limit::doctor(host, &conf).detail,
             "runners": rows.iter().map(|r| serde_json::json!({
                 "name": r.inst.name,
@@ -527,7 +691,7 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             rp.warn(&e);
         }
     }
-    if let Some(line) = os_update_line(host, &conf) {
+    if let Some(line) = os_update_line(host, &conf, &reboot) {
         fact(rp, &format!("OS maintenance: {line}"));
     }
     if !host.is_fake() {
@@ -964,7 +1128,11 @@ pub fn table_lines(
 }
 
 /// One line on OS maintenance: the plan and the last result, and a pending reboot.
-pub fn os_update_line(host: &Host, conf: &sys::Conf) -> Option<String> {
+pub fn os_update_line(
+    host: &Host,
+    conf: &sys::Conf,
+    reboot: &Result<bool, String>,
+) -> Option<String> {
     use crate::host::update::osupdate;
     let name = hostname(host);
     let plan = match osupdate::plan(conf, &name) {
@@ -991,7 +1159,7 @@ pub fn os_update_line(host: &Host, conf: &sys::Conf) -> Option<String> {
             None => parts.push("no cycle yet".into()),
         }
     }
-    if host.p("/var/run/reboot-required").exists() {
+    if *reboot == Ok(true) {
         parts.push("a reboot is pending (done in the next window, drained)".into());
     }
     Some(parts.join("; "))
@@ -1023,6 +1191,7 @@ mod tests {
             } else {
                 vec![]
             },
+            unread: None,
             job,
         }
     }

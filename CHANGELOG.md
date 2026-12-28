@@ -6,6 +6,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+### Added
+
+- `runyard status --all` shows every host of your declaration, one line each: ok, a pending reboot, a problem, out of reach, or not known. It asks all hosts at the same time and needs no sudo password. A host that does not answer within `status-timeout` seconds (a new key at the top of the declaration, 20 by default) is said to be out of reach. A host shows as not known until it runs this version. `status --json` has a new field, `reboot_pending`.
+
 ### Changed
 
 - A job no longer sees what runyard keeps about the host: the seats (`/run/runyard-seats`), what runyard-scout found on GitHub, and the records of past jobs (`/var/lib/runyard`). That state names the jobs of every repository the host serves, and a runner's unit now keeps it out of sight. What the job hooks need to know about their own runner (its seat, a stop for lack of memory, the stuck jobs of its repository) root writes to `/run/runyard-job`, readable by that runner's group only. runyard-scout's files are now in `/run/runyard-scout/out`. `status` and `doctor` read as before.

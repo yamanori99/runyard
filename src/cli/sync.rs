@@ -52,7 +52,13 @@ struct FileDecl {
     /// repositories never served, even when an owner's look finds them
     #[serde(default)]
     exclude: Vec<String>,
+    /// how long `status --all` waits for a host, in seconds
+    #[serde(default, rename = "status-timeout")]
+    status_timeout: Option<u64>,
 }
+
+/// How long `status --all` waits for a host's answer when the declaration does not say.
+const STATUS_TIMEOUT_SECS: u64 = 20;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +90,8 @@ pub struct Fleet {
     pub settings: BTreeMap<String, RepoSettings>,
     /// owner/repo never served (lowercase).
     pub exclude: BTreeSet<String>,
+    /// How long `status --all` waits for a host's answer.
+    pub status_timeout: std::time::Duration,
     /// What was accepted but deserves a change in the file.
     pub warnings: Vec<String>,
     /// Whether each repository's README carries the keep-private badge (owner/repo, lower
@@ -520,7 +528,14 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
     {
         return Err(format!("{r} is both declared and excluded"));
     }
+    let status_timeout = f.status_timeout.unwrap_or(STATUS_TIMEOUT_SECS);
+    if !(1..=600).contains(&status_timeout) {
+        return Err(format!(
+            "status-timeout must be 1 to 600 (seconds), not {status_timeout}"
+        ));
+    }
     Ok(Fleet {
+        status_timeout: std::time::Duration::from_secs(status_timeout),
         hosts,
         repos: vec![],
         settings,
@@ -1653,10 +1668,9 @@ struct Live<'a> {
 }
 
 /// The declaration and what to say about its name (old_name).
-fn load(o: &Opts) -> Result<(PathBuf, Fleet, Option<String>), String> {
-    let file = o
-        .file
-        .clone()
+pub fn load(given: Option<&Path>) -> Result<(PathBuf, Fleet, Option<String>), String> {
+    let file = given
+        .map(Path::to_path_buf)
         .or_else(default_file)
         .ok_or("cannot tell where the declaration is; pass --file")?;
     let text = std::fs::read_to_string(&file).map_err(|e| {
@@ -1665,13 +1679,19 @@ fn load(o: &Opts) -> Result<(PathBuf, Fleet, Option<String>), String> {
             file.display()
         )
     })?;
-    let note = old_name(o.file.is_some(), &file);
+    let note = old_name(given.is_some(), &file);
     let fleet = parse(&text).map_err(|e| {
         if let Some(n) = &note {
             crate::out::error(&format!("note: {n}"));
         }
         format!("{}: {e}", file.display())
     })?;
+    Ok((file, fleet, note))
+}
+
+/// `load` for a sync: the host it is asked for must be in the file.
+fn load_for(o: &Opts) -> Result<(PathBuf, Fleet, Option<String>), String> {
+    let (file, fleet, note) = load(o.file.as_deref())?;
     if let Some(h) = &o.only_host
         && !fleet.hosts.iter().any(|x| &x.name == h)
     {
@@ -1690,7 +1710,7 @@ fn chosen<'a>(fleet: &'a Fleet, o: &Opts) -> Vec<&'a HostSpec> {
 
 /// `sync --watch` / `sync --cancel`: on each host of the file (or --host).
 fn control(o: &Opts) -> Result<i32, String> {
-    let (_, fleet, _) = load(o)?;
+    let (_, fleet, _) = load_for(o)?;
     let mut code = 0;
     for h in chosen(&fleet, o) {
         let state = read_state(&h.name);
@@ -1785,7 +1805,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         return control(o);
     }
     let mut rp = Report::stdout(o.verbose);
-    let (file, mut fleet, mut note) = load(o)?;
+    let (file, mut fleet, mut note) = load_for(o)?;
     rp.heading("sync", Some(&crate::ui::tilde(&file)));
     let origin = format!(
         "this runyard: {} ({})",
@@ -1805,7 +1825,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         match crate::cli::confrepo::fast_forward(&file, &to) {
             Ok(did) => {
                 rp.ok(&format!("pulled {did}"));
-                (_, fleet, note) = load(o)?;
+                (_, fleet, note) = load_for(o)?;
                 // looked at again as it is now (origin was just fetched)
                 facts = crate::cli::confrepo::look(&file, false).map(|mut f| {
                     f.default.get_or_insert(to);

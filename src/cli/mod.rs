@@ -8,6 +8,7 @@ pub mod rdap;
 pub mod remote;
 pub mod scratch;
 pub mod status;
+pub mod status_list;
 pub mod sync;
 pub mod token;
 pub mod update;

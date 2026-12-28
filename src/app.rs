@@ -1,8 +1,8 @@
 //! The command line: arguments and what each command runs.
 
 use crate::{
-    cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::sync, cli::token,
-    cli::update, config, host, sys, target,
+    cli::admin, cli::doctor, cli::remote, cli::scratch, cli::status, cli::status_list, cli::sync,
+    cli::token, cli::update, config, host, sys, target,
 };
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
     after_help = "Run on the runner host with sudo, or from your own machine with --host <name>, in\n\
                   any position (runyard status --host node-alpha). Tokens then come from gh on your\n\
                   machine and nothing is left on the host.\n\n\
-                  Exit codes: 0 done; 1 found wrong (doctor, sync); 2 could not run; 3 not now\n\
+                  Exit codes: 0 done; 1 found wrong (doctor, status, sync); 2 could not run; 3 not now\n\
                   (a busy runner, or a change a person makes first)."
 )]
 struct Cli {
@@ -621,6 +621,13 @@ struct AddArgs {
 
 #[derive(Args)]
 struct StatusArgs {
+    /// Every host of your declaration, one line each: ok, a pending reboot, a problem, out of
+    /// reach, or not known. Asks no password.
+    #[arg(long, conflicts_with_all = ["host", "json", "jobs", "verbose", "events", "summary"])]
+    all: bool,
+    /// This host in short as one line of JSON, for status --all; needs no root.
+    #[arg(long, hide = true, conflicts_with_all = ["json", "jobs", "verbose", "events"])]
+    summary: bool,
     /// Print JSON instead of a table.
     #[arg(long)]
     json: bool,
@@ -769,6 +776,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             verbose: a.verbose,
         });
     }
+    if let Cmd::Status(s) = &cli.cmd
+        && s.all
+    {
+        return status_list::run();
+    }
     if let Cmd::Add(a) = &cli.cmd
         && let Some(n) = a.count
         && !a.from_sync
@@ -805,7 +817,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             _ => {
                 "this command acts on a runner host (Linux); from this machine, add --host <name> \
-                  to it (for example: runyard status --host host-a)"
+                  to it (for example: runyard status --host host-a), or see every host: runyard status --all"
                     .into()
             }
         });
@@ -827,6 +839,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 from_sync: a.from_sync,
             },
         ),
+        Cmd::Status(s) if s.summary => status::run_summary(&host),
         Cmd::Status(s) => status::run(
             &host,
             &status::Options {
