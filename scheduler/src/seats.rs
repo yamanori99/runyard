@@ -30,6 +30,11 @@ pub struct Need {
     /// The same jobs on GitHub, with how long each has waited (for the journal, not for seats).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Queued>,
+    /// What waits for this repository could not be found out (GitHub refuses to say), although
+    /// the other repositories' queues are known: the counts above say nothing. Its runners get
+    /// seats by turns ([`unseen`]), and keep them a turn's time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 
 /// A queued job: its page on GitHub and how long it has waited (seconds).
@@ -239,9 +244,9 @@ impl fmt::Display for Decision {
 /// - More holders than `limit`: the runner idle longest gives its seat up (a runner with a job
 ///   keeps it until the job ends; it is shed at a later look).
 /// - Otherwise, only when runners wait and every seat is taken: with the demand known
-///   ([`by_demand`]) a seat moves to a repository that needs it; without ([`by_turns`]) the
-///   runner idle longest (at least `dwell` seconds) gives its seat to the first waiter of
-///   another repository.
+///   ([`by_demand`]) a seat moves to a repository that needs it, and then to one whose queue is
+///   unknown ([`unseen`]); without ([`by_turns`]) the runner idle longest (at least `dwell`
+///   seconds) gives its seat to the first waiter of another repository.
 pub fn decide(
     look: &Look,
     limit: usize,
@@ -267,7 +272,7 @@ pub fn decide(
         return Some(d);
     }
     match demand {
-        Some(need) => by_demand(look, need),
+        Some(need) => by_demand(look, need, dwell).or_else(|| unseen(look, need, dwell)),
         None => by_turns(look, dwell),
     }
 }
@@ -282,7 +287,17 @@ pub fn held_back(
     demand: Option<&Fresh<BTreeMap<String, Need>>>,
     dwell: f64,
 ) -> Option<Decision> {
-    keepalive(look, demand, dwell).or_else(|| by_demand(look, demand?))
+    keepalive(look, demand, dwell).or_else(|| by_demand(look, demand?, dwell))
+}
+
+/// How long a runner of `group` is idle before it may give its seat up: [`MIN_HOLD`] when its
+/// queue is known, a turn (`dwell`) when it is not, since a job nobody sees may be on its way.
+fn least_idle(demand: Option<&Fresh<BTreeMap<String, Need>>>, group: &str, dwell: f64) -> f64 {
+    match demand.map(|d| d.get(group).is_some_and(|n| n.unknown)) {
+        Some(false) => MIN_HOLD,
+        Some(true) => dwell.max(MIN_HOLD),
+        None => dwell,
+    }
 }
 
 /// A runner on standby for [`KEEPALIVE`] or longer (the longest first) gets the seat of the
@@ -308,7 +323,7 @@ pub fn keepalive(
     let mut idle: Vec<(f64, &Seat)> = look
         .idle()
         .into_iter()
-        .filter(|(since, _)| look.now - since >= if demand.is_some() { MIN_HOLD } else { dwell })
+        .filter(|(since, s)| look.now - since >= least_idle(demand, &s.group, dwell))
         .filter(|(_, s)| demand.is_none() || look.idle_of(&s.group) > queued(&s.group) as usize)
         .filter(|(since, s)| !handing(look.now, *since, demand.and_then(|d| d.get(&s.group))))
         .collect();
@@ -336,6 +351,34 @@ pub const DISCOVERY: f64 = 300.0;
 /// The seat comes from the runner idle longest (at least `dwell`) of another repository. A
 /// repository with an idle runner online gets no seat: it can already take a job.
 pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
+    turn(look, dwell, |_| true, |_, _| true)
+}
+
+/// With the demand known but for some repositories ([`Need::unknown`]), and no seat to move for
+/// a job that is known to wait: those repositories get seats as in [`by_turns`], from an idle
+/// runner that no queued job needs. A repository with a known queue gets none this way: with a
+/// job queued, [`by_demand`] sees to it.
+pub fn unseen(look: &Look, need: &Fresh<BTreeMap<String, Need>>, dwell: f64) -> Option<Decision> {
+    let queued = |g: &str| need.get(g).map_or(0, |n| n.queued);
+    turn(
+        look,
+        dwell,
+        |g| need.get(g).is_some_and(|n| n.unknown),
+        |since, s| {
+            look.idle_of(&s.group) > queued(&s.group) as usize
+                && !handing(look.now, since, need.get(&s.group))
+        },
+    )
+}
+
+/// One turn: a seat for a waiter whose group `may_get` one, from an idle runner that `may_give`
+/// its own (idle since, seat).
+fn turn(
+    look: &Look,
+    dwell: f64,
+    may_get: impl Fn(&str) -> bool,
+    may_give: impl Fn(f64, &Seat) -> bool,
+) -> Option<Decision> {
     let online = |g: &str| look.holders.iter().filter(|h| h.group == g).count();
     let busy_of = |g: &str| {
         look.holders
@@ -347,6 +390,7 @@ pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
     let mut targets: Vec<(u8, f64, f64, &Seat)> = look
         .waiters
         .iter()
+        .filter(|w| may_get(&w.group))
         .filter_map(|w| {
             let on = online(&w.group);
             if on == 0 {
@@ -370,6 +414,7 @@ pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
         .into_iter()
         .filter(|(_, s)| s.group != target.group)
         .filter(|(since, _)| look.now - since >= dwell)
+        .filter(|(since, s)| may_give(*since, s))
         .collect();
     idle.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (since, s) = idle.first()?;
@@ -382,8 +427,14 @@ pub fn by_turns(look: &Look, dwell: f64) -> Option<Decision> {
 
 /// With the demand: a seat moves only to a repository with more jobs queued than idle runners
 /// online, from an idle runner whose repository does not need it (nothing queued, or more idle
-/// runners than queued jobs). With nothing queued anywhere, seats stay where they are.
-pub fn by_demand(look: &Look, need: &Fresh<BTreeMap<String, Need>>) -> Option<Decision> {
+/// runners than queued jobs). With nothing queued anywhere, seats stay where they are. A runner
+/// of a repository whose queue is unknown gives its seat up too, but only once it has been idle
+/// for a turn (`dwell`), and after those that are known to have nothing queued.
+pub fn by_demand(
+    look: &Look,
+    need: &Fresh<BTreeMap<String, Need>>,
+    dwell: f64,
+) -> Option<Decision> {
     let queued = |g: &str| need.get(g).map_or(0, |n| n.queued);
     let order = ranked(look.waiters, look.holders, Some(need));
     let group_of = |u: &str| {
@@ -396,14 +447,15 @@ pub fn by_demand(look: &Look, need: &Fresh<BTreeMap<String, Need>>) -> Option<De
         let g = group_of(u)?;
         (queued(&g) as usize > look.idle_of(&g)).then(|| (u.clone(), g))
     })?;
-    let mut idle: Vec<(bool, f64, &Seat)> = look
+    let unknown = |g: &str| need.get(g).is_some_and(|n| n.unknown);
+    let mut idle: Vec<((bool, bool), f64, &Seat)> = look
         .idle()
         .into_iter()
         .filter(|(_, s)| s.group != tg)
-        .filter(|(since, _)| look.now - since >= MIN_HOLD)
+        .filter(|(since, s)| look.now - since >= least_idle(Some(need), &s.group, dwell))
         .filter(|(_, s)| look.idle_of(&s.group) > queued(&s.group) as usize)
         .filter(|(since, s)| !handing(look.now, *since, need.get(&s.group)))
-        .map(|(since, s)| (queued(&s.group) > 0, since, s))
+        .map(|(since, s)| ((queued(&s.group) > 0, unknown(&s.group)), since, s))
         .collect();
     idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let (_, _, s) = idle.first()?;
@@ -483,6 +535,7 @@ mod tests {
                         other_labels: 0,
                         names: vec![],
                         jobs: vec![],
+                        unknown: false,
                     },
                 )
             })
@@ -517,6 +570,54 @@ mod tests {
         let n = need(&[("a", 2), ("b", 0), ("c", 0)]);
         let got = pick(&c, Some(&n), 100.0);
         assert!(got == Some(s("b-1")) || got == Some(s("c-1")), "{got:?}");
+    }
+
+    /// `n` with the queue of `g` unknown.
+    fn unseen_in(mut n: BTreeMap<String, Need>, g: &str) -> BTreeMap<String, Need> {
+        n.insert(
+            format!("actions.runner.lab-{g}"),
+            Need {
+                unknown: true,
+                ..Need::default()
+            },
+        );
+        n
+    }
+
+    #[test]
+    fn a_repository_whose_queue_is_unknown_takes_no_seat_from_a_queued_job() {
+        let mut c = case();
+        c.busy.insert(s("a-1"));
+        // a has jobs queued, b's queue is unknown: c, known to be quiet, gives its seat first
+        let n = unseen_in(need(&[("a", 2), ("c", 0)]), "b");
+        assert_eq!(pick(&c, Some(&n), 100.0), Some(s("c-1")));
+        // with c busy it is b's, after a turn's time and not after MIN_HOLD
+        c.busy.insert(s("c-1"));
+        assert_eq!(pick(&c, Some(&n), 20.0), None);
+        assert_eq!(pick(&c, Some(&n), 100.0), Some(s("b-1")));
+    }
+
+    #[test]
+    fn a_repository_whose_queue_is_unknown_gets_turns_and_the_others_do_not() {
+        let mut c = case();
+        // d has no runner online, and nobody sees what waits for it; nothing else is queued
+        c.waiters.push(seat("d-1", 4.0));
+        let n = unseen_in(need(&[("a", 0), ("b", 0), ("c", 0)]), "d");
+        assert_eq!(pick(&c, Some(&n), 100.0), None);
+        let d = decide(&c.look(400.0), 3, Some(&f(&n)), 30.0);
+        assert_eq!(d.as_ref().and_then(Decision::to), Some(s("d-1").as_str()));
+        // the same host with d known to be quiet: every seat stays
+        assert_eq!(
+            pick(
+                &c,
+                Some(&need(&[("a", 0), ("b", 0), ("c", 0), ("d", 0)])),
+                400.0
+            ),
+            None
+        );
+        // the seats of runners that queued jobs need stay
+        let n = unseen_in(need(&[("a", 1), ("b", 1), ("c", 1)]), "d");
+        assert_eq!(pick(&c, Some(&n), 400.0), None);
     }
 
     #[test]

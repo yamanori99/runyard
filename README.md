@@ -5,7 +5,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/yamanori99/runyard/lint.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/yamanori99/runyard/actions/workflows/lint.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/yamanori99/runyard/badges/coverage.json&style=flat-square)](https://github.com/yamanori99/runyard/actions/workflows/coverage.yml)
 [![License: MIT](https://img.shields.io/github/license/yamanori99/runyard?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
-[![Rust v1.100+](https://img.shields.io/badge/rust-v1.100%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust v1.101+](https://img.shields.io/badge/rust-v1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
 runyard runs self-hosted GitHub Actions runners on Linux machines that you own. Jobs run directly on the machine, not in a virtual machine, a container or Kubernetes.
 

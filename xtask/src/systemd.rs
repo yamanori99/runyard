@@ -1282,6 +1282,37 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
         },
     )?;
     c.ok("a read token GitHub says expires within 14 days: status and doctor say so (from the answers' github-authentication-token-expiration)");
+    // too many requests in a short time, though thousands are left of the hour's: a minute's
+    // pause (GitHub gives no time), in which it is not asked, and then the queue again
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = Some(429);
+    }
+    let paused = "journalctl -u runyard-scout --no-pager -o cat | grep -c 'GitHub asked for a pause.*asked again in' || true";
+    wait_for("runyard-scout pauses", 90, &mut || {
+        Ok(must(paused)?.trim() != "0")
+    })?;
+    if let Ok(mut m) = mock.lock() {
+        m.force_status = None;
+    }
+    let asked = || mock.lock().map_or(0, |m| m.with_token);
+    // the look during which GitHub refused may still end
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let before = asked();
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    if asked() != before {
+        return Err(format!(
+            "runyard-scout asked GitHub {} time(s) in the pause it asked for",
+            asked() - before
+        ));
+    }
+    wait_for("GitHub is asked again after the pause", 60, &mut || {
+        Ok(asked() > before)
+    })?;
+    wait_for("the queue is known again", 30, &mut || {
+        let s = must("runyard status")?;
+        Ok(s.contains("whose jobs are queued") && !s.contains("asked for a pause"))
+    })?;
+    c.ok("GitHub's secondary rate limit: runyard-scout does not ask for a minute, then knows the queue again");
     // GitHub refuses the token: back to turns, and doctor warns
     if let Ok(mut m) = mock.lock() {
         m.force_status = Some(401);
@@ -1666,9 +1697,13 @@ fn direct(c: &mut Check) -> R<()> {
             if ok { "sleep infinity" } else { "exit 2" }
         )
     };
+    // The stand-in listener ends its job on SIGINT, the stop signal of a runner unit, as the real
+    // one cancels its job. Started with `&` by a non-interactive sh, the stand-in worker and its
+    // sleeps ignore SIGINT, so without this every restart of the unit with a job running waited
+    // for TimeoutStopSec (5 min) and a SIGKILL.
     must(&format!(
         "useradd --create-home --home-dir {home} --shell /bin/bash --user-group {user} && mkdir -p {rd}/bin {rd}/_diag {home}/work && cd {rd} && {} && printf '{{\"agentName\": \"h-1\", \"gitHubUrl\": \"https://github.com/acme/Echo.jl\"}}' > .runner && printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runyard/hooks/job-started.sh\\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/runyard/hooks/job-completed.sh\\n' > .env && chown -R {user}:{user} {home} && chmod 750 {home} && printf '{{\"instance\": \"{key}\", \"url\": \"https://github.com/acme/Echo.jl\", \"runner_name\": \"h-1\", \"labels\": \"\", \"start\": \"direct\", \"runner_version\": \"2.339.0\"}}\\n' > /etc/runyard/instances/{key}.json",
-        "printf '#!/bin/sh\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n[ -x ../isolated.py ] && python3 ../isolated.py > isolated.tmp 2>&1 && mv isolated.tmp isolated.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
+        "printf '#!/bin/sh\\ntrap \"kill -TERM 0; exit 0\" INT\\ncd _diag\\nrm -rf probe.txt users.txt tar.txt ro.txt bus.txt t x t.tgz\\n([ -w /run/dbus/system_bus_socket ] && echo reachable || echo hidden) > bus.txt\\n(: > ../planted) 2>/dev/null && echo writable > ro.txt || echo read-only > ro.txt\\nmkdir -p t/a/b x && echo x > t/a/b/f && tar czf t.tgz -C t a && tar xzf t.tgz -C x > tar.txt 2>&1; echo rc=$? >> tar.txt\\n/usr/local/bin/runyard host net-probe --denied 192.168.77.1 --allowed 198.51.100.1 --allowed 127.0.0.1 > probe.tmp 2>&1; mv probe.tmp probe.txt; ps -eo user= | sort -u > users.txt\\n[ -x ../isolated.py ] && python3 ../isolated.py > isolated.tmp 2>&1 && mv isolated.tmp isolated.txt\\n../bin/Runner.Worker &\\nwhile :; do sleep 1; done\\n' > bin/Runner.Listener && chmod 755 bin/Runner.Listener && printf '#!/bin/sh\\nrm -f worker.txt\\nsleep 1000 &\\nsleep 1000\\necho rc=$? > worker.txt\\n' > bin/Runner.Worker && chmod 755 bin/Runner.Worker && echo 2.339.0 > bin/VERSION"
     ))?;
     let (ok, started) = sh("runyard start 'acme/Echo.jl#1'")?;
     if !ok {

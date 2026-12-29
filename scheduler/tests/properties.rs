@@ -60,7 +60,10 @@ fn host() -> impl Strategy<Value = Host> {
     (
         prop::collection::vec(runner, 0..12),
         0usize..6,
-        prop::option::of(prop::collection::vec((0u8..4, 0u32..5, 0u64..600), 0..4)),
+        prop::option::of(prop::collection::vec(
+            (0u8..4, 0u32..5, 0u64..600, prop::bool::weighted(0.25)),
+            0..4,
+        )),
         1000u32..1200,
         0u32..60,
     )
@@ -76,15 +79,16 @@ fn host() -> impl Strategy<Value = Host> {
                 limit,
                 demand: demand.map(|d| {
                     d.into_iter()
-                        .map(|(r, q, o)| {
+                        .map(|(r, q, o, unknown)| {
                             (
                                 group(r),
                                 Need {
-                                    queued: q,
+                                    queued: if unknown { 0 } else { q },
                                     oldest: o,
                                     other_labels: 0,
                                     names: vec![],
                                     jobs: vec![],
+                                    unknown,
                                 },
                             )
                         })
@@ -139,8 +143,17 @@ proptest! {
                 prop_assert!(held > limit);
                 prop_assert_eq!(held, h.holders.len());
             }
-            Some(Decision::Idle { secs, to, .. }) => {
-                prop_assert!(h.demand.is_none());
+            Some(Decision::Idle { unit, secs, to }) => {
+                // a turn: nothing is known of the queue, or not of the repository it is meant for
+                if let Some(need) = &h.demand {
+                    let tg = h.waiters.iter().find(|s| s.unit == to).map(|s| &s.group);
+                    prop_assert!(tg.and_then(|g| need.get(g)).is_some_and(|n| n.unknown));
+                    let ug = h.holders.iter().find(|s| s.unit == unit).map(|s| &s.group);
+                    let q = ug.and_then(|g| need.get(g)).map_or(0, |n| n.queued);
+                    let idle = h.holders.iter().filter(|s| Some(&s.group) == ug
+                        && h.started.contains(&s.unit) && !h.busy.contains(&s.unit)).count();
+                    prop_assert!(idle > q as usize, "a turn took a seat a queued job needs");
+                }
                 prop_assert_eq!(h.holders.len(), h.limit);
                 prop_assert!(secs as f64 >= h.dwell - 1.0);
                 prop_assert!(h.waiters.iter().any(|s| s.unit == to));

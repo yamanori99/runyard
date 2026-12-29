@@ -12,7 +12,9 @@
 //! it slows its looks as the limit runs low ([`paced`]) and leaves the last twentieth alone
 //! ([`Rate::reserve`]). When the limit is used up all the same, seats go by turns, in longer
 //! turns ([`LIMITED_DWELL`]), until GitHub counts again; an older answer is never used in its
-//! place ([`FRESH_SECS`]).
+//! place ([`FRESH_SECS`]). GitHub also refuses too many requests in a short time (its secondary
+//! rate limit), whatever is left of the hour's: that is over within a minute or so, and is waited
+//! out as GitHub asks ([`Memo::pause`]).
 //!
 //! GitHub needs a token to show a private repository's runs. Only a read token is kept on the
 //! host: a fine-grained personal access token with read access to Actions and Metadata of the
@@ -54,12 +56,27 @@ pub enum ApiError {
         path: String,
         status: u16,
     },
+    /// The hour's requests are used up (or all but the reserve, [`Rate::reserve`]).
     RateLimited,
+    /// GitHub's secondary rate limit: too many requests in a short time, whatever is left of the
+    /// hour's. Nothing is asked until the pause is over ([`Memo::pause`]).
+    Pause,
     Http {
         path: String,
         status: u16,
     },
     BadReply(String),
+}
+
+impl ApiError {
+    /// An answer about one repository that the next request would get again: 403, 404, a redirect.
+    fn lasting(&self) -> bool {
+        match self {
+            ApiError::NoAccess { .. } => true,
+            ApiError::Http { status, .. } => (300..500).contains(status),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -79,9 +96,17 @@ impl fmt::Display for ApiError {
             ),
             ApiError::NoAccess { path, status } => write!(
                 f,
-                "GitHub answered {status} for {path}: the read token does not cover this repository (give it Actions: read and Metadata: read on it)"
+                "GitHub answered {status} for {path}: the read token does not cover this repository (give it Actions: read and Metadata: read on it), or the repository is gone"
             ),
-            ApiError::RateLimited => write!(f, "GitHub's rate limit for the read token is used up"),
+            ApiError::Http { path, status } if matches!(status, 301 | 302 | 307 | 308) => write!(
+                f,
+                "GitHub answered HTTP {status} for {path}: the repository was renamed or transferred"
+            ),
+            ApiError::RateLimited => write!(f, "{USED_UP}"),
+            ApiError::Pause => write!(
+                f,
+                "GitHub asked for a pause (its secondary rate limit: too many requests in a short time)"
+            ),
             ApiError::Http { path, status } => {
                 write!(f, "GitHub answered HTTP {status} for {path}")
             }
@@ -89,6 +114,9 @@ impl fmt::Display for ApiError {
         }
     }
 }
+
+/// The error of [`ApiError::RateLimited`]; [`State::rate_limited`] knows the fallback by it.
+const USED_UP: &str = "GitHub's rate limit for the read token is used up";
 
 /// GET requests to the GitHub REST API on behalf of an owner's read token. Tests put a stand-in
 /// behind this.
@@ -259,6 +287,8 @@ pub struct Memo {
     /// that token only.
     tokens: std::sync::Mutex<BTreeMap<String, u64>>,
     rate: std::sync::Mutex<Option<Rate>>,
+    /// The last pause GitHub asked for: (Unix time of its end, its length in seconds).
+    pause: std::sync::Mutex<Option<(i64, i64)>>,
     counted: std::sync::atomic::AtomicU32,
 }
 
@@ -329,6 +359,35 @@ impl Memo {
         }
     }
 
+    /// GitHub asked for a pause at `now`: for the seconds it gave (`retry-after`), else for a
+    /// minute, and twice as long each time it asks again soon after the last one. The answers of
+    /// requests that were under way together make one pause.
+    fn pause(&self, given: Option<i64>, now: i64) {
+        let Ok(mut p) = self.pause.lock() else {
+            return;
+        };
+        let last = p.filter(|(until, _)| now < until + PAUSE_AGAIN_SECS);
+        let under_way = last.filter(|(until, len)| now < *until && *until - now <= *len);
+        let secs = match (given, under_way, last) {
+            (Some(s), Some((until, _)), _) => s.max(until - now),
+            (Some(s), None, _) => s,
+            (None, Some(_), _) => return,
+            (None, None, Some((_, len))) => len * 2,
+            (None, None, None) => 0,
+        };
+        // without a time from GitHub at least a minute; an hour at most (its limits last no longer)
+        let least = if given.is_some() { 1 } else { 60 };
+        let secs = secs.clamp(least, 3600);
+        *p = Some((now + secs, secs));
+    }
+
+    /// When the pause GitHub asked for ends, if it is not over (a clock set back does not make it
+    /// longer than it was).
+    pub fn paused(&self, now: i64) -> Option<i64> {
+        let p = self.pause.lock().ok().and_then(|p| *p)?;
+        (now < p.0 && p.0 - now <= p.1).then_some(p.0)
+    }
+
     /// A look starts: the answers that count are counted from here.
     pub fn start_look(&self) {
         self.counted.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -340,6 +399,10 @@ impl Memo {
         self.counted.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
+
+/// GitHub asking for a pause again this soon after the last one ended (seconds) makes the next one
+/// longer ([`Memo::pause`]).
+const PAUSE_AGAIN_SECS: i64 = 600;
 
 /// The API through curl, with the token from tokens_dir().
 pub struct Curl {
@@ -366,6 +429,8 @@ pub struct Answer<'a> {
     pub expiry: Option<&'a str>,
     pub etag: &'a str,
     pub rate: Option<Rate>,
+    /// `retry-after`, in seconds.
+    pub retry_after: Option<i64>,
     /// 0: no HTTP answer.
     pub status: u16,
 }
@@ -373,7 +438,7 @@ pub struct Answer<'a> {
 /// What curl writes after the body: one line per header asked for, then the status.
 fn write_out() -> String {
     format!(
-        "\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n{ETAG_MARK}%header{{etag}}\\n{RATE_MARK}%header{{x-ratelimit-limit}} %header{{x-ratelimit-remaining}} %header{{x-ratelimit-reset}}\\n%{{http_code}}"
+        "\\n{EXPIRY_MARK}%header{{github-authentication-token-expiration}}\\n{ETAG_MARK}%header{{etag}}\\n{RATE_MARK}%header{{x-ratelimit-limit}} %header{{x-ratelimit-remaining}} %header{{x-ratelimit-reset}}\\n{RETRY_MARK}%header{{retry-after}}\\n%{{http_code}}"
     )
 }
 
@@ -388,6 +453,7 @@ fn cut<'a>(rest: &'a str, mark: &str) -> (&'a str, Option<&'a str>) {
 pub fn split_answer(out: &str) -> Answer<'_> {
     let (rest, code) = out.rsplit_once('\n').unwrap_or(("", out));
     let status: u16 = code.trim().parse().unwrap_or(0);
+    let (rest, retry) = cut(rest, RETRY_MARK);
     let (rest, rate) = cut(rest, RATE_MARK);
     let (rest, etag) = cut(rest, ETAG_MARK);
     let (body, expiry) = cut(rest, EXPIRY_MARK);
@@ -396,8 +462,29 @@ pub fn split_answer(out: &str) -> Answer<'_> {
         expiry,
         etag: etag.unwrap_or(""),
         rate: rate.and_then(parse_rate),
+        retry_after: retry.and_then(|s| s.parse().ok()).filter(|s| *s >= 0),
         status,
     }
+}
+
+/// Whether the answer is GitHub's secondary rate limit, and the seconds it asks to wait, if it
+/// says. In the order of GitHub's documentation: `retry-after` first; then the hour's count, used
+/// up only when none is left; any other limit is a secondary one.
+fn pause_asked(a: &Answer) -> Option<Option<i64>> {
+    if !matches!(a.status, 403 | 429) {
+        return None;
+    }
+    if a.retry_after.is_some() {
+        return Some(a.retry_after);
+    }
+    let body = a.body.to_ascii_lowercase();
+    if a.rate.is_some_and(|r| r.remaining == 0) {
+        return None;
+    }
+    let limit = a.status == 429
+        || body.contains("secondary rate limit")
+        || (body.contains("rate limit") && a.rate.is_some());
+    limit.then_some(None)
 }
 
 impl Api for Curl {
@@ -427,6 +514,10 @@ impl Curl {
         path: &str,
     ) -> Result<serde_json::Value, ApiError> {
         let memo = self.memo.as_deref();
+        // GitHub asked for a pause: requests made in it would make it longer
+        if memo.is_some_and(|m| m.paused(now_epoch()).is_some()) {
+            return Err(ApiError::Pause);
+        }
         // only the reserve is left: it is not asked for (the count is the user's, see Rate)
         if memo
             .and_then(Memo::rate)
@@ -473,7 +564,14 @@ impl Curl {
                 err.lines().next().unwrap_or("no answer").trim().to_string(),
             ));
         }
+        let pause = pause_asked(&a);
+        if let (Some(given), Some(m)) = (pause, memo) {
+            m.pause(given, now_epoch());
+        }
         let Some(memo) = memo else {
+            if pause.is_some() {
+                return Err(ApiError::Pause);
+            }
             return classify(owner, path, a.status, a.body);
         };
         if let Some(r) = a.rate {
@@ -488,6 +586,10 @@ impl Curl {
         }
         memo.counted
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if pause.is_some() {
+            // the answer kept is as good as before: the request was refused, not answered
+            return Err(ApiError::Pause);
+        }
         let v = classify(owner, path, a.status, a.body);
         match &v {
             Ok(v) => memo.keep(owner, path, a.etag, v),
@@ -499,9 +601,10 @@ impl Curl {
 
 /// Precedes the token's expiry (a response header) in curl's output.
 const EXPIRY_MARK: &str = "runyard-token-expiry:";
-/// Precede the answer's ETag and the rate limit there.
+/// Precede the answer's ETag, the rate limit and `retry-after` there.
 const ETAG_MARK: &str = "runyard-etag:";
 const RATE_MARK: &str = "runyard-rate:";
+const RETRY_MARK: &str = "runyard-retry-after:";
 
 /// When each owner's read token expires, as GitHub says with every answer (unix seconds; the
 /// header is absent for a token without an expiry).
@@ -769,17 +872,36 @@ pub fn need_of(api: &dyn Api, s: &Served, now: i64) -> Result<Need, ApiError> {
     Ok(need)
 }
 
+/// Why a group's queue is not known.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Unknown {
+    pub why: String,
+    /// Unix time GitHub was asked.
+    pub at: i64,
+    /// GitHub would say the same again (ApiError::lasting): asked again after REFUSED_SECS.
+    #[serde(default)]
+    pub lasting: bool,
+}
+
+/// GitHub is asked again about a repository it refused to tell of (deleted, renamed, or out of the
+/// token's reach) after this many seconds, not at every look: its best practices ask for that.
+pub const REFUSED_SECS: i64 = 600;
+
 /// What runyard-scout last learned, for the seat queue and status.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     /// Unix time of the look.
     pub at: i64,
-    /// Need per runner group (seats::group), when every repository could be asked.
+    /// Need per runner group (seats::group), for those whose repositories could be asked.
     pub groups: BTreeMap<String, Need>,
     /// owner/repo per runner group, for status.
     #[serde(default)]
     pub repos: BTreeMap<String, String>,
-    /// Why the demand is unknown and seats go by turns, if so.
+    /// Groups whose queue GitHub does not tell, while others' is known: only their runners get
+    /// seats by turns.
+    #[serde(default)]
+    pub unknown: BTreeMap<String, Unknown>,
+    /// Why the demand is unknown as a whole and all seats go by turns, if so.
     #[serde(default)]
     pub fallback: Option<String>,
     /// Private repositories of an owner with a read token here that have no runner on this host
@@ -817,12 +939,16 @@ pub struct State {
     /// When, in the last day, the rate limit was found used up (Unix times).
     #[serde(default)]
     pub limited_at: Vec<i64>,
+    /// When the pause GitHub asked for ends (Unix time; its secondary rate limit), if one was
+    /// under way after this look.
+    #[serde(default)]
+    pub paused_until: Option<i64>,
 }
 
 /// A look older than this is not used: seats go by turns again.
 pub const FRESH_SECS: i64 = 90;
 
-/// While the rate limit is used up, an idle runner keeps its seat this long before it gives it
+/// While the rate limit is used up, or GitHub asked for a pause, an idle runner keeps its seat this long before it gives it
 /// up by turns (seconds; 30 otherwise). Nothing is known of the queue then, for up to an hour,
 /// so every runner that goes offline may be the one GitHub is handing a job to
 /// (runyard_scheduler::seats::HANDOFF): fewer, longer turns leave fewer such moments.
@@ -833,7 +959,20 @@ impl State {
     pub fn rate_limited(&self) -> bool {
         self.fallback
             .as_deref()
-            .is_some_and(|f| f.contains("rate limit"))
+            .is_some_and(|f| f.contains(USED_UP))
+    }
+
+    /// Seats go by turns because GitHub asked for a pause that outlasts the last answers: when it
+    /// ends. For the look that follows it, a little longer than the pause itself.
+    fn paused(&self, now: i64) -> Option<i64> {
+        self.paused_until
+            .filter(|u| now >= self.at - 5 && now < u + 60 && self.fresh(now).is_none())
+    }
+
+    /// Nothing is known of the queue, and GitHub is not asked for a while: an idle runner keeps
+    /// its seat for [`LIMITED_DWELL`].
+    pub fn long_turns(&self, now: i64) -> bool {
+        self.rate_limited() || self.paused(now).is_some()
     }
 
     /// The demand per group, if it is known and fresh: the only way the seats get a demand to
@@ -851,8 +990,17 @@ impl State {
             .min()
             .unwrap_or(self.at);
         let age = u64::try_from(now - oldest).unwrap_or(0);
-        runyard_scheduler::fresh::classify(Some((self.groups.clone(), age)), FRESH_SECS as u64)
-            .fresh()
+        let mut groups = self.groups.clone();
+        for g in self.unknown.keys() {
+            groups.insert(
+                g.clone(),
+                Need {
+                    unknown: true,
+                    ..Need::default()
+                },
+            );
+        }
+        runyard_scheduler::fresh::classify(Some((groups, age)), FRESH_SECS as u64).fresh()
     }
 }
 
@@ -1058,7 +1206,10 @@ fn ask_all(api: &(dyn Api + Sync), tasks: &[Served], now: i64) -> Vec<Result<Nee
 
 /// One look: the need of every served repository, or the reason it is unknown. A group GitHub
 /// does not answer for this time keeps its answer of `prev` while that is fresh (State::group_at),
-/// so that one slow or failing repository does not take the demand of all the others away.
+/// so that one slow or failing repository does not take the demand of all the others away. One
+/// whose queue stays unknown is named in State::unknown, and the others' demand still counts;
+/// only when none is known, or the rate limit is used up, is the demand unknown as a whole
+/// (State::fallback).
 pub fn look(
     api: &(dyn Api + Sync),
     served: &BTreeMap<String, Served>,
@@ -1085,6 +1236,14 @@ pub fn look(
     let mut asks: Vec<(String, Served)> = vec![];
     let mut unknown: BTreeMap<String, ApiError> = BTreeMap::new();
     for (g, s) in served {
+        // GitHub refused to tell of it a moment ago, and would again
+        if let Some(u) = prev
+            .and_then(|p| p.unknown.get(g))
+            .filter(|u| u.lasting && now >= u.at && now - u.at < REFUSED_SECS)
+        {
+            st.unknown.insert(g.clone(), u.clone());
+            continue;
+        }
         if !s.repo.is_empty() {
             asks.push((g.clone(), s.clone()));
             continue;
@@ -1146,15 +1305,16 @@ pub fn look(
             }
         }
     }
-    let mut failed: Vec<String> = vec![];
+    let limited = unknown.values().any(|e| *e == ApiError::RateLimited);
     for (g, e) in unknown {
-        // only a passing failure (GitHub not reached, or its own error) keeps the last answer: a
-        // token GitHub rejects, or none, means seats by turns at once, as before
+        // only a passing failure (GitHub not reached, a pause, or its own error) keeps the last answer: a
+        // token GitHub rejects, or none, means turns at once
         let passing = match &e {
-            ApiError::Unreachable(_) => true,
+            ApiError::Unreachable(_) | ApiError::Pause => true,
             ApiError::Http { status, .. } => *status >= 500,
             _ => false,
         };
+        let lasting = e.lasting();
         let e = e.to_string();
         let kept = prev.filter(|_| passing).and_then(|p| {
             let at = p.group_at.get(&g).copied().unwrap_or(p.at);
@@ -1168,11 +1328,23 @@ pub fn look(
                 st.group_at.insert(g.clone(), at);
                 st.late.insert(g, e);
             }
-            None if !failed.contains(&e) => failed.push(e),
-            None => {}
+            None => {
+                let u = Unknown {
+                    why: e,
+                    at: now,
+                    lasting,
+                };
+                st.unknown.insert(g, u);
+            }
         }
     }
-    if !failed.is_empty() {
+    if !st.unknown.is_empty() && (limited || st.groups.is_empty()) {
+        let mut failed: Vec<&str> = vec![];
+        for u in st.unknown.values() {
+            if !failed.contains(&u.why.as_str()) {
+                failed.push(&u.why);
+            }
+        }
         st.fallback = Some(failed.join("; "));
     } else if served.is_empty() {
         st.fallback = Some("no runner records found".into());
@@ -1291,6 +1463,16 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
             false,
         );
     };
+    if let Some(until) = st.paused(now).filter(|_| !st.rate_limited()) {
+        return (
+            format!(
+                "by turns: an idle runner gives its seat up after {LIMITED_DWELL} s; queued jobs unknown: {} (GitHub is asked again in {} s)",
+                ApiError::Pause,
+                (until - now).max(0)
+            ),
+            true,
+        );
+    }
     if let Some(f) = &st.fallback {
         let problem = !f.split("; ").all(|x| x.starts_with("no read token"));
         if st.rate_limited() {
@@ -1373,6 +1555,33 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
             late.join("; ")
         )
     };
+    // the repositories GitHub does not tell of: only their runners take turns
+    let unknown: Vec<String> = st
+        .unknown
+        .iter()
+        .map(|(g, u)| {
+            let repo = st.repos.get(g).cloned().unwrap_or_else(|| g.clone());
+            let again = if u.lasting {
+                format!("; asked again every {} min", REFUSED_SECS / 60)
+            } else {
+                String::new()
+            };
+            format!("{repo} ({}{again})", u.why)
+        })
+        .collect();
+    let unknown = if unknown.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; queued jobs unknown, so seats go by turns for: {}",
+            unknown.join("; ")
+        )
+    };
+    // as with the whole demand: a missing token is no problem by itself
+    let refused = st
+        .unknown
+        .values()
+        .any(|u| !u.why.starts_with("no read token"));
     let left = match st.rate {
         Some(r) if r.reset > now => format!(
             "; {} of {} requests left to the read token's user until GitHub counts again",
@@ -1394,10 +1603,10 @@ pub fn summary(st: Option<&State>, now: i64, started: Option<i64>) -> (String, b
     };
     (
         format!(
-            "to the repositories whose jobs are queued (GitHub asked {age} s ago{left}): {}{late}{used_up}",
+            "to the repositories whose jobs are queued (GitHub asked {age} s ago{left}): {}{late}{unknown}{used_up}",
             waiting.join("; ")
         ),
-        limited > 0,
+        limited > 0 || refused,
     )
 }
 
@@ -1731,6 +1940,7 @@ mod tests {
                     url: "https://github.com/acme/paper/actions/runs/7/job/70".into(),
                     waited: 60,
                 }],
+                unknown: false,
             })
         );
     }
@@ -1769,6 +1979,56 @@ mod tests {
         );
         assert!(ok.fresh(150).is_some());
         assert!(ok.fresh(100 + FRESH_SECS + 1).is_none());
+    }
+
+    #[test]
+    fn one_repository_github_does_not_tell_of_leaves_the_others_known() {
+        let (paper, gone) = ("runyard-runner@acme.paper", "runyard-runner@acme.gone");
+        let ask = "/repos/acme/gone/actions/runs?status=queued&per_page=10";
+        let mut m = BTreeMap::new();
+        m.insert(paper.to_string(), served());
+        m.insert(
+            gone.to_string(),
+            Served {
+                repo: "gone".into(),
+                ..served()
+            },
+        );
+        let api = |answer: Option<Result<serde_json::Value, ApiError>>| Fake {
+            answers: answer.into_iter().map(|a| (ask.to_string(), a)).collect(),
+            asked: Asked::new(vec![]),
+        };
+        let asked = |a: &Fake| a.asked.borrow().iter().any(|p| p == ask);
+        let mut cache = GroupCache::default();
+        for (status, why) in [
+            (404, "or the repository is gone"),
+            (301, "the repository was renamed or transferred"),
+        ] {
+            let refused = classify("acme", ask, status, "");
+            let st = look(&api(Some(refused)), &m, &mut cache, 100, None);
+            assert_eq!(st.fallback, None, "{status}");
+            let known = st.fresh(100).unwrap();
+            assert!(!known[paper].unknown && known[gone].unknown, "{status}");
+            let (line, problem) = summary(Some(&st), 100, None);
+            assert!(
+                problem
+                    && line.starts_with("to the repositories whose jobs are queued")
+                    && line.contains("seats go by turns for: acme/gone (GitHub answered")
+                    && line.contains(why)
+                    && line.contains("asked again every 10 min"),
+                "{line}"
+            );
+            // not asked again at once, and still unknown; asked after a while, and known again
+            let a = api(None);
+            let st = look(&a, &m, &mut cache, 99 + REFUSED_SECS, Some(&st));
+            assert!(!asked(&a) && st.unknown.contains_key(gone));
+            let st = look(&a, &m, &mut cache, 100 + REFUSED_SECS, Some(&st));
+            assert!(asked(&a) && st.unknown.is_empty() && st.groups.contains_key(gone));
+        }
+        // the rate limit is the user's, not one repository's: nothing is taken as known
+        let limited = api(Some(Err(ApiError::RateLimited)));
+        let st = look(&limited, &m, &mut cache, 100, None);
+        assert!(st.rate_limited() && st.fresh(100).is_none());
     }
 
     #[test]
@@ -2186,7 +2446,7 @@ mod tests {
         // the demand is as old as its oldest answer
         assert!(second.fresh(100 + FRESH_SECS).is_some());
         assert!(second.fresh(101 + FRESH_SECS).is_none());
-        // once r1's last answer is too old, the demand is unknown: seats by turns
+        // once r1's last answer is too old, its queue is unknown, and only its runners take turns
         let third = look(
             &one_down,
             &m,
@@ -2194,17 +2454,25 @@ mod tests {
             200,
             Some(&second),
         );
-        assert!(
-            third
-                .fallback
-                .as_deref()
-                .is_some_and(|f| f.contains("timed out"))
-        );
-        assert!(third.fresh(200).is_none());
-        // without an earlier answer, as before: unknown
+        let r1_unknown = |st: &State, now: i64| {
+            assert_eq!(st.fallback, None);
+            assert!(!st.groups.contains_key("runyard-runner@acme.r1"));
+            assert!(
+                st.unknown["runyard-runner@acme.r1"]
+                    .why
+                    .contains("timed out")
+            );
+            // GitHub may answer at the next look: asked again then
+            assert!(!st.unknown["runyard-runner@acme.r1"].lasting);
+            let known = st.fresh(now).unwrap();
+            assert_eq!(known.len(), 3);
+            assert!(known.iter().all(|(g, n)| n.unknown == g.ends_with(".r1")));
+        };
+        r1_unknown(&third, 200);
+        // without an earlier answer: unknown at once
         let alone = look(&one_down, &m, &mut GroupCache::default(), 150, None);
-        assert!(alone.fresh(150).is_none());
-        // a token GitHub rejects is no passing failure: seats by turns at once
+        r1_unknown(&alone, 150);
+        // a token GitHub rejects is no passing failure: the last answer is not kept
         let mut answers = BTreeMap::new();
         answers.insert(
             "/repos/acme/r1/actions/runs?status=queued&per_page=10".to_string(),
@@ -2217,13 +2485,22 @@ mod tests {
             asked: Asked::new(vec![]),
         };
         let fourth = look(&rejected, &m, &mut GroupCache::default(), 150, Some(&first));
-        assert!(fourth.fresh(150).is_none());
+        assert!(!fourth.groups.contains_key("runyard-runner@acme.r1"));
+        assert!(fourth.late.is_empty());
         assert!(
-            fourth
-                .fallback
-                .as_deref()
-                .is_some_and(|f| f.contains("rejected"))
+            fourth.unknown["runyard-runner@acme.r1"]
+                .why
+                .contains("rejected")
         );
+        assert!(fourth.fresh(150).unwrap()["runyard-runner@acme.r1"].unknown);
+        // rejected for every repository: nothing is known, and all seats go by turns
+        let r1 = BTreeMap::from([(
+            "runyard-runner@acme.r1".to_string(),
+            m["runyard-runner@acme.r1"].clone(),
+        )]);
+        let all = look(&rejected, &r1, &mut GroupCache::default(), 150, None);
+        assert!(all.fresh(150).is_none());
+        assert!(all.fallback.is_some_and(|f| f.contains("rejected")));
     }
 
     // ---- the rate limit: answers remembered, the pace of the looks ----------------------------
@@ -2242,6 +2519,7 @@ mod tests {
                     remaining: 4321,
                     reset: 1797781864
                 }),
+                retry_after: None,
                 status: 200,
             }
         );
@@ -2464,6 +2742,8 @@ mod tests {
         at: String,
         /// The body it serves (to change).
         body: std::sync::Arc<Mutex<String>>,
+        /// The refusal it sends to every request instead, if any: status line, headers, body.
+        refuse: std::sync::Arc<Mutex<Option<(&'static str, &'static str)>>>,
         /// What it saw: (requests, 304s sent).
         seen: std::sync::Arc<Mutex<(u32, u32)>>,
     }
@@ -2481,7 +2761,8 @@ mod tests {
         let seen = std::sync::Arc::new(Mutex::new((0u32, 0u32)));
         let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let at = format!("http://{}", l.local_addr().expect("address"));
-        let (b, n) = (body.clone(), seen.clone());
+        let refuse = std::sync::Arc::new(Mutex::new(None::<(&str, &str)>));
+        let (b, n, no) = (body.clone(), seen.clone(), refuse.clone());
         std::thread::spawn(move || {
             let mut remaining = remaining;
             for s in l.incoming().flatten() {
@@ -2495,6 +2776,17 @@ mod tests {
                     if let Some(v) = h.strip_prefix("If-None-Match: ") {
                         condition = Some(v.trim().to_string());
                     }
+                }
+                let refusal = *no.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some((head, body)) = refusal {
+                    n.lock().unwrap_or_else(PoisonError::into_inner).0 += 1;
+                    let mut w = &s;
+                    let _ = write!(
+                        w,
+                        "HTTP/1.1 {head}\r\nx-ratelimit-limit: 5000\r\nx-ratelimit-remaining: {remaining}\r\nx-ratelimit-reset: 4102444800\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    continue;
                 }
                 let body = b.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -2527,7 +2819,12 @@ mod tests {
                 };
             }
         });
-        Github { at, body, seen }
+        Github {
+            at,
+            body,
+            refuse,
+            seen,
+        }
     }
 
     /// The stand-in does not look at the token.
@@ -2607,5 +2904,160 @@ mod tests {
             Err(ApiError::RateLimited)
         );
         assert_eq!(saw(), 2);
+    }
+
+    // ---- the pause GitHub asks for (its secondary rate limit) ---------------------------------
+
+    #[test]
+    fn a_secondary_rate_limit_is_told_from_the_hours_requests_used_up() {
+        let asked = |status, body: &str, remaining: Option<u64>, retry: &str| {
+            let rate = remaining.map_or(String::new(), |r| format!("5000 {r} 4102444800"));
+            let out = format!(
+                "{body}\nrunyard-token-expiry:\nrunyard-etag:\nrunyard-rate:{rate}\nrunyard-retry-after:{retry}\n{status}"
+            );
+            let a = split_answer(&out);
+            assert_eq!(a.body, body);
+            pause_asked(&a)
+        };
+        let secondary = "You have exceeded a secondary rate limit";
+        let hour = "API rate limit exceeded";
+        // the seconds GitHub gives come first
+        assert_eq!(asked(403, secondary, Some(4000), "30"), Some(Some(30)));
+        assert_eq!(asked(429, "", Some(4000), "30"), Some(Some(30)));
+        // none given, or not a number of seconds
+        assert_eq!(asked(403, secondary, Some(4000), ""), Some(None));
+        assert_eq!(asked(403, secondary, None, "soon"), Some(None));
+        assert_eq!(asked(403, hour, Some(4000), ""), Some(None));
+        assert_eq!(asked(429, "", Some(4000), "-5"), Some(None));
+        // the hour's requests are used up: that waits until GitHub counts again
+        assert_eq!(asked(403, hour, Some(0), ""), None);
+        assert_eq!(asked(429, hour, Some(0), ""), None);
+        assert_eq!(asked(403, hour, None, ""), None);
+        // no limit at all
+        assert_eq!(asked(403, "Resource not accessible", Some(4000), ""), None);
+        assert_eq!(asked(200, hour, Some(4000), "30"), None);
+    }
+
+    #[test]
+    fn a_pause_lasts_as_long_as_github_says_or_a_minute_and_longer_each_time() {
+        let m = Memo::default();
+        assert_eq!(m.paused(1000), None);
+        // the seconds given, and no longer
+        m.pause(Some(7), 1000);
+        assert_eq!((m.paused(1006), m.paused(1007)), (Some(1007), None));
+        // a clock set back does not make it longer
+        assert_eq!(m.paused(900), None);
+        // none given: a minute; the other requests under way then do not make it longer
+        let m = Memo::default();
+        m.pause(None, 1000);
+        m.pause(None, 1002);
+        assert_eq!(m.paused(1002), Some(1060));
+        // asked again soon after: twice as long each time, an hour at most
+        let (mut now, mut lengths) = (1060, vec![]);
+        for _ in 0..7 {
+            m.pause(None, now);
+            let until = m.paused(now).unwrap();
+            lengths.push(until - now);
+            now = until;
+        }
+        assert_eq!(lengths, [120, 240, 480, 960, 1920, 3600, 3600]);
+        // quiet for a while: a minute again
+        m.pause(None, now + PAUSE_AGAIN_SECS);
+        assert_eq!(
+            m.paused(now + PAUSE_AGAIN_SECS),
+            Some(now + PAUSE_AGAIN_SECS + 60)
+        );
+        // what GitHub gives is bounded too
+        let m = Memo::default();
+        m.pause(Some(1_000_000), 0);
+        assert_eq!(m.paused(0), Some(3600));
+    }
+
+    #[test]
+    fn github_is_not_asked_during_the_pause_it_asked_for() {
+        let gh = github(5000);
+        let memo = std::sync::Arc::new(Memo::default());
+        let api = Curl {
+            dir: PathBuf::new(),
+            until: None,
+            memo: Some(memo.clone()),
+        };
+        let path = "/repos/acme/a";
+        let refuse = |r| *gh.refuse.lock().unwrap_or_else(PoisonError::into_inner) = r;
+        let first = api.ask(&gh.at, TOKEN, "acme", path);
+        assert!(first.is_ok());
+        refuse(Some((
+            "403 Forbidden\r\nretry-after: 600",
+            "{\"message\": \"You have exceeded a secondary rate limit\"}",
+        )));
+        assert_eq!(api.ask(&gh.at, TOKEN, "acme", path), Err(ApiError::Pause));
+        let left = memo.paused(now_epoch()).unwrap() - now_epoch();
+        assert!((590..=600).contains(&left), "{left}");
+        // no request is made in the pause, for no owner, though thousands are left
+        refuse(None);
+        assert_eq!(api.ask(&gh.at, TOKEN, "acme", path), Err(ApiError::Pause));
+        assert_eq!(
+            api.ask(&gh.at, TOKEN, "other", "/repos/other/b"),
+            Err(ApiError::Pause)
+        );
+        assert_eq!(gh.saw(), (2, 0));
+        // over: asked again, and the answer kept from before is still good (304)
+        *memo.pause.lock().unwrap_or_else(PoisonError::into_inner) = Some((now_epoch(), 600));
+        assert_eq!(api.ask(&gh.at, TOKEN, "acme", path), first);
+        assert_eq!(gh.saw(), (3, 1));
+    }
+
+    #[test]
+    fn in_a_pause_the_last_answers_count_until_they_are_old() {
+        struct Pausing;
+        impl Api for Pausing {
+            fn get(&self, _: &str, _: &str) -> Result<serde_json::Value, ApiError> {
+                Err(ApiError::Pause)
+            }
+        }
+        let g = "runyard-runner@acme.paper".to_string();
+        let served = BTreeMap::from([(
+            g.clone(),
+            Served {
+                owner: "acme".into(),
+                repo: "paper".into(),
+                labels: BTreeSet::new(),
+            },
+        )]);
+        let need = Need {
+            queued: 2,
+            ..Need::default()
+        };
+        let before = State {
+            at: 1000,
+            groups: BTreeMap::from([(g.clone(), need.clone())]),
+            ..State::default()
+        };
+        let mut cache = GroupCache::default();
+        let mut st = look(&Pausing, &served, &mut cache, 1015, Some(&before));
+        st.paused_until = Some(1315);
+        assert_eq!(st.fresh(1080).unwrap()[&g], need);
+        assert!(!st.long_turns(1080) && !st.rate_limited());
+        let (line, problem) = summary(Some(&st), 1080, None);
+        assert!(
+            !problem && line.contains("GitHub asked for a pause"),
+            "{line}"
+        );
+        // too old to go by: longer turns, and what is waited for
+        assert!(st.fresh(1100).is_none() && st.long_turns(1100));
+        assert_eq!(
+            summary(Some(&st), 1100, None),
+            (
+                "by turns: an idle runner gives its seat up after 120 s; queued jobs unknown: GitHub asked for a pause (its secondary rate limit: too many requests in a short time) (GitHub is asked again in 215 s)".into(),
+                true
+            )
+        );
+        // well over, and no look since: that is runyard-scout's fault, not the pause's
+        assert!(!st.long_turns(1400));
+        assert!(summary(Some(&st), 1400, None).0.contains("running?"));
+        // no earlier answer: unknown at once, but the hour's requests are not used up
+        let mut st = look(&Pausing, &served, &mut cache, 1015, None);
+        st.paused_until = Some(1075);
+        assert!(st.fresh(1015).is_none() && st.long_turns(1015) && !st.rate_limited());
     }
 }
