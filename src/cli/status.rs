@@ -170,6 +170,11 @@ pub fn running_jobs(rows: &[Row]) -> Vec<String> {
 }
 
 pub const PAUSED: &str = "on standby";
+
+/// Is this service state as it should be: online, between two jobs, or stopped on purpose?
+fn well(service: &str) -> bool {
+    service.starts_with("active") || [BETWEEN_JOBS, PAUSED, "stopped for update"].contains(&service)
+}
 /// A runner whose processes are held by the cgroup freezer.
 pub const FROZEN: &str = "FROZEN";
 
@@ -354,9 +359,7 @@ fn fault(host: &Host, r: &Row, maint: &Maintenance) -> Result<Option<String>, St
         // an update that runs holds runners on purpose
         return Ok((!maint.live).then(|| format!("{name} frozen")));
     }
-    if r.service.starts_with("active")
-        || [BETWEEN_JOBS, PAUSED, "stopped for update"].contains(&r.service.as_str())
-    {
+    if well(&r.service) {
         return Ok(None);
     }
     if r.service.contains(REJECTED_BY_GITHUB) {
@@ -808,12 +811,10 @@ pub fn run(host: &Host, o: &Options) -> Result<i32, String> {
             }
         }
     }
-    let unhealthy = rows.iter().any(|r| {
-        !r.service.starts_with("active")
-            && r.service != "stopped for update"
-            && r.service != PAUSED
-            && !is_removed(&r.inst)
-    }) || maint.leftover();
+    let unhealthy = rows
+        .iter()
+        .any(|r| !well(&r.service) && !is_removed(&r.inst))
+        || maint.leftover();
     Ok(if unhealthy { 1 } else { 0 })
 }
 

@@ -15,6 +15,10 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - A job no longer sees what runyard keeps about the host: the seats (`/run/runyard-seats`), what runyard-scout found on GitHub, and the records of past jobs (`/var/lib/runyard`). That state names the jobs of every repository the host serves, and a runner's unit now keeps it out of sight. What the job hooks need to know about their own runner (its seat, a stop for lack of memory, the stuck jobs of its repository) root writes to `/run/runyard-job`, readable by that runner's group only. runyard-scout's files are now in `/run/runyard-scout/out`. `status` and `doctor` read as before.
 - Building runyard takes Rust 1.101 (`rust-toolchain.toml`). The prebuilt releases are not affected.
 
+### Fixed
+
+- `runyard status` ends with exit code 0 while a runner is between two jobs. It ended with 1, as if something were wrong.
+
 ## [0.23.1] - 2026-12-29
 
 ### Fixed
