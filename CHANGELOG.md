@@ -15,13 +15,21 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 - A job no longer sees what runyard keeps about the host: the seats (`/run/runyard-seats`), what runyard-scout found on GitHub, and the records of past jobs (`/var/lib/runyard`). That state names the jobs of every repository the host serves, and a runner's unit now keeps it out of sight. What the job hooks need to know about their own runner (its seat, a stop for lack of memory, the stuck jobs of its repository) root writes to `/run/runyard-job`, readable by that runner's group only. runyard-scout's files are now in `/run/runyard-scout/out`. `status` and `doctor` read as before.
 - Building runyard takes Rust 1.101 (`rust-toolchain.toml`). The prebuilt releases are not affected.
 
+## [0.23.1] - 2026-12-29
+
 ### Fixed
 
-- OS maintenance no longer records a reboot as failed when the runners are on standby after it. Right after a boot every runner waits for the job network to be checked, so the check after the reboot named them all as not running.
-- When GitHub refuses requests because too many came in a short time (its secondary rate limit), runyard waits as long as GitHub asks, or a minute and longer each time it is refused again. Before, it took the hour's requests as used up, and seats could go by turns for up to an hour. `status` and `doctor` say that GitHub asked for a pause.
-- One repository that GitHub does not tell of (deleted, renamed, or out of the read token's reach) no longer puts every repository's seats by turns. Only its own runners take turns, and queued jobs of the other repositories come first. GitHub is asked about it again every 10 minutes, no longer at every look. `status` and `doctor` name the repository and why.
-- `sync` with changes on more than one host shows each host's progress under that host's name. Before, it all came under the last host started, and one host's lines could read as another's.
-- The clock check against GitHub (before a runner registers or starts, in `doctor`, and in `runyard-clock` where NTP does not get through) takes the median of three answers of api.github.com instead of one. One answer can carry a Date a minute old: `runyard start` then refused a right clock as "64 s ahead of GitHub", and `runyard-clock` would have set the clock a minute back.
+- Seats: one repository that GitHub does not tell of (deleted, renamed, or out of the read token's reach) no longer puts every repository's seats by turns, only its own.
+- When GitHub refuses requests because too many came in a short time, runyard waits as long as GitHub asks, no longer up to an hour.
+- OS maintenance no longer records a reboot as failed when the runners are on standby after it.
+- The clock check against GitHub takes the median of three answers, so one old answer no longer refuses a right clock.
+- `sync` with changes on more than one host shows each host's progress under that host's name.
+
+### Known issues
+
+- Jobs GitHub cancels as "not acquired": re-run them.
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.23.0...v0.23.1
 
 ## [0.23.0] - 2026-12-20
 
