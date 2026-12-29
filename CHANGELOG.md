@@ -6,6 +6,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-29
+
 ### Fixed
 
 - Seats: one repository that GitHub does not tell of (deleted, renamed, or out of the read token's reach) no longer puts every repository's seats by turns, only its own.
@@ -17,6 +19,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Known issues
 
 - Jobs GitHub cancels as "not acquired": re-run them.
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.23.0...v0.23.1
 
 ## [0.23.0] - 2026-12-20
 
