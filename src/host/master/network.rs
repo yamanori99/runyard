@@ -693,7 +693,7 @@ fn check_in(p: &Paths, out: &mut dyn crate::host::Out) -> Result<(), String> {
         Ok(())
     } else if o.stdout.contains("NOT REACHED") {
         Err(format!(
-            "jobs in their own networks (job-network isolated) do not get out ({}): something on this host drops forwarded traffic (a firewall's forward policy, such as ufw's?), so no runner goes online",
+            "jobs in their own networks (job-network isolated) do not get out ({}): something on this host drops forwarded traffic (a firewall's forward policy, such as ufw's?), so no runner goes online; let the traffic of the bridge ry0 through, or set job-network to shared for this host",
             said(&o)
         ))
     } else {

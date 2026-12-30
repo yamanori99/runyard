@@ -203,11 +203,11 @@ pub const KEYS: &[Key] = &[
     Key {
         name: "job-network",
         var: "RUNYARD_JOB_NETWORK",
-        default: "shared",
+        default: "isolated",
         min: 0,
         max: 0,
         kind: Kind::JobNetwork,
-        about: "shared: jobs use the host's network stack (localhost is the host's), within the access lists; isolated: each runner has a network of its own, out to the internet through NAT only, and its localhost is its own (experimental)",
+        about: "isolated: each runner has a network of its own, out to the internet through NAT only, and its localhost is its own; shared: jobs use the host's network stack (localhost is the host's), within the access lists",
     },
     Key {
         name: "deny-networks",

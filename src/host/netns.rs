@@ -1,4 +1,4 @@
-//! A network of its own for each runner (setting `job-network = isolated`, experimental).
+//! A network of its own for each runner (setting `job-network = isolated`, the default).
 //!
 //! With the setting, each runner unit runs in a network namespace of its own: its 127.0.0.1 is
 //! its own (a test's own server is reached as before, the host's services are not), and it goes
@@ -113,7 +113,8 @@ pub fn dir() -> PathBuf {
 
 /// Is the setting job-network isolated?
 pub fn isolated(conf: &sys::Conf) -> bool {
-    conf.values.get("RUNYARD_JOB_NETWORK").map(String::as_str) == Some("isolated")
+    crate::config::key("job-network")
+        .is_ok_and(|k| crate::config::effective(conf, k).0 == "isolated")
 }
 
 pub fn name(key: &str) -> String {
@@ -694,6 +695,14 @@ pub fn parse_refused(json: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_has_a_network_of_its_own_unless_the_host_says_shared() {
+        let of = |text: &str| isolated(&sys::Conf::parse(text));
+        assert!(of(""));
+        assert!(of("RUNYARD_JOB_NETWORK=isolated\n"));
+        assert!(!of("RUNYARD_JOB_NETWORK=shared\n"));
+    }
 
     #[test]
     fn the_runners_range_must_not_be_one_the_host_uses_or_reaches() {
