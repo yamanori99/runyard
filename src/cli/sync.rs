@@ -1524,6 +1524,30 @@ fn read_state(host: &str) -> Result<HostState, String> {
     Ok(parse_state(&text))
 }
 
+/// "42 s", "3 min 5 s".
+fn minutes(secs: u64) -> String {
+    match secs / 60 {
+        0 => format!("{secs} s"),
+        m => format!("{m} min {} s", secs % 60),
+    }
+}
+
+/// The state of each host, read from all of them at the same time.
+fn read_states(hosts: &[&HostSpec]) -> Vec<Result<HostState, String>> {
+    std::thread::scope(|s| {
+        let each: Vec<_> = hosts
+            .iter()
+            .map(|h| s.spawn(|| read_state(&h.name)))
+            .collect();
+        each.into_iter()
+            .map(|t| {
+                t.join()
+                    .unwrap_or_else(|_| Err("internal error while reading its state".into()))
+            })
+            .collect()
+    })
+}
+
 fn gh_out(args: &[&str]) -> Result<String, String> {
     let o = Captured::gh(args).output()?;
     if o.status.success() {
@@ -2013,8 +2037,12 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     };
     // what GitHub has of each repository's runners, asked once for every host
     let mut on_github: BTreeMap<String, Result<BTreeSet<String>, String>> = BTreeMap::new();
-    for h in chosen(&fleet, o) {
-        match read_state(&h.name) {
+    let hosts = chosen(&fleet, o);
+    let clock = std::time::Instant::now();
+    let states = read_states(&hosts);
+    let mut took = vec![("reading the hosts", clock.elapsed())];
+    for (h, state) in hosts.into_iter().zip(states) {
+        match state {
             Ok(mut state) => {
                 let mut unknown = vec![];
                 state.gone = gone_on_github(&fleet, h, &state, &mut on_github, &mut unknown);
@@ -2055,15 +2083,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     // not be named like one of them. One that cannot be reached is said, and not compared.
     let mut others: Vec<(&str, HostState)> = vec![];
     if o.only_host.is_some() {
-        for h in fleet
+        let rest: Vec<&HostSpec> = fleet
             .hosts
             .iter()
             .filter(|h| !live.iter().any(|l| l.spec.name == h.name))
-        {
-            if unreached.contains(&h.name) {
-                continue;
-            }
-            match read_state(&h.name) {
+            .filter(|h| !unreached.contains(&h.name))
+            .collect();
+        let states = read_states(&rest);
+        for (h, state) in rest.into_iter().zip(states) {
+            match state {
                 Ok(st) => others.push((h.name.as_str(), st)),
                 Err(e) => rp.warn(&format!(
                     "{}: {e}; its machine name could not be compared with this host's",
@@ -2470,7 +2498,9 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         todo.push((l, forget));
     }
     if !todo.is_empty() {
+        let clock = std::time::Instant::now();
         let ready = make_ready(&fleet, &todo, o.wait_timeout, &mut rp);
+        took.push(("making them ready", clock.elapsed()));
         let said = start_with_passwords(&todo, &ready, &sudo);
         for (((l, _), ready), said) in todo.iter().zip(ready).zip(said) {
             rp.heading(&l.spec.name, None);
@@ -2489,6 +2519,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             }
         }
     }
+    let clock = std::time::Instant::now();
     for l in &started {
         // each host was started under its heading, and others may have been started since:
         // its output follows under its own heading again
@@ -2523,6 +2554,15 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             Outcome::Failed,
             "not reached; nothing was changed there".into(),
         ));
+    }
+    if !started.is_empty() {
+        took.push(("the changes on the hosts", clock.elapsed()));
+        let each: Vec<String> = took
+            .iter()
+            .map(|(what, d)| format!("{what} {}", minutes(d.as_secs())))
+            .collect();
+        rp.raw(b"\n");
+        rp.aside(&format!("time: {}", each.join(", ")));
     }
     // One line a host, then the verdict; for one host, the verdict alone.
     let only = (results.len() == 1 && code == 0)
