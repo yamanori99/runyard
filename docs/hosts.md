@@ -11,7 +11,7 @@ runyard stops and removes only its own units, users, files and processes. But it
 - **Memory.** The jobs together may use the host's memory less the reserve described [below](#seats-and-resources). What else runs has the reserve, less 512 MiB that runyard's own services keep. Another program that needs more makes the kernel reclaim memory from everything. When memory runs out, the kernel may end that program rather than a job.
 - **Reboots.** OS maintenance waits for running jobs. It does not wait for people who are logged in, or for programs of their own. When an update needs a reboot, the host reboots in its window.
 - **The host's settings.** Each update of runyard sets the time zone and the hardware clock to UTC, and gives the root file system the free space of its LVM volume group. Each day, apt's cache is cleared. The journal is left to journald's own limits.
-- **The network.** With `job-network = isolated`, the host forwards its runners' traffic. On a host that did not forward before, it forwards nothing else, apart from Docker's networks.
+- **The network.** With `job-network = isolated` (the default), the host forwards its runners' traffic. On a host that did not forward before, it forwards nothing else, apart from Docker's networks.
 
 ## Setting up a host
 
@@ -144,11 +144,12 @@ Jobs see neither the system bus nor Avahi's socket.
 
 `job-network` decides where a job's localhost is:
 
-- `shared` (the default): jobs use the host's network stack, within the lists above. `127.0.0.1` is the host's.
-- `isolated` (experimental): each runner has a network namespace of its own, out to the internet through NAT only.
+- `isolated` (the default): each runner has a network namespace of its own, out to the internet through NAT only.
   - A job's `127.0.0.1` is its own, so services it starts are reachable and the host's are not.
   - Names resolve through the host's resolver.
   - A connection to a denied range fails at once, and the job's log names it.
+  - The runners' addresses are in the `/24` of their gateway, `10.237.0.1`. On a host that uses or reaches that range, or whose firewall drops forwarded traffic, no runner goes online, and `doctor` says why.
+- `shared`: jobs use the host's network stack, within the lists above. `127.0.0.1` is the host's.
 
 ## Between jobs
 

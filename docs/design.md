@@ -28,7 +28,7 @@ A runner on standby for 7 days gets a seat for a while, since GitHub removes a r
 
 **What a job gets.** Each job keeps a share of the memory budget and may use more while others do not need it. runyard-master slows and, as a last step, stops the job furthest over its share. The host keeps memory for itself outside the jobs' budget. CPU and disk I/O are shared by weight, and new seats wait while CPU pressure stays high. Thread defaults follow the share. The job runs in its own cgroup, apart from the runner's listener.
 
-Jobs reach the internet but not the LAN. systemd's IP lists keep them off it, and a test unit checks the lists before any runner goes online (fail closed). With `job-network = isolated` (experimental), each runner also has a network namespace of its own behind NAT, so its localhost is its own (`src/host/netns.rs`).
+Jobs reach the internet but not the LAN. systemd's IP lists keep them off it, and a test unit checks the lists before any runner goes online (fail closed). With `job-network = isolated` (the default), each runner also has a network namespace of its own behind NAT, so its localhost is its own (`src/host/netns.rs`).
 
 **The runners' version.** Runners are registered with `--disableupdate` and started with `--once`, one job per start. runyard installs new actions/runner versions itself, one runner first as a canary.
 

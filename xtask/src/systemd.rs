@@ -516,7 +516,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let id = must("cd /root && ./runyard host release stage 0000000 | tail -1")?;
     let id = id.trim().rsplit(' ').next().unwrap_or("").to_string();
     must(
-        "mkdir -p /etc/runyard/instances && printf 'RUNYARD_MAX_CONCURRENT_JOBS=2\\nRUNYARD_ROOT=/srv/runyard\\nRUNYARD_MIN_FREE_GIB=1\\n' > /etc/runyard/runyard.conf",
+        "mkdir -p /etc/runyard/instances && printf 'RUNYARD_MAX_CONCURRENT_JOBS=2\\nRUNYARD_JOB_NETWORK=shared\\nRUNYARD_ROOT=/srv/runyard\\nRUNYARD_MIN_FREE_GIB=1\\n' > /etc/runyard/runyard.conf",
     )?;
     let mut units = vec![];
     for (g, repo, n) in GROUPS {
@@ -578,7 +578,7 @@ fn scenario(bin: &Path, port: u16, mock: &Arc<Mutex<Mock>>) -> R<Check> {
     let after = must("cat /etc/runyard/runyard.conf")?;
     if !ok
         || !out.contains("rc=3")
-        || !out.contains("line 4: RUNYARD_FOLLOW = nightly")
+        || !out.contains("line 5: RUNYARD_FOLLOW = nightly")
         || !after.contains("RUNYARD_FOLLOW=nightly")
     {
         return Err(format!(
@@ -2332,7 +2332,7 @@ fn prebuilt(c: &mut Check, root: &Path) -> R<()> {
     Ok(())
 }
 
-/// What a job inside its own network sees (job-network = isolated), written by the stand-in
+/// What a job inside its own network sees (job-network = isolated, the default), written by the stand-in
 /// listener to isolated.txt: the host's localhost services and the gateway's other ports are out
 /// of reach, the job's own localhost server and DNS through the gateway work, and a denied
 /// address is refused at once (not left to time out).
@@ -2370,8 +2370,9 @@ fn isolated(c: &mut Check, unit: &str, rd: &str) -> R<()> {
     ))?;
     // as on a host that did not forward before runyard (a container may forward already)
     must("rm -f /var/lib/runyard/netns-router && sysctl -q -w net.ipv4.ip_forward=0")?;
+    // the setting is not named: isolated is the default
     must(
-        "runyard config set job-network isolated >/dev/null && RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check",
+        "sed -i '/^RUNYARD_JOB_NETWORK=/d' /etc/runyard/runyard.conf && runyard config list | grep -q '^job-network  *isolated  *(default)' && RUNYARD_TESTING=1 RUNYARD_NETCHECK_CONNECT=none /root/runyard host network-check",
     )?;
     must(&format!(
         "rm -f {rd}/_diag/probe.txt {rd}/_diag/isolated.txt && systemctl restart {unit}"
