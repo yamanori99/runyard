@@ -2965,6 +2965,30 @@ fn sudo_asks(calls: &str) -> Vec<&str> {
 }
 
 #[test]
+fn the_hosts_are_read_at_the_same_time() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-read-at-once");
+    let ssh = f.dir.join("bin/ssh");
+    // each host answers only once the other one was asked too
+    let text = fs::read_to_string(&ssh).unwrap().replace(
+        r#"*RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;"#,
+        r#"*RUNYARD-VERSION*)
+    : > "$FAKE_DIR/asked-$h"
+    n=0
+    until [ -e "$FAKE_DIR/asked-a" ] && [ -e "$FAKE_DIR/asked-b" ]; do
+      n=$((n + 1)); [ $n -lt 200 ] || exit 1; sleep 0.1
+    done
+    cat "$FAKE_DIR/state" ;;"#,
+    );
+    assert!(text.contains("asked-a"));
+    fs::write(&ssh, text).unwrap();
+    // no --yes and no terminal: the plan only
+    let (_, out, err) = f.run_dev(&["sync", "--file", &file]);
+    assert!(!out.contains("skipped"), "{out}{err}");
+    let (a, b) = (out.find("\nhost-a"), out.find("\nhost-b"));
+    assert!(a.is_some() && a < b, "in the file's order: {out}{err}");
+}
+
+#[test]
 fn every_host_is_made_ready_before_the_first_sudo_password() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-ready-first");
     let (code, out, err) = f.run_dev(&["sync", "--file", &file, "--yes"]);
@@ -3097,6 +3121,7 @@ fn a_password_that_every_host_takes_is_asked_once_before_anything_is_made_ready(
     let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
     assert!(status.success(), "{out}");
     assert!(out.contains("nothing more is asked"), "{out}");
+    assert!(out.contains("time: reading the hosts "), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     // tried on each before a token or a build goes anywhere, and no start asks for one itself
     let tried: Vec<usize> = calls
