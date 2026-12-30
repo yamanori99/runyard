@@ -148,7 +148,7 @@ Jobs see neither the system bus nor Avahi's socket.
   - A job's `127.0.0.1` is its own, so services it starts are reachable and the host's are not.
   - Names resolve through the host's resolver.
   - A connection to a denied range fails at once, and the job's log names it.
-  - The runners' addresses are in `10.237.0.0/24`. On a host that uses or reaches that range, or whose firewall drops forwarded traffic, no runner goes online, and `doctor` says why.
+  - The runners' addresses are in the `/24` of their gateway, `10.237.0.1`. On a host that uses or reaches that range, or whose firewall drops forwarded traffic, no runner goes online, and `doctor` says why.
 - `shared`: jobs use the host's network stack, within the lists above. `127.0.0.1` is the host's.
 
 ## Between jobs
