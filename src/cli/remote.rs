@@ -437,25 +437,22 @@ pub fn fetch(
     Err(format!("could not create {SRC} on {host}"))
 }
 
-/// Download the hosts' archive of `build` here, check it (SHA-256 and build provenance,
-/// crate::dist), and put it with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
-/// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
-/// installs it.
-/// It says one line, the build by `name` (each check with --verbose).
-pub fn deliver(
-    host: &str,
+/// The hosts' archive of `build`, downloaded here and checked (SHA-256 and build provenance,
+/// crate::dist), and what each check said.
+pub fn fetch_for_hosts(
     build: &crate::builds::Build,
-    name: &str,
-    rp: &mut crate::report::Report,
-) -> Result<(), String> {
+) -> Result<(crate::builds::Fetched, Vec<String>), String> {
     let checks = std::cell::RefCell::new(Vec::<String>::new());
     let f = crate::builds::fetch_build(build, crate::builds::HOST_TARGET, &|s| {
         checks.borrow_mut().push(s.to_string())
-    })
-    .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
-    for c in checks.take() {
-        rp.detail(&c);
-    }
+    })?;
+    Ok((f, checks.take()))
+}
+
+/// Put a checked archive with SHA256SUMS and what it is (vX.Y.Z or dev@<commit>) into
+/// ~/.runyard-incoming of the admin user on the host, where install-cli.sh checks it again and
+/// installs it. It writes nothing here, so several hosts can be sent to at the same time.
+pub fn copy_to_host(host: &str, f: &crate::builds::Fetched) -> Result<(), String> {
     let dir = "\"$HOME/.runyard-incoming\"";
     let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
         let o = Captured::ssh(
@@ -484,16 +481,37 @@ pub fn deliver(
     };
     put(&f.archive, &read(f.dir.join(&f.archive))?)?;
     put("SHA256SUMS", &read(f.dir.join("SHA256SUMS"))?)?;
-    put("tag", format!("{}\n", build.token()).as_bytes())?;
-    rp.detail(&format!("{} copied to {host}", f.archive));
-    rp.ok(&format!(
+    put("tag", format!("{}\n", f.build.token()).as_bytes())
+}
+
+/// What is said of a build, by `name`, that was checked here and copied to a host.
+pub fn copied(name: &str) -> String {
+    format!(
         "{name} checked ({}) and copied",
         if crate::builds::checks_provenance() {
             "SHA-256, provenance"
         } else {
             "SHA-256"
         }
-    ));
+    )
+}
+
+/// `fetch_for_hosts` and `copy_to_host` for one host. It says one line, the build by `name`
+/// (each check with --verbose).
+fn deliver(
+    host: &str,
+    build: &crate::builds::Build,
+    name: &str,
+    rp: &mut crate::report::Report,
+) -> Result<(), String> {
+    let (f, checks) =
+        fetch_for_hosts(build).map_err(|e| format!("{e}; nothing was changed on {host}"))?;
+    for c in checks {
+        rp.detail(&c);
+    }
+    copy_to_host(host, &f)?;
+    rp.detail(&format!("{} copied to {host}", f.archive));
+    rp.ok(&copied(name));
     // the host's own output follows
     rp.flush();
     Ok(())

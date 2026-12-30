@@ -699,10 +699,10 @@ extern "C" fn on_ctrl_c(_: libc::c_int) {
 }
 
 /// Ctrl-C ends a wait instead of the program, until this is dropped.
-struct CtrlC;
+pub struct CtrlC;
 
 impl CtrlC {
-    fn catch() -> CtrlC {
+    pub fn catch() -> CtrlC {
         CAUGHT.store(false, std::sync::atomic::Ordering::SeqCst);
         // SAFETY: the handler only stores into an atomic, which is async-signal-safe.
         unsafe {
@@ -710,7 +710,7 @@ impl CtrlC {
         }
         CtrlC
     }
-    fn caught() -> bool {
+    pub fn caught() -> bool {
         CAUGHT.load(std::sync::atomic::Ordering::SeqCst)
     }
 }

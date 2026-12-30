@@ -2380,8 +2380,11 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         }
     }
 
-    // Start a job on every host first, then show them: closing the view stops nothing.
+    // What each host needs is made ready first, on all of them at the same time. Then a job is
+    // started on every host, so that the sudo passwords are asked right after one another, and
+    // then the jobs are shown: closing the view stops nothing.
     let mut started = vec![];
+    let mut todo: Vec<(&Live, Vec<String>)> = vec![];
     // the host whose heading came last: what follows it is read as that host's
     let mut last_heading: Option<&str> = None;
     let mut results: Vec<(String, Outcome, String)> = vec![];
@@ -2432,17 +2435,37 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             ));
             continue;
         }
-        rp.heading(&l.spec.name, None);
-        last_heading = Some(&l.spec.name);
-        match start_host(&fleet, l, &forget, o.wait_timeout, &mut rp) {
-            Ok(true) => started.push(l),
-            Ok(false) => {
-                let (how, text) = made(l, l.plan.steps.len());
-                results.push((l.spec.name.clone(), how, text));
+        todo.push((l, forget));
+    }
+    let mut sent = Builds::default();
+    while !todo.is_empty() {
+        let ready = make_ready(&fleet, &todo, o.wait_timeout, &mut sent, &mut rp);
+        let mut unanswered = vec![];
+        for ((l, forget), ready) in todo.into_iter().zip(ready) {
+            rp.heading(&l.spec.name, None);
+            last_heading = Some(&l.spec.name);
+            match ready.and_then(|r| start_host(l, r, &mut rp)) {
+                Ok(Start::Follow) => started.push(l),
+                Ok(Start::Finished) => {
+                    let (how, text) = made(l, l.plan.steps.len());
+                    results.push((l.spec.name.clone(), how, text));
+                }
+                Ok(Start::NoSudo) => unanswered.push((l, forget)),
+                // said once, with the other hosts' results below
+                Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
             }
-            // said once, with the other hosts' results below
-            Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
         }
+        todo = unanswered;
+        if todo.is_empty() || !ask_sudo_again(&todo, &mut rp)? {
+            break;
+        }
+    }
+    for (l, _) in todo {
+        results.push((
+            l.spec.name.clone(),
+            Outcome::Failed,
+            "sudo did not let the sync start there (see above); nothing was changed".into(),
+        ));
     }
     for l in &started {
         // each host was started under its heading, and others may have been started since:
@@ -2770,15 +2793,143 @@ fn runs(says: &str, b: &Build) -> bool {
     }
 }
 
-/// Start the sync on one host. Ok says whether a step is left to follow after the update: an
-/// update alone (by bootstrap, which showed its output) leaves none.
-fn start_host(
+/// The builds this sync sends to hosts, each downloaded and checked once.
+#[derive(Default)]
+struct Builds(Vec<(Build, Result<crate::builds::Fetched, String>)>);
+
+impl Builds {
+    fn get(&self, b: &Build) -> Result<&crate::builds::Fetched, String> {
+        match self.0.iter().find(|(x, _)| x == b) {
+            Some((_, Ok(f))) => Ok(f),
+            Some((_, Err(e))) => Err(e.clone()),
+            None => Err("internal: the build was not downloaded".into()),
+        }
+    }
+}
+
+/// All a host needs before its sync can start, which asks for the sudo password. The files on
+/// the host are deleted when this is dropped.
+struct Ready {
+    _files: Vec<TokenFile>,
+    /// The job's file on the host. `sync-start` deletes it first of all, so while it is there,
+    /// sudo has not run it.
+    job: String,
+    how: How,
+    /// The build that was copied to it, by name.
+    copied: Option<String>,
+    /// A step is left to follow after the start.
+    rest: bool,
+}
+
+/// How a sync is started on a host.
+enum How {
+    /// With this command, under one sudo.
+    Command(String),
+    /// By bootstrap, which brings a host of before `host install` to this build first.
+    Bootstrap(Build),
+}
+
+/// How a start on a host ended.
+enum Start {
+    /// It runs; follow it.
+    Follow,
+    /// Nothing is left to follow: an update alone, by bootstrap, which showed its output.
+    Finished,
+    /// sudo did not run it (no password in time, or not the right one); nothing was changed.
+    NoSudo,
+}
+
+/// Make every host of `todo` ready at the same time, in its order: tokens from GitHub, the build
+/// and the job, all without sudo. Ctrl-C ends it, and what was put on the hosts is deleted.
+fn make_ready(
+    fleet: &Fleet,
+    todo: &[(&Live, Vec<String>)],
+    wait_timeout: u64,
+    builds: &mut Builds,
+    rp: &mut Report,
+) -> Vec<Result<Ready, String>> {
+    use crate::builds::CtrlC;
+    if todo.len() > 1 {
+        rp.heading("prepare", None);
+        rp.aside(&format!(
+            "{} at the same time; then sudo asks for the password on each, one right after another",
+            count(todo.len(), "host", "hosts")
+        ));
+        rp.flush();
+    }
+    let _guard = CtrlC::catch();
+    for (l, _) in todo.iter().filter(|(l, _)| l.state.can_install) {
+        for s in &l.plan.steps {
+            if let Step::Update { to, .. } = s
+                && !builds.0.iter().any(|(b, _)| b == to)
+            {
+                let got = remote::fetch_for_hosts(to).map(|(f, checks)| {
+                    for c in checks {
+                        rp.detail(&c);
+                    }
+                    f
+                });
+                builds.0.push((to.clone(), got));
+            }
+        }
+    }
+    rp.flush();
+    let builds = &*builds;
+    let mut ready: Vec<Result<Ready, String>> = std::thread::scope(|s| {
+        let made: Vec<_> = todo
+            .iter()
+            .map(|(l, forget)| {
+                s.spawn(move || make_host_ready(fleet, l, forget, wait_timeout, builds))
+            })
+            .collect();
+        made.into_iter()
+            .map(|t| {
+                t.join()
+                    .unwrap_or_else(|_| Err("internal error while preparing it".into()))
+            })
+            .collect()
+    });
+    if CtrlC::caught() {
+        for r in &mut ready {
+            *r = Err(
+                "stopped (Ctrl-C) before its sync was started; nothing was changed there".into(),
+            );
+        }
+    }
+    ready
+}
+
+/// Rings the terminal's bell: an answer is needed.
+fn bell(rp: &mut Report) {
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        rp.raw(b"\x07");
+    }
+}
+
+/// sudo did not start the sync on the hosts of `todo`: whether to ask for their passwords again.
+/// The question waits as long as it takes. Without a terminal the answer is no.
+fn ask_sudo_again(todo: &[(&Live, Vec<String>)], rp: &mut Report) -> Result<bool, String> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(false);
+    }
+    let names: Vec<&str> = todo.iter().map(|(l, _)| l.spec.name.as_str()).collect();
+    rp.flush();
+    rp.raw(b"\n");
+    bell(rp);
+    crate::cli::admin::confirm(&format!(
+        "sudo did not let the sync start on {}. Ask for the password again?",
+        names.join(", ")
+    ))
+}
+
+fn make_host_ready(
     fleet: &Fleet,
     l: &Live,
     forget: &[String],
     wait_timeout: u64,
-    rp: &mut Report,
-) -> Result<bool, String> {
+    builds: &Builds,
+) -> Result<Ready, String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
     let mut files: Vec<TokenFile> = vec![];
@@ -2859,8 +3010,13 @@ fn start_host(
     // a host whose sync can install it starts at once and drains in its own time: the next
     // host's sudo password is asked now, not after this host's running jobs have ended
     let mut in_job = String::new();
+    let mut copied = None;
     if let Some((to, name, down)) = update.filter(|_| l.state.can_install) {
-        remote::deliver(host, to, name, rp)?;
+        let f = builds
+            .get(to)
+            .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
+        remote::copy_to_host(host, f)?;
+        copied = Some(name.clone());
         if l.state.sync_install {
             in_job = format!(
                 " --install {} --from \"$HOME/.runyard-incoming\"{}",
@@ -2892,62 +3048,96 @@ fn start_host(
     let text = serde_json::to_string(&job).map_err(|e| e.to_string())?;
     let path = remote::upload_private(host, &text)?;
     files.push(TokenFile::new(host, path.clone()));
-    if let Some((to, _, _)) = update.filter(|_| !l.state.can_install) {
-        // A host before `host install` is updated the way it was (bootstrap); the rest of the
-        // sync runs right after it under the same sudo (the updated program starts it).
-        let code = remote::prepare(
-            host,
-            &remote::Prepare {
-                title: "update",
-                repo_url: format!("https://github.com/{}.git", crate::builds::repo()),
-                verbose: false,
-                force: false,
-                drain_timeout: None,
-                skip_if_current: true,
-                build: to.clone(),
-                then: Some(format!(
-                    "runyard host sync-start {} --no-follow",
-                    sh_quote(&path)
-                )),
-            },
-        )?;
-        drop(files);
-        return match code {
-            0 => Ok(rest),
-            INSTALL_FAILED => Err(format!(
-                "the update of {host} failed (see above); nothing else was changed there"
-            )),
-            _ => Err("the sync could not be started there (see above)".into()),
-        };
-    }
-    let start = format!(
-        "{} host sync-start {} --no-follow{in_job}",
-        l.state.program(),
-        sh_quote(&path)
-    );
-    // One sudo for both, so the password is asked once.
-    let cmd = if install.is_empty() {
-        format!("sudo {start}")
+    let how = if let Some((to, _, _)) = update.filter(|_| !l.state.can_install) {
+        How::Bootstrap(to.clone())
     } else {
-        format!("sudo sh -c \"{install}{start}\"")
+        let start = format!(
+            "{} host sync-start {} --no-follow{in_job}",
+            l.state.program(),
+            sh_quote(&path)
+        );
+        // One sudo for both, so the password is asked once.
+        How::Command(if install.is_empty() {
+            format!("sudo {start}")
+        } else {
+            format!("sudo sh -c \"{install}{start}\"")
+        })
     };
+    Ok(Ready {
+        _files: files,
+        job: path,
+        how,
+        copied,
+        rest,
+    })
+}
+
+/// The job's file is still on the host: `sync-start`, which deletes it before anything else,
+/// did not run. No answer counts as not there, so nothing is started twice.
+fn job_is_there(host: &str, job: &str) -> bool {
+    Captured::ssh(host, &format!("test -f {}", sh_quote(job))).is_ok_and(|c| c.succeeds())
+}
+
+/// Start the sync on one host that was made ready.
+fn start_host(l: &Live, ready: Ready, rp: &mut Report) -> Result<Start, String> {
+    let host = &l.spec.name;
+    let ended = if ready.rest {
+        Start::Follow
+    } else {
+        Start::Finished
+    };
+    let cmd = match &ready.how {
+        How::Command(c) => c,
+        How::Bootstrap(to) => {
+            // A host before `host install` is updated the way it was (bootstrap); the rest of
+            // the sync runs right after it under the same sudo (the updated program starts it).
+            bell(rp);
+            let code = remote::prepare(
+                host,
+                &remote::Prepare {
+                    title: "update",
+                    repo_url: format!("https://github.com/{}.git", crate::builds::repo()),
+                    verbose: false,
+                    force: false,
+                    drain_timeout: None,
+                    skip_if_current: true,
+                    build: to.clone(),
+                    then: Some(format!(
+                        "runyard host sync-start {} --no-follow",
+                        sh_quote(&ready.job)
+                    )),
+                },
+            )?;
+            return match code {
+                0 => Ok(ended),
+                INSTALL_FAILED => Err(format!(
+                    "the update of {host} failed (see above); nothing else was changed there"
+                )),
+                _ => Err("the sync could not be started there (see above)".into()),
+            };
+        }
+    };
+    if let Some(name) = &ready.copied {
+        rp.ok(&remote::copied(name));
+    }
+    rp.flush();
+    bell(rp);
     // laid out here when the host says it as events; a sudo prompt comes through as it is
-    let status = if l.state.events && (install.is_empty() || l.state.install_events) {
+    let status = if l.state.events && (!cmd.contains(" host install ") || l.state.install_events) {
         let mut relay = crate::report::Relay::over_ssh();
-        let st = Interactive::ssh(host, &cmd).each_piece(|b| relay.feed(rp, b))?;
+        let st = Interactive::ssh(host, cmd).each_piece(|b| relay.feed(rp, b))?;
         relay.end(rp);
         st
     } else {
-        rp.flush();
-        Interactive::ssh(host, &cmd).status()?
+        Interactive::ssh(host, cmd).status()?
     };
-    drop(files);
     match status.code() {
         // `host install --detach` showed the install and the update to their end
-        Some(0) => Ok(rest),
+        Some(0) => Ok(ended),
         Some(INSTALL_FAILED) => Err(format!(
             "runyard was not installed on {host} (see above); nothing else was changed there"
         )),
+        _ if job_is_there(host, &ready.job) => Ok(Start::NoSudo),
         _ => Err("the sync could not be started there (see above); nothing was changed".into()),
     }
 }
