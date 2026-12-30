@@ -32,6 +32,8 @@ pub enum Kind {
     Days,
     /// auto, or minutes.
     Offset,
+    /// auto, or k/N (host/master/demand.rs, Share).
+    Share,
     /// Comma-separated runner labels.
     Labels,
     /// auto, off, or a size like 6G.
@@ -290,6 +292,15 @@ pub const KEYS: &[Key] = &[
         kind: Kind::Offset,
         about: "this host's start in the window, minutes (auto: a host named like node-alpha, node-beta, ... starts 0, 20, ... minutes in; another name gets a fixed value from the name)",
     },
+    Key {
+        name: "github-share",
+        var: "RUNYARD_GITHUB_SHARE",
+        default: "auto",
+        min: 0,
+        max: 0,
+        kind: Kind::Share,
+        about: "this host's place among the hosts that share GitHub's request limit, k/N: it plans with an Nth of what is left (a quarter at most) and looks at its own times (sync writes it; auto: a quarter, at no fixed times)",
+    },
 ];
 
 /// Labels: comma-separated [A-Za-z0-9_.-], at least one.
@@ -543,6 +554,17 @@ pub fn check(k: &Key, value: &str) -> Result<String, String> {
                 }
             })
             .map_err(|e| format!("{}: {e}", k.name)),
+        Kind::Share => {
+            if v == "auto" || crate::host::master::demand::Share::parse(v).is_some() {
+                Ok(v.to_string())
+            } else {
+                Err(format!(
+                    "{} must be auto or k/N, with k from 1 to N and N up to {}, not '{value}'",
+                    k.name,
+                    crate::host::master::demand::MOST_HOSTS
+                ))
+            }
+        }
         Kind::Offset => {
             if v == "auto" || v.parse::<u32>().is_ok_and(|m| m < 1440) {
                 Ok(v.to_string())

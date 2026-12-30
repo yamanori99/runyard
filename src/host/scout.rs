@@ -17,6 +17,7 @@
 use crate::host::master::{self, demand, seats};
 use crate::host::observe::look;
 use crate::host::{Out, Paths};
+use crate::seat_limit;
 use crate::sys;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -67,6 +68,8 @@ pub fn settle_place() -> Result<(), String> {
 #[derive(Default)]
 pub struct Scout {
     next_look: f64,
+    /// When GitHub was last asked (uptime).
+    last_look: Option<f64>,
     demand: Option<demand::State>,
     /// The repositories of organizations' runner groups.
     groups: demand::GroupCache,
@@ -156,7 +159,7 @@ fn stuck_jobs(t: &mut Scout, out: &mut dyn Out) {
 }
 
 /// Ask GitHub for the demand when it is time (every RUNYARD_DEMAND_POLL s, 15, and less often
-/// while the rate limit runs low, demand::paced; after the rate limit is used up, when GitHub
+/// while the rate limit runs low, demand::paced, or while every seat has a job, all_busy; after the rate limit is used up, when GitHub
 /// counts again; after a pause GitHub asked for; after another error, after a minute). Not while an update or OS maintenance
 /// runs.
 fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
@@ -165,8 +168,16 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     if now < t.next_look {
         return;
     }
-    let poll = crate::host::secs_or("RUNYARD_DEMAND_POLL", 15.0);
     let conf = sys::Conf::parse(&fs::read_to_string(&p.conf).unwrap_or_default());
+    // every seat has a job: asked less often, and at once when one ends
+    if t.last_look.is_some_and(|l| now < l + demand::FULL_SECS)
+        && all_busy(seat_limit::limit(&conf).ok(), busy_units().map(|b| b.len()))
+    {
+        return;
+    }
+    t.last_look = Some(now);
+    let poll = crate::host::secs_or("RUNYARD_DEMAND_POLL", 15.0);
+    let share = demand::Share::of(&conf);
     let served = demand::served(&p.records, &conf);
     let api = demand::Curl {
         dir: demand::token_source(),
@@ -248,11 +259,16 @@ fn refresh_demand(p: &Paths, t: &mut Scout, out: &mut dyn Out) {
     t.next_look = now
         + match st.fallback.as_deref() {
             // slower while the rate limit runs low (the answers of this look that counted)
-            None => demand::paced(
-                demand::interval(poll, demand::repos_asked(&served, &t.groups)),
-                t.memo.counted(),
-                st.rate,
-                epoch,
+            None => demand::next_in(
+                share,
+                demand::paced(
+                    demand::interval(poll, demand::repos_asked(&served, &t.groups)),
+                    t.memo.counted(),
+                    st.rate,
+                    share,
+                    epoch,
+                ),
+                epoch as f64,
             ),
             Some(_) if limited => demand::after_limit(st.rate, epoch),
             Some(_) => poll.max(60.0),
@@ -392,6 +408,11 @@ fn identify(t: &mut Scout, u: &str, out: &mut dyn Out) {
     }
 }
 
+/// Every seat has a job. Not said without a limit on the seats (0) or while either is not known.
+fn all_busy(limit: Option<u32>, busy: Option<usize>) -> bool {
+    matches!((limit, busy), (Some(l), Some(b)) if l > 0 && b >= l as usize)
+}
+
 /// The runner units with a job, as runyard-observe's last look saw them; None without a fresh
 /// look. runyard-scout runs as a user of its own with the runners' processes, journals and homes
 /// hidden from it (runyard-scout.service), so it cannot tell by itself.
@@ -441,4 +462,20 @@ pub fn main(once: bool) -> i32 {
 
 fn alive() {
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Watchdog]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::all_busy;
+
+    #[test]
+    fn every_seat_has_a_job_only_when_that_is_known() {
+        assert!(all_busy(Some(4), Some(4)));
+        assert!(all_busy(Some(4), Some(5)));
+        assert!(!all_busy(Some(4), Some(3)));
+        // no limit on the seats, or no fresh look at the runners
+        assert!(!all_busy(Some(0), Some(4)));
+        assert!(!all_busy(None, Some(4)));
+        assert!(!all_busy(Some(4), None));
+    }
 }
