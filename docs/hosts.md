@@ -8,39 +8,39 @@ runyard assumes that a host is given to it alone. You log in to look and to fix,
 
 runyard stops and removes only its own units, users, files and processes. But it uses the host as its own, and it does not take into account what else runs:
 
-- **Memory.** The jobs together may use the host's memory less the reserve described [below](#seats-and-resources). What else runs has the reserve, less 512 MiB that runyard's own services keep. Another program that needs more makes the kernel reclaim memory from everything. When memory runs out, the kernel may end that program rather than a job.
+- **Memory.** The jobs together may use the host's memory less the reserve described [below](#memory). What else runs has the reserve, less 512 MiB that runyard's own services keep. Another program that needs more makes the kernel reclaim memory from everything. When memory runs out, the kernel may end that program rather than a job.
 - **Reboots.** OS maintenance waits for running jobs. It does not wait for people who are logged in, or for programs of their own. When an update needs a reboot, the host reboots in its window.
 - **The host's settings.** Each update of runyard sets the time zone and the hardware clock to UTC, and gives the root file system the free space of its LVM volume group. Each day, apt's cache is cleared. The journal is left to journald's own limits.
 - **The network.** With `job-network = isolated` (the default), the host forwards its runners' traffic. On a host that did not forward before, it forwards nothing else, apart from Docker's networks.
 
-## Setting up a host
+## Set up a host
 
 `runyard init --host <host>` prepares a machine, from your workstation. The steps around it are in the README's [Getting started](../README.md#getting-started). This section says what each step expects.
 
-**Before `init`:**
+### Before `init`
 
 - Install Ubuntu Server 26.04 from the installer, with a host name of its own and a user that may use `sudo`. Do not copy one host's disk to another: `sync` stops when two hosts have the same machine name or the same `/etc/machine-id`.
 - Make `ssh <host>` reach the machine by the name you will write in the declaration, for example with an entry in `~/.ssh/config`. Use the machine's own host name: its runners are named `<machine name>-<n>` on GitHub, and `sync` warns when the two names differ.
 - Decide which builds the host is to run. `init` installs the build your workstation runs, and a host never goes to an older build by itself. So a workstation on a development build gives the host a development build, and the host keeps it until a newer release comes out, unless its `version` in the declaration says otherwise.
 
-**What `init` does:**
+### What `init` does
 
 1. It sets up key login. If key login does not work yet, it runs `ssh-copy-id`, which asks for the password once.
 2. It installs runyard, the apt packages that the main actions expect (`host/packages.txt`) and the GitHub CLI.
 3. It changes these settings of the host: the time zone and the hardware clock go to UTC, and the root file system takes the free space of its LVM volume group.
 4. It runs `doctor`.
 
-`doctor` ends with several warnings on a new host: it has no runners and no read token yet, among other things. Read them once. A failure is something to fix before going on, and a warning that is still there after the first `sync` deserves a look.
+On a new host, `doctor` warns that there are no runners and no read token yet. A failure is something to fix before going on, and a warning that is still there after the first `sync` deserves a look.
 
-**After `init`:**
+### After `init`
 
 1. Give the host its read token: `runyard token set <owner> --host <host>` ([sync.md](sync.md#read-tokens)). Each host needs its own copy. Without one, the host's seats go by turns, and it installs no new runyard by itself.
 2. Add the host to the declaration, then run `runyard sync`. Add it only after `init` has ended: a declared host without runyard stops `sync` for every host, with nothing changed.
 3. Check it: `runyard doctor --host <host>`.
 
-Settings that every host of your site needs belong in `[defaults]` of the declaration, not in one host's table. A new host gets only `[defaults]` and what its own table says ([sync.md](sync.md#settings)).
+Settings that every host of your site needs belong in `[defaults]` of the declaration, not in one host's table. A new host gets only `[defaults]` and what its own table says ([sync.md](sync.md#host-settings)).
 
-## What runs
+## What runs on a host
 
 Each repository gets one runner per seat on each host that serves it, and each runner has its own Unix user. A host has `max-concurrent-jobs` seats, one for each job that may run at once. That many runners are online on GitHub. The others are on standby: offline, and with no process. `runyard-master` decides which runners hold the seats, and gives them to the repositories whose jobs are waiting.
 
@@ -87,28 +87,41 @@ With `job-network = isolated`, each runner's network is set up by `runyard-netns
 
 Ubuntu takes network time from NTS servers (TCP port 4460). On a network that blocks that port the clock is never synchronized, and `runyard-clock` keeps it right within seconds. `doctor` then says why, and gives the command that lets chrony use plain NTP servers. runyard does not run it: it gives up the authentication of the time.
 
-## Seats and resources
+## How jobs share a host
 
 The host decides what each job may use; a workflow asks for nothing and cannot take more. The drawing shows a host with four seats: two runners are running jobs, two are online and waiting for one.
 
 <p align="center"><a href="images/sharing.svg"><img src="images/sharing.svg" width="100%" alt="Seats held by runners of three repositories, memory shares with one job borrowing from the share of a runner without a job, CPU and disk I/O shared by weight, and the free disk space a host keeps"></a></p>
 
-- **Seats.** At most `max-concurrent-jobs` jobs run at once. Left at `auto`, the number follows the host's memory and CPUs.
-  - Each repository has one runner per seat. Only a runner that holds a seat is online on GitHub. The others are on standby, with no process.
-  - `runyard-master` gives a free seat to a repository whose jobs are waiting. This needs the host's read-only token. Without one, the runners take turns.
-  - A runner with a job keeps its seat until the job ends.
-  - An idle runner of a repository with nothing queued gives its seat to a repository with jobs queued. It also does so while memory holds the free seats back.
-- **Memory.** The host keeps a reserve for the OS, the runners' listeners and runyard, and divides the rest into one share per seat (`memory-per-job`). `runyard-master` keeps to four rules:
-  1. *Admission.* A runner goes online only if two amounts fit together and enough memory is free. The first is what the running jobs are known to need, from their past runs. The second is what the queued job it may take is known to need, which is a share at least.
-  2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares. A runner without a job holds only what it uses.
-  3. *Giving back.* When another job needs its share, a job beyond its share is slowed until it is back within it. It is not stopped.
-  4. *Stopping.* A job is stopped only if memory is nearly used up and a job within its share keeps waiting for memory. Then the job furthest beyond its share is stopped, with the reason in its log. A job within its share is never stopped.
+### Seats
 
-  The reserve, the swap a job may use, how a job's size is expected from its past runs and when a job counts as waiting are settings of the host, each with a default and a range ([sync.md](sync.md#the-values-of-a-hosts-decisions)).
-- **CPU and disk I/O** are shared by equal weight, with no cap. A job alone may use the whole host. While two or more jobs keep waiting for CPU, no further job is started until they wait less (the settings `cpu-gate-*`). Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs. A value set in the workflow wins.
-- **Disk space.** Below `min-free-gib` free (`auto`: a tenth of the disk), no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
+At most `max-concurrent-jobs` jobs run at once. Left at `auto`, the number follows the host's memory and CPUs.
 
-What a runner costs in each state of the figure:
+- `runyard-master` gives a free seat to a repository whose jobs are waiting. This needs the host's read-only token. Without one, the runners take turns.
+- A runner with a job keeps its seat until the job ends.
+- An idle runner of a repository with nothing queued gives its seat to a repository with jobs queued. It also does so while memory holds the free seats back.
+
+### Memory
+
+The host keeps a reserve for the OS, the runners' listeners and runyard, and divides the rest into one share per seat (`memory-per-job`). `runyard-master` keeps to four rules:
+1. *Admission.* A runner goes online only if two amounts fit together and enough memory is free. The first is what the running jobs are known to need, from their past runs. The second is what the queued job it may take is known to need, which is a share at least.
+2. *Borrowing.* A job may grow into what the others neither use nor hold as their shares. A runner without a job holds only what it uses.
+3. *Giving back.* When another job needs its share, a job beyond its share is slowed until it is back within it. It is not stopped.
+4. *Stopping.* A job is stopped only if memory is nearly used up and a job within its share keeps waiting for memory. Then the job furthest beyond its share is stopped, with the reason in its log. A job within its share is never stopped.
+
+The reserve, the swap a job may use, how a job's size is expected from its past runs and when a job counts as waiting are settings of the host, each with a default and a range ([sync.md](sync.md#tuning-values)).
+
+### CPU and disk I/O
+
+CPU and disk I/O are shared by equal weight, with no cap. A job alone may use the whole host. While two or more jobs keep waiting for CPU, no further job is started until they wait less (the settings `cpu-gate-*`). Tools that start one thread per CPU (Julia, OpenBLAS, Rayon, ...) get a default of the job's part of the CPUs. A value set in the workflow wins.
+
+### Disk space
+
+Below `min-free-gib` free (`auto`: a tenth of the disk), no runner goes online, and a job that gets through is refused with the reason. What a job wrote is removed after it.
+
+### What a runner costs
+
+In each state of the figure:
 
 | State | GitHub minutes | Job time | On the host |
 |---|---|---|---|
@@ -122,7 +135,7 @@ These are GitHub's terms, not runyard's, as its documentation said in December 2
 - A job on a self-hosted runner may run for 5 days at most.
 - GitHub cancels a job that waits in the queue for more than 24 hours.
 
-## Network
+## What jobs can reach
 
 Jobs reach the internet, not the LAN. The runner units carry systemd's IP access lists.
 
@@ -138,11 +151,17 @@ Allowed besides the internet:
 
 Jobs see neither the system bus nor Avahi's socket.
 
-**Finding what to deny.** `doctor` names the first public address past the router that jobs reach, and `sync` suggests the line to declare. To find who holds that address, `sync` asks rdap.org, which passes the address to the registry. It asks from your workstation, never from a host, and keeps the answer for 30 days in `~/.cache/runyard/rdap`. `sync --no-rdap` sends nothing ([sync.md](sync.md#it-may-ask-rdaporg-about-an-address)).
+### Finding what to deny
 
-**Checking the lists.** `runyard-probe` writes the lists and tries them in a unit of its own. It runs as root, after boot and then every 10 minutes; its timer looks each minute whether a check is due. Until a check has passed since boot, no runner goes online. A list that does not hold keeps every runner offline (fail closed).
+`doctor` names the first public address past the router that jobs reach, and `sync` suggests the line to declare. To find who holds that address, `sync` asks rdap.org, which passes the address to the registry. It asks from your workstation, never from a host, and keeps the answer for 30 days in `~/.cache/runyard/rdap`. `sync --no-rdap` sends nothing ([sync.md](sync.md#address-lookups)).
 
-`job-network` decides where a job's localhost is:
+### Checking the lists
+
+`runyard-probe` writes the lists and tries them in a unit of its own. It runs as root, after boot and then every 10 minutes; its timer looks each minute whether a check is due. Until a check has passed since boot, no runner goes online. A list that does not hold keeps every runner offline (fail closed).
+
+### A job's localhost
+
+`job-network` decides where it is:
 
 - `isolated` (the default): each runner has a network namespace of its own, out to the internet through NAT only.
   - A job's `127.0.0.1` is its own, so services it starts are reachable and the host's are not.
@@ -181,20 +200,36 @@ Two kinds of job end without having run to their end. `runyard status` names eac
 
 While a queued job keeps waiting for 10 minutes although a runner of its repository is idle, `status` and `doctor` name it as well and ask for a re-run.
 
-## Updates and maintenance
+## Updates
 
 Each host has a maintenance window, once a day (`maintenance-window`, in UTC; `maintenance-days` limits it to some days). The default window is 18:00 to 21:00 UTC. Set it to the hours when your hosts are least used.
 
-- **runyard itself.** A host follows its channel, `release` (the default) or `dev`.
-  - It installs a new build in its maintenance window, with its runners drained. The checks are the same as for `runyard update`: SHA-256, build provenance, `--version`. A build that does not work is taken back.
-  - A `version` in the declaration holds the host at that build. The host then follows no channel (`runyard config list` shows `channel` as `off`), and whoever runs `sync` keeps it current.
-  - `runyard sync` brings a host to the declared build at once.
-- **A host that may be out of date takes no job.** `doctor` says which of these cases applies, and `runyard sync` brings the host back:
-  - Within `stale-after-hours`, the host has neither looked at its channel and found itself up to date, nor switched to the build it runs. The default is 48 hours. Set at least the days between its maintenance windows and one more.
-  - Its newest look found that it cannot take the newest release by itself.
-  - It runs a runyard older than the minor before the latest release.
+### runyard
 
-  A host that follows no channel (a `version` in the declaration) is not checked.
-- **actions/runner.** Runners are registered with `--disableupdate`. runyard installs new versions itself, one runner first, after checking the download.
-- **The OS.** Each host runs `apt full-upgrade` once in each window, with its runners drained, and reboots only when an update needs it. Hosts with the same window start at different minutes (`maintenance-offset`). `os-update = off` turns this off.
-- **No cut jobs.** Updates and OS maintenance wait until running jobs end. They run to their end on the host even if your terminal closes. While a host is down, its jobs wait on GitHub.
+A host follows its channel, `release` (the default) or `dev`.
+
+- It installs a new build in its maintenance window, with its runners drained. The checks are the same as for `runyard update`: SHA-256, build provenance, `--version`. A build that does not work is taken back.
+- A `version` in the declaration holds the host at that build. The host then follows no channel (`runyard config list` shows `channel` as `off`), and whoever runs `sync` keeps it current.
+- `runyard sync` brings a host to the declared build at once.
+
+### Hosts that fall behind
+
+A host that may be out of date takes no job. `doctor` says which of these cases applies, and `runyard sync` brings the host back:
+
+- Within `stale-after-hours`, the host has neither looked at its channel and found itself up to date, nor switched to the build it runs. The default is 48 hours. Set at least the days between its maintenance windows and one more.
+- Its newest look found that it cannot take the newest release by itself.
+- It runs a runyard older than the minor before the latest release.
+
+A host that follows no channel (a `version` in the declaration) is not checked.
+
+### actions/runner
+
+Runners are registered with `--disableupdate`. runyard installs new versions itself, one runner first, after checking the download.
+
+### The OS
+
+Each host runs `apt full-upgrade` once in each window, with its runners drained, and reboots only when an update needs it. Hosts with the same window start at different minutes (`maintenance-offset`). `os-update = off` turns this off.
+
+### Running jobs
+
+Updates and OS maintenance wait until running jobs end. They run to their end on the host even if your terminal closes. While a host is down, its jobs wait on GitHub.

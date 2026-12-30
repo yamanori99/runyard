@@ -78,18 +78,7 @@ It also runs whole simulated runs over arbitrary workloads ([below](#the-simulat
 - If this machine's network inspects TLS, the container trusts `SSL_CERT_FILE` too, so that runyard's check of the clock against GitHub works in it.
 - `--keep` leaves the container for a look (`docker exec -it runyard-systemd-test bash`).
 
-What it covers:
-
-- **A release** and its drop-ins.
-- **The seat gate** (`ExecCondition`): runners beyond the limit are on standby, their start is skipped without a failure or a restart, and no process waits.
-- **Seats:** the runners' slices under `runyard.slice`; seats moving to queued jobs and staying without them; a runner with a job keeping its seat; the fallback to turns with a rejected or a missing token; `status` and `doctor` on each of these; that no runner is left frozen.
-- **Repositories without runners:** private repositories of the token's owner with queued jobs and no runner here (`status` "repositories without runners", `doctor`, seats unmoved).
-- **A runner of an organization:** its seat by the queued jobs of its runner group, an open group as a fault, the hook refusing a public repository.
-- **A runner of the template** (`runyard-runner@owner.repo.n`): installed by `start`; its user, slice and seat; `status`; the job hooks; `remove --purge`.
-- **The runners' version:** systemd runs `Runner.Listener` directly (no runsvc.sh, no node; SIGINT, no restart after 1, 5 or 7). `host runner-update` swaps a stand-in actions/runner checked against the digest of a stand-in release and tries it out. When it does not stay up, it goes back to the old files and marks the version bad.
-- **The network check:** the access lists in every runner unit, and the check trying them in a unit of its own; a job refused the LAN and reaching the internet and localhost; an exception opening an address.
-- **Processes:** a job sees no process of another user.
-- **The job apart from the runner:** runyard-master moves a stand-in Runner.Worker and its child out of the listener's subgroup, and `host stop-job` ends them while the listener stays.
+It covers what only systemd and the kernel can show: a release and its drop-ins, the seat gate and the moves of seats (by the queue and by turns, for repositories and for organizations), the job hooks, updates of actions/runner with their way back, the network check, and that a job is apart from the listener and sees no other user's processes. Each check prints a line when it passes; the test (`xtask/src/systemd.rs`) is the full list.
 
 Where the kernel does not apply the access lists, the test checks instead that the network check fails, names what got through and keeps every runner off its seat. It prints the checks it could not make as `NOT VERIFIED HERE`. These are not counted as passed.
 
@@ -120,7 +109,7 @@ The host fetches its source from GitHub, so the commit must be pushed. The test 
 
 Those are checked on a real host. [design.md](design.md#not-verified-on-a-real-host) names what has not been.
 
-### Coverage
+## Coverage
 
 Coverage counts two things: `cargo test`, and the real-systemd test.
 
@@ -139,7 +128,7 @@ cargo llvm-cov report --summary-only --ignore-filename-regex '(xtask|testkit)/'
 
 Under `cargo llvm-cov`, `systemd-test` builds runyard with counters that live in their file as they change, so daemons killed with the container still count. It has every process in the container write its profile, and copies the profiles back next to those of `cargo test`.
 
-### The simulator
+## The simulator
 
 `scheduler/src/sim.rs` models one host in steps of one second:
 

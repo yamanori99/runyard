@@ -33,6 +33,7 @@ For coding agents and people changing runyard. Short on purpose: the design is i
   - `runyard-scheduler` stays at 0.1.0.
 - **Branches.** Every change goes to `main` first. Each minor release X.Y.0 starts the branch `release-X.Y`, which makes the patch releases X.Y.Z. It is deleted when X.(Y+1).0 comes out: older minor versions get no fixes. `main` and `release-X.Y` are protected alike.
 - **Every change in `CHANGELOG.md`.** A fix or a feature goes in its own pull request, which adds a line for a user under `## [Unreleased]`: `### Fixed` for a fix, `### Added` or `### Changed` for the rest (a breaking change says so). It does not change the version. A pull request that changes only the docs adds no line.
+  - One sentence a line, with what a user sees; the reasons go in the pull request. A fix to something that is still under `[Unreleased]` edits the line of that change, since no release had the defect. A change that users do not notice adds no line.
   - Add the line under `## [Unreleased]` itself. When `[Unreleased]` has no `### Fixed` heading yet, add the heading there; the first `### Fixed` further down belongs to a published release.
   - `### Known issues` lists what is known to go wrong and how to get around it, in neutral words. It is no change, so it neither makes a release a minor nor is backported.
 - **Releases.** A release is a pull request of its own, made when the maintainer decides, after the changes it lists are merged.

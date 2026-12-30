@@ -302,7 +302,13 @@ fn wait_for(what: &str, secs: u64, f: &mut dyn FnMut() -> R<bool>) -> R<()> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    Err(format!("timed out after {secs} s waiting until {what}"))
+    // what the seats' decisions and the units say: a failure on a CI runner cannot be looked at later
+    let (_, seen) = sh(
+        "runyard status 2>&1; systemctl list-units 'runyard-*' --plain --no-legend --all; journalctl -u runyard-master.service -u runyard-scout.service -u runyard-observe.service -n 60 -o short-precise --no-pager",
+    )?;
+    Err(format!(
+        "timed out after {secs} s waiting until {what}. The host then:\n{seen}"
+    ))
 }
 
 /// Units that hold a seat and run (`active`), by name.
