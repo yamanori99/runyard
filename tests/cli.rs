@@ -2895,3 +2895,185 @@ exit 0"#,
     let first_follow = calls.find("sync-follow --events").expect(&calls);
     assert!(starts.iter().all(|s| *s < first_follow), "{calls}");
 }
+
+/// Two hosts that install in their sync. host-a's sudo gets no password as long as the file
+/// `no-password` is there: like the real one it then ends with 1, and the job's file stays.
+fn two_hosts_and_a_sudo_without_a_password(name: &str) -> (Fake, String) {
+    let old = oldest_taken_over();
+    let f = Fake::new(name);
+    fake_sync(
+        &f,
+        &SYNC_STATE
+            .replace("runyard 0.8.0", &format!("runyard {old}-DEV.24"))
+            .replace(
+                "RUNYARD-CONF",
+                "RUNYARD-INSTALL\nRUNYARD-EVENTS\nRUNYARD-INSTALL-EVENTS\nRUNYARD-SYNC-INSTALL\nRUNYARD-CONF",
+            ),
+    );
+    f.tool(
+        "ssh",
+        r#"echo "ssh $*" >> "$FAKE_DIR/calls.log"
+case "$*" in *host-a*) h=a ;; *) h=b ;; esac
+case "$*" in
+  *RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;
+  *" runyard --version") cat "$FAKE_DIR/after" ;;
+  *mktemp*) cat > /dev/null; f=$(mktemp "$FAKE_DIR/up-$h.XXXXXX"); printf "/dev/shm/runyard-token.${f##*/}" ;;
+  *"rm -f /dev/shm/"*) rm -f "$FAKE_DIR/${*##*runyard-token.}" ;;
+  *"test -f /dev/shm/"*) test -f "$FAKE_DIR/${*##*runyard-token.}"; exit $? ;;
+  *"cat > "*) cat > /dev/null ;;
+  *"host sync-start"*)
+    printf '[sudo] password for hostadmin: '
+    if [ $h = a ] && [ -e "$FAKE_DIR/no-password" ]; then
+      rm "$FAKE_DIR/no-password"; printf '\r\nsudo: timed out\r\n'; exit 1
+    fi
+    job=${*#*sync-start /dev/shm/runyard-token.}; rm "$FAKE_DIR/${job%% *}"; printf '\r\n' ;;
+  *"sync-follow --events"*) printf '{"event":"ok","text":"install runyard"}\r\n' ;;
+esac
+exit 0"#,
+    );
+    f.published_dev();
+    let c = head();
+    fs::write(
+        f.dir.join("after"),
+        format!("runyard {old}-DEV.1 ({}, dev build)\n", &c[..7]),
+    )
+    .unwrap();
+    fs::write(f.dir.join("no-password"), "").unwrap();
+    f.write(
+        "runyard.toml",
+        &format!(
+            "[defaults]\nversion = \"dev@{c}\"\nserve = [\"acme/BetaRun-dev\"]\n\n[hosts.host-a]\n\n[hosts.host-b]\n"
+        ),
+    );
+    let file = f.root().join("runyard.toml").display().to_string();
+    (f, file)
+}
+
+/// The calls that ask for a sudo password, and the host each went to.
+fn sudo_asks(calls: &str) -> Vec<&str> {
+    calls
+        .lines()
+        .filter(|l| l.contains("sudo runyard host sync-start "))
+        .map(|l| if l.contains("host-a") { "a" } else { "b" })
+        .collect()
+}
+
+#[test]
+fn every_host_is_made_ready_before_the_first_sudo_password() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-ready-first");
+    let (code, out, err) = f.run_dev(&["sync", "--file", &file, "--yes"]);
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    // nothing is copied to a host once the first password was asked
+    let first = calls
+        .find("sudo runyard host sync-start ")
+        .unwrap_or_else(|| panic!("{calls}{out}{err}"));
+    let (before, after) = calls.split_at(first);
+    for h in ["host-a", "host-b"] {
+        let to = |what: &str| before.lines().any(|l| l.contains(h) && l.contains(what));
+        assert!(to("mktemp") && to("/SHA256SUMS"), "{h}: {calls}");
+    }
+    assert!(
+        !after.contains("mktemp") && !after.contains("cat > "),
+        "{calls}"
+    );
+    // the host whose sudo got no password fails; the other one's sync runs. No terminal: no
+    // question, and nobody is asked twice
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(sudo_asks(&calls), ["a", "b"], "{calls}");
+    assert!(
+        out.contains("host-a: sudo did not let the sync start there"),
+        "{out}"
+    );
+    assert!(out.contains("host-b: "), "{out}");
+    assert!(out.contains("not as declared: host-a."), "{out}");
+    // no token and no job is left on a host
+    assert!(
+        !fs::read_dir(&f.dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("up-")),
+        "{calls}"
+    );
+}
+
+#[test]
+fn a_host_whose_sudo_got_no_password_is_asked_again_when_you_say_so() {
+    use std::io::{Read, Write};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-ask-again");
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty writes two descriptors; the null pointers ask for no name and defaults.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0, "openpty");
+    // SAFETY: both descriptors were just opened and are owned here only.
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let mut c = Command::new(env!("CARGO_BIN_EXE_runyard"));
+    c.args(["sync", "--file", &file, "--yes"])
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                f.dir.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env("FAKE_DIR", &f.dir)
+        .env("HOME", f.dir.join("home"))
+        .env("RUNYARD_TESTING", "1")
+        .env("LC_ALL", "C")
+        .env(
+            "RUNYARD_DOWNLOAD_BASE",
+            format!("file://{}", f.dir.join("rel").display()),
+        )
+        .env_remove("RUNYARD_FILE")
+        .env_remove("RUNYARD_FLEET")
+        .env_remove("XDG_CONFIG_HOME");
+    let fd = std::os::fd::IntoRawFd::into_raw_fd(slave);
+    // SAFETY: login_tty (setsid, ioctl, dup2, close) is all that runs between fork and exec.
+    unsafe {
+        c.pre_exec(move || match libc::login_tty(fd) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let mut child = c.spawn().unwrap();
+    // SAFETY: the parent's copy of the slave, used no more.
+    unsafe { libc::close(fd) };
+    let mut tty = fs::File::from(master);
+    let (mut out, mut buf, mut said) = (String::new(), [0u8; 4096], false);
+    // reading ends with an error (Linux) or 0 (macOS) when the program has ended
+    while let Ok(n) = tty.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        out.push_str(&String::from_utf8_lossy(&buf[..n]));
+        if !said && out.contains("Ask for the password again? [y/N]") {
+            said = true;
+            tty.write_all(b"y\n").unwrap();
+        }
+    }
+    let status = child.wait().unwrap();
+    assert!(said, "not asked:\n{out}");
+    assert!(status.success(), "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert_eq!(sudo_asks(&calls), ["a", "b", "a"], "{calls}");
+    // both are shown to their end, after the last password
+    let last = calls.rfind("sudo runyard host sync-start ").unwrap();
+    assert_eq!(
+        calls[last..].matches("sync-follow --events").count(),
+        2,
+        "{calls}"
+    );
+    // the bell: at each password and at the question
+    assert_eq!(out.matches('\x07').count(), 4, "{out:?}");
+}
