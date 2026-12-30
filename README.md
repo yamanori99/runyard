@@ -57,7 +57,7 @@ Then:
    curl -fsSL https://raw.githubusercontent.com/yamanori99/runyard/main/install.sh | RUNYARD_REPO=yamanori99/runyard sh
    ```
 
-2. Set up each host. This sets up key login, installs what runners need, and runs `doctor` ([docs/hosts.md](docs/hosts.md#setting-up-a-host) says what it expects and changes):
+2. Set up each host. This sets up key login, installs what runners need, and runs `doctor` ([docs/hosts.md](docs/hosts.md#set-up-a-host) says what it expects and changes):
 
    ```sh
    runyard init --host <host>
@@ -102,8 +102,8 @@ Most workflows run unchanged. These are the differences from `ubuntu-latest`:
 | Caches | some toolchains are in the tool cache | empty at the start of each job; `actions/cache` and `julia-actions/cache` work as on GitHub |
 | `sudo` | available | not available; install the apt packages a job needs on the host yourself |
 | Jobs at once | practically unlimited | at most `max-concurrent-jobs` per host; the rest wait on GitHub |
-| CPU and memory | a fixed size per job | the host's, shared by the jobs that run at once ([docs/hosts.md](docs/hosts.md#seats-and-resources)) |
-| Network | the internet | the internet, but not your LAN ([docs/hosts.md](docs/hosts.md#network)) |
+| CPU and memory | a fixed size per job | the host's, shared by the jobs that run at once ([docs/hosts.md](docs/hosts.md#how-jobs-share-a-host)) |
+| Network | the internet | the internet, but not your LAN ([docs/hosts.md](docs/hosts.md#what-jobs-can-reach)) |
 | Forks and public repositories | run | never run on your hosts |
 
 A job's name cannot say where it runs. GitHub sets the name before it picks a runner, so a name such as `test - ubuntu-latest` (often from a matrix) stays as it is. Name jobs after what they do. The first lines of a job's log say that it runs self-hosted, and on which OS.
@@ -120,7 +120,7 @@ To make a repository public after all:
 2. Delete its workflow runs (`gh run list -R <owner>/<repo>`, then `gh run delete`).
 3. Remove the badge ([below](#the-keep-private-badge)), and make the repository public.
 
-## Day to day
+## Everyday commands
 
 - `runyard status --all` shows every host in one line each. `runyard status --host <host>` shows one host, and `runyard doctor --host <host>` checks it.
 - `runyard sync` is how you change hosts. It shows a plan, asks once, and ends with one line: either everything is as declared, or what to type next. A runyard you built yourself (`cargo build`) only shows the plan, unless you pass `--allow-local-build`.
@@ -137,7 +137,7 @@ Exit codes:
 | 2 | the command could not run (its arguments, a file, SSH or GitHub) |
 | 3 | not now: a runner was busy (`remove --idle-only`), or a person has to change something first (`host check-upgrade`) |
 
-## Further reading
+## Documentation
 
 - [docs/sync.md](docs/sync.md): the declaration file, every setting, and what `sync` changes.
 - [docs/hosts.md](docs/hosts.md): what runs on a host, how jobs share it, what they may reach, and how a host stays clean and up to date.
@@ -153,20 +153,10 @@ Please report security problems privately through GitHub's "Report a vulnerabili
 
 ## The keep-private badge
 
-A badge in each served repository's README says the rule in [Keep your repositories private](#keep-your-repositories-private) to its readers. `runyard sync` shows the line to paste, in the style of the README's other shields.io badges, and `flat` when there are none.
+A badge in each served repository's README says the rule in [Keep your repositories private](#keep-your-repositories-private) to its readers. `runyard sync` shows the line to paste, in the style of the README's other shields.io badges. In the `flat` style it looks like this:
 
-| Style | Badge |
-|---|---|
-| `flat` | ![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D) |
-| `flat-square` | ![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat-square&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D) |
-| `plastic` | ![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=plastic&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D) |
-| `for-the-badge` | ![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=for-the-badge&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D) |
-| `social` | ![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=social&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iYmxhY2siIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D) |
+![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D)
 
 ```markdown
 [![runyard CI: Do not publish](https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D)](https://github.com/yamanori99/runyard#keep-your-repositories-private)
-```
-
-```html
-<a href="https://github.com/yamanori99/runyard#keep-your-repositories-private"><img alt="runyard CI: Do not publish" src="https://img.shields.io/badge/runyard%20CI-Do%20not%20publish-FFD500?style=flat&labelColor=111111&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAxYTUgNSAwIDAgMC01IDV2NEg1djEzaDE0VjEwaC0yVjZhNSA1IDAgMCAwLTUtNXptLTMgOVY2YTMgMyAwIDAgMSA2IDB2NHoiLz48L3N2Zz4%3D"></a>
 ```
