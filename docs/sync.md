@@ -221,7 +221,9 @@ Then, on GitHub, `sync` handles the repository variable `CI_RUNS_ON`:
 
 ### On each host
 
-For each host the file names, `sync` works in one SSH session. `sudo` asks for the password once per host. What the hosts need (tokens, the new build) is first copied to all of them at the same time. Then every host's job is started before any is followed. So the passwords are asked right after one another, also when a host updates runyard and waits for its running jobs. The terminal's bell rings at each password. Where `sudo` got no password in time, or a wrong one, nothing is changed on that host, and `sync` asks at the end whether to ask for it again; that question waits as long as you need. A host whose runyard cannot do this yet (a development build of 0.23.0 before this change, or older) still installs runyard before its job starts, so the next host's password is asked only after that.
+`sync` asks for the `sudo` password once, right after you confirm the plan, and tries it on every host to be changed. It asks again only for a host whose `sudo` did not take it; Enter alone leaves that host out. After that, `sync` needs nobody: it copies what the hosts need (tokens, the new build) to all of them at the same time, starts every host's job, and then shows each job to its end.
+
+The password stays in the memory of `sync` and goes to `sudo` over SSH as input. It is never stored, never on a command line, and a password typed for one host is sent to that host only. Without a terminal, `sync` asks for nothing, and changes only hosts whose `sudo` needs no password.
 
 1. **runyard itself** is brought to the build the file names, before the other changes run. That is the latest release (`channel = "release"`, the default), the newest development build (`channel = "dev"`), or the one build of `version = "..."`.
    - Your workstation finds the build, checks it (SHA-256, build provenance) and sends it. The host checks it again and installs it with `runyard host install`. The install drains the runners, and takes the build back if it does not work.
