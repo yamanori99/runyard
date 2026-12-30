@@ -20,6 +20,7 @@ use crate::builds::Build;
 use crate::cli::admin::RUNS_ON;
 use crate::cli::remote::{self, TokenFile, sh_quote};
 use crate::config::{self, Key};
+use crate::host::master::demand;
 use crate::registration_token::Kind;
 use crate::report::{Event, Report, Same, Setting, count};
 use crate::run::{Captured, Interactive};
@@ -326,6 +327,9 @@ fn repo_tables_removed(text: &str, tables: &[toml::Value]) -> String {
     )
 }
 
+/// The setting that `parse` works out from the number of hosts.
+const GITHUB_SHARE: &str = "github-share";
+
 /// Read and check a declaration. A setting that runyard no longer has stops it, with the lines
 /// to delete: one that is quietly ignored would leave the file saying what does not happen.
 pub fn parse(text: &str) -> Result<Fleet, String> {
@@ -365,7 +369,7 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
         return Err("no [hosts.<name>] table: the file must name the hosts it manages".into());
     }
     let mut hosts = vec![];
-    for (name, h) in &f.hosts {
+    for (place, (name, h)) in f.hosts.iter().enumerate() {
         if !valid_host(name) {
             return Err(format!(
                 "invalid host name '{name}' (letters, digits, '-', '_', '.')"
@@ -464,6 +468,14 @@ pub fn parse(text: &str) -> Result<Fleet, String> {
             cfg.retain(|(x, _)| x.name != key.name);
             cfg.push((key, v.to_string()));
             from.insert(key.name, at);
+        }
+        // GitHub's request limit is one for all the hosts: each is told its place among them
+        if !from.contains_key(GITHUB_SHARE)
+            && (2..=demand::MOST_HOSTS as usize).contains(&f.hosts.len())
+        {
+            let key = config::key(GITHUB_SHARE).map_err(|e| format!("internal: {e}"))?;
+            cfg.push((key, format!("{}/{}", place + 1, f.hosts.len())));
+            from.insert(key.name, "the number of hosts in the file".into());
         }
         hosts.push(HostSpec {
             name: name.clone(),
@@ -711,6 +723,8 @@ pub struct HostState {
     pub sync_install: bool,
     /// Its `add` can register named runners again (--reregister-member).
     pub can_reregister: bool,
+    /// It knows the setting github-share.
+    pub knows_share: bool,
     /// Runners (by record name) whose registration GitHub no longer has: filled in by sync from
     /// GitHub, not by the host.
     pub gone: BTreeSet<String>,
@@ -785,6 +799,7 @@ if runyard host sync-follow --help 2>/dev/null | grep -q -- --events; then echo 
 if runyard host install --help 2>/dev/null | grep -q -- --events; then echo RUNYARD-INSTALL-EVENTS; fi
 if runyard host sync-start --help 2>/dev/null | grep -q -- --install; then echo RUNYARD-SYNC-INSTALL; fi
 if runyard add --help 2>/dev/null | grep -q -- --reregister-member; then echo RUNYARD-REREGISTER; fi
+if runyard config get github-share >/dev/null 2>&1; then echo RUNYARD-GITHUB-SHARE; fi
 echo "RUNYARD-SERVED $(tr '\n' ' ' < /var/lib/runyard/served 2>/dev/null)"
 if u=$(runyard host unbadged 2>/dev/null); then echo "RUNYARD-UNBADGED $u"; fi
 echo "RUNYARD-BEYOND $(head -c 200 /run/runyard-seats/beyond 2>/dev/null | tr -d '\n')"
@@ -875,6 +890,8 @@ pub fn parse_state(text: &str) -> HostState {
             st.sync_install = true;
         } else if line == "RUNYARD-REREGISTER" {
             st.can_reregister = true;
+        } else if line == "RUNYARD-GITHUB-SHARE" {
+            st.knows_share = true;
         } else if let Some(t) = line.strip_prefix("RUNYARD-SYNC") {
             st.sync_running = Some(t.trim().to_string());
         } else if line == "RUNYARD-CONF" {
@@ -1132,6 +1149,10 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
     let mut notes = vec![];
     let mut desired = st.conf.clone();
     for (k, v) in &h.config {
+        // a host whose runyard does not know the setting yet gets it from the sync after its update
+        if k.name == GITHUB_SHARE && !st.knows_share {
+            continue;
+        }
         let (cur, _) = config::effective(&st.conf, k);
         if &cur != v {
             steps.push(Step::Config {
@@ -3683,7 +3704,8 @@ runs-on = false
         assert_eq!(f.repos[0].hosts, vec!["host-a"]);
         assert_eq!(f.repos[1].hosts, vec!["host-a", "host-b"]);
         assert!(!f.repos[1].runs_on);
-        assert_eq!(f.hosts[0].config.len(), 2);
+        // the two it declares, and its share of GitHub's limit
+        assert_eq!(f.hosts[0].config.len(), 3);
         for (bad, why) in [
             ("[repos.\"acme/x\"]\n", "no [hosts"),
             ("[hosts.a]\n[repos.acme]\n", "give <owner>/<repo>"),
@@ -3834,11 +3856,53 @@ runs-on = false
         assert_eq!(get(0, "max-concurrent-jobs").as_deref(), Some("4"));
         assert_eq!(get(0, "min-free-gib").as_deref(), Some("30"));
         assert_eq!(get(1, "max-concurrent-jobs").as_deref(), Some("2"));
-        assert_eq!(f.hosts[0].config.len(), 2);
+        assert_eq!(get(0, GITHUB_SHARE).as_deref(), Some("1/2"));
+        assert_eq!(f.hosts[0].config.len(), 3);
         let e = parse("[defaults]\nconfig = { max-concurrent-jobs = 99 }\n[hosts.a]\n")
             .err()
             .unwrap();
         assert!(e.contains("[defaults.config]"), "{e}");
+    }
+
+    #[test]
+    fn each_host_is_told_its_share_of_the_request_limit() {
+        let share = |f: &Fleet, h: usize| {
+            f.hosts[h]
+                .config
+                .iter()
+                .find(|(k, _)| k.name == GITHUB_SHARE)
+                .map(|(_, v)| v.clone())
+        };
+        let steps = |f: &Fleet, h: usize, state: &str| -> Vec<String> {
+            plan_host(f, &f.hosts[h], &parse_state(state), None)
+                .steps
+                .iter()
+                .map(describe)
+                .collect()
+        };
+        let f = parse("[hosts.a]\n[hosts.b]\n[hosts.c]\n").unwrap();
+        assert_eq!(share(&f, 0).as_deref(), Some("1/3"));
+        assert_eq!(share(&f, 2).as_deref(), Some("3/3"));
+        let new = "RUNYARD-VERSION runyard 0.24.0\nRUNYARD-GITHUB-SHARE\nRUNYARD-CONF\n";
+        assert_eq!(steps(&f, 1, new), ["config  github-share: auto -> 2/3"]);
+        // in place, nothing to do; another host in the file, and each is told the new number
+        let told = format!("{new}RUNYARD_GITHUB_SHARE=2/3\n");
+        assert!(steps(&f, 1, &told).is_empty());
+        let g = parse("[hosts.a]\n[hosts.b]\n[hosts.c]\n[hosts.d]\n").unwrap();
+        assert_eq!(steps(&g, 1, &told), ["config  github-share: 2/3 -> 2/4"]);
+        // a host whose runyard does not know the setting: left out until it is updated
+        let old = "RUNYARD-VERSION runyard 0.23.0\nRUNYARD-CONF\n";
+        assert!(steps(&f, 1, old).is_empty());
+        // one host has nobody to share with, and what the file says wins
+        let one = parse("[hosts.a]\n").unwrap();
+        assert_eq!(share(&one, 0), None);
+        let own = parse("[hosts.a]\nconfig = { github-share = \"2/6\" }\n[hosts.b]\n").unwrap();
+        assert_eq!(share(&own, 0).as_deref(), Some("2/6"));
+        assert_eq!(share(&own, 1).as_deref(), Some("2/2"));
+        let e = parse("[hosts.a]\nconfig = { github-share = \"7/6\" }\n")
+            .err()
+            .unwrap();
+        assert!(e.contains("github-share must be auto or k/N"), "{e}");
     }
 
     #[test]

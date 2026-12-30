@@ -63,7 +63,7 @@ runs-on = true                          # set CI_RUNS_ON on the repository (defa
 
 `config` takes the settings that `runyard config list` shows on a host:
 
-`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `maintenance-window`, `maintenance-days`, `maintenance-offset`, and the values of the host's decisions [below](#tuning-values).
+`max-concurrent-jobs`, `min-free-gib`, `memory-per-job`, `allow-networks`, `deny-networks`, `job-network`, `expected-services`, `labels`, `stale-after-hours`, `os-update`, `maintenance-window`, `maintenance-days`, `maintenance-offset`, `github-share`, and the values of the host's decisions [below](#tuning-values).
 
 `true` and `false` stand for on and off. `channel` is not one of them in the file: write `channel` or `version` in the host's table.
 
@@ -280,4 +280,6 @@ Create a fine-grained token at <https://github.com/settings/personal-access-toke
 
 A leaked token lets someone read workflow runs and their logs, nothing more.
 
-GitHub allows a user a number of requests an hour (5,000), counted over all of that user's tokens, hosts and tools. A token per host does not raise it. Each host therefore asks in a way that does not count when nothing changed, slows down as the limit runs low, and leaves the last twentieth of it alone. `status` shows what is left. If the limit is used up all the same, seats go by turns until GitHub counts again, and `status` and `doctor` warn about it for a day.
+GitHub allows a user a number of requests an hour (5,000), counted over all of that user's tokens, hosts and tools. A token per host does not raise it. Each host therefore asks in a way that does not count when nothing changed, slows down as the limit runs low, and leaves the last twentieth of it alone. While all its seats have a job it asks every 80 seconds only, and again as soon as one ends. `status` shows what is left. If the limit is used up all the same, seats go by turns until GitHub counts again, and `status` and `doctor` warn about it for a day.
+
+The hosts of the declaration divide the limit among them. `sync` writes to each host its place among them (`github-share`, such as `2/6`), so that six hosts each plan with a sixth of what is left and look one after the other, not at the same moment. A host plans with a quarter at most. The hosts do not talk to each other: when one is off, the others go on as before, and what it does not use is left to them. When you add or remove a host, run `sync` for all hosts, not for the new one alone. If hosts of another declaration use tokens of the same user, set `github-share` yourself in each host's `config`.

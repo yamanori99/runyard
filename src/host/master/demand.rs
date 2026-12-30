@@ -1389,24 +1389,84 @@ pub fn interval(poll: f64, repos: usize) -> f64 {
     poll.max((repos as f64 * 2.4).min((FRESH_SECS - 10) as f64))
 }
 
-/// Of what the rate limit still allows before GitHub starts the count again, one host plans to
-/// use this share. The plan is made again after every look, from what is then left, so hosts
-/// that share a limit each slow down as it shrinks: up to four of them, with every answer
-/// counting, do not reach the reserve (more can, shortly before GitHub counts again; seats
-/// then go by turns until it does).
-const PACE_SHARE: f64 = 0.25;
+/// The most hosts a [`Share`] can name.
+pub const MOST_HOSTS: u32 = 64;
+
+/// A host's place among the hosts that share GitHub's rate limit (the setting github-share, k/N;
+/// `sync` writes it from the hosts of the declaration). The hosts neither talk to each other nor
+/// have one that decides: each knows only its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Share {
+    /// From 0.
+    place: u32,
+    hosts: u32,
+}
+
+impl Share {
+    pub fn parse(v: &str) -> Option<Share> {
+        let (k, n) = v.trim().split_once('/')?;
+        let (k, n): (u32, u32) = (k.parse().ok()?, n.parse().ok()?);
+        (1..=MOST_HOSTS).contains(&n).then_some(())?;
+        (1..=n).contains(&k).then_some(())?;
+        Some(Share {
+            place: k - 1,
+            hosts: n,
+        })
+    }
+
+    /// The setting of this host's file; None: auto (also when it does not read).
+    pub fn of(conf: &Conf) -> Option<Share> {
+        Share::parse(conf.values.get("RUNYARD_GITHUB_SHARE")?)
+    }
+}
+
+/// Of what the rate limit still allows before GitHub starts the count again, the part one host
+/// plans to use: an Nth for N hosts, and never more than a quarter (the user's other tools take
+/// from the same limit). The plan is made again after every look, from what is then left, so
+/// hosts that share a limit each slow down as it shrinks, and what an idle host does not use is
+/// left to the others.
+fn part(share: Option<Share>) -> f64 {
+    1.0 / f64::from(share.map_or(4, |s| s.hosts.max(4)))
+}
+
+/// The intervals between the looks of a host that knows its place, so that the hosts' looks fall
+/// between each other.
+const STEPS: [f64; 6] = [15.0, 20.0, 30.0, 40.0, 60.0, FULL_SECS];
+
+/// Seconds from `now` (Unix time) to the next look, for looks `every` so many seconds: with a
+/// place k of N, the next time that is k/N into an interval counted on the clock, the interval
+/// being the next longer of [`STEPS`]. Hosts with the same interval so look one after the other,
+/// also after an interval changed or a host started again. Never past the longest step.
+pub fn next_in(share: Option<Share>, every: f64, now: f64) -> f64 {
+    let (Some(s), Some(step)) = (share, STEPS.into_iter().find(|t| *t >= every)) else {
+        return every;
+    };
+    let at = f64::from(s.place) * step / f64::from(s.hosts);
+    let wait = step - (now - at).rem_euclid(step);
+    // too soon after this look: the time after that one, while the answers stay fresh until then
+    if wait < step / 2.0 && wait + step <= FULL_SECS {
+        wait + step
+    } else {
+        wait
+    }
+}
+
+/// Seconds between looks while every seat of the host has a job: whatever is queued, no seat
+/// could take it. Not longer, so that the answers stay fresh, and a seat that became free
+/// unnoticed waits no longer than this.
+pub const FULL_SECS: f64 = (FRESH_SECS - 10) as f64;
 
 /// Seconds until the next look, when the last one took `counted` answers that count against the
 /// rate limit: `base` ([`interval`]), or longer, so that looks like it, until the count starts
-/// again, stay within this host's share of what is left ([`PACE_SHARE`], without the reserve).
+/// again, stay within this host's part of what is left ([`part`], without the reserve).
 /// Never past FRESH_SECS - 10, as `interval`; a look whose answers were all "nothing changed"
 /// costs nothing and keeps the base.
-pub fn paced(base: f64, counted: u32, rate: Option<Rate>, now: i64) -> f64 {
+pub fn paced(base: f64, counted: u32, rate: Option<Rate>, share: Option<Share>, now: i64) -> f64 {
     let cap = ((FRESH_SECS - 10) as f64).max(base);
     let Some(r) = rate.filter(|r| counted > 0 && now < r.reset) else {
         return base;
     };
-    let budget = r.remaining.saturating_sub(r.reserve()) as f64 * PACE_SHARE;
+    let budget = r.remaining.saturating_sub(r.reserve()) as f64 * part(share);
     let left = (r.reset - now).min(3600) as f64;
     if budget < 1.0 {
         return cap;
@@ -2584,23 +2644,23 @@ mod tests {
             })
         };
         // nothing counted (every answer said "nothing changed"), or nothing known: the base
-        assert_eq!(paced(15.0, 0, rate(300, 3600), 0), 15.0);
-        assert_eq!(paced(15.0, 10, None, 0), 15.0);
+        assert_eq!(paced(15.0, 0, rate(300, 3600), None, 0), 15.0);
+        assert_eq!(paced(15.0, 10, None, None, 0), 15.0);
         // GitHub counts again already: the base
-        assert_eq!(paced(15.0, 10, rate(0, 100), 100), 15.0);
+        assert_eq!(paced(15.0, 10, rate(0, 100), None, 100), 15.0);
         // plenty left for looks that cost little: the base
-        assert_eq!(paced(15.0, 2, rate(5000, 3600), 0), 15.0);
+        assert_eq!(paced(15.0, 2, rate(5000, 3600), None, 0), 15.0);
         // 10 answers a look, 1,250 left of which 250 are the reserve, a quarter of the rest this
         // host's, 30 minutes to go: 10 * 1800 / 250 = 72 s
-        assert_eq!(paced(15.0, 10, rate(1250, 1800), 0), 72.0);
+        assert_eq!(paced(15.0, 10, rate(1250, 1800), None, 0), 72.0);
         // only the reserve left: as slow as a look may be
-        assert_eq!(paced(15.0, 10, rate(250, 1800), 0), 80.0);
-        assert_eq!(paced(15.0, 10, rate(0, 1800), 0), 80.0);
+        assert_eq!(paced(15.0, 10, rate(250, 1800), None, 0), 80.0);
+        assert_eq!(paced(15.0, 10, rate(0, 1800), None, 0), 80.0);
         // never faster than the base, never slower than a look may be
         for counted in [1, 7, 40, 400] {
             for remaining in [0, 100, 251, 600, 2500, 5000] {
                 for left in [1, 60, 900, 3600] {
-                    let s = paced(15.0, counted, rate(remaining, left), 0);
+                    let s = paced(15.0, counted, rate(remaining, left), None, 0);
                     assert!(
                         (15.0..=80.0).contains(&s),
                         "{counted} {remaining} {left}: {s}"
@@ -2610,33 +2670,92 @@ mod tests {
         }
     }
 
-    /// Hosts that share one user's limit, each asking as [`paced`] says, with every answer
-    /// counting (the worst case: something changes in every look): the limit is not used up
-    /// before GitHub counts again. Without the pace, 4 hosts at 10 answers every 15 s would ask
-    /// 9,600 times an hour of 5,000 (2 hosts with 5 repositories each used it up every hour).
+    /// Hosts that share one user's limit, each asking as [`paced`] and [`next_in`] say, with
+    /// every answer counting (the worst case: something changes in every look), for an hour:
+    /// how many looks there were, or when only the reserve was left.
+    fn an_hour_of(hosts: u32, cost: u32, told: bool) -> Result<u32, f64> {
+        let limit = 5000u64;
+        let mut remaining = limit;
+        let mut looks = 0;
+        let mut next = vec![0.0f64; hosts as usize];
+        for now in (0..3600).map(f64::from) {
+            for (k, n) in next.iter_mut().enumerate().filter(|(_, n)| **n <= now) {
+                let share = told.then(|| Share::parse(&format!("{}/{hosts}", k + 1)).unwrap());
+                let r = Rate {
+                    limit,
+                    remaining,
+                    reset: 3600,
+                };
+                if r.spent(now as i64) {
+                    return Err(now);
+                }
+                remaining = remaining.saturating_sub(u64::from(cost));
+                looks += 1;
+                let seen = Rate { remaining, ..r };
+                let every = paced(15.0, cost, Some(seen), share, now as i64);
+                *n = now + next_in(share, every, now);
+            }
+        }
+        Ok(looks)
+    }
+
+    /// The limit is not used up before GitHub counts again. Without the pace, 4 hosts at 10
+    /// answers every 15 s would ask 9,600 times an hour of 5,000 (2 hosts with 5 repositories
+    /// each used it up every hour).
     #[test]
     fn hosts_that_share_a_limit_do_not_use_it_up() {
-        for hosts in 1..=4usize {
-            let (limit, cost) = (5000u64, 10u32);
-            let mut remaining = limit;
-            let mut next = vec![0.0f64; hosts];
-            let mut now = 0.0;
-            while now < 3600.0 {
-                for n in next.iter_mut().filter(|n| **n <= now) {
-                    let r = Rate {
-                        limit,
-                        remaining,
-                        reset: 3600,
+        for hosts in 1..=4 {
+            assert!(an_hour_of(hosts, 10, false).is_ok(), "{hosts} hosts");
+        }
+        for hosts in 1..=8 {
+            let r = an_hour_of(hosts, 10, true);
+            assert!(r.is_ok(), "{hosts} hosts that know their number: {r:?}");
+        }
+    }
+
+    #[test]
+    fn a_share_is_a_place_among_hosts() {
+        let s = Share::parse("2/4").unwrap();
+        assert_eq!((s.place, s.hosts), (1, 4));
+        for bad in [
+            "", "auto", "0/4", "5/4", "1/0", "1/65", "1", "a/b", "-1/4", "1/4/2",
+        ] {
+            assert_eq!(Share::parse(bad), None, "{bad}");
+        }
+        // four hosts or fewer, or not told: a quarter
+        assert_eq!(part(None), 0.25);
+        assert_eq!(part(Share::parse("1/1")), 0.25);
+        assert_eq!(part(Share::parse("3/4")), 0.25);
+        assert_eq!(part(Share::parse("3/8")), 0.125);
+    }
+
+    #[test]
+    fn hosts_look_one_after_the_other() {
+        // not told its place: just the interval
+        assert_eq!(next_in(None, 17.0, 1003.0), 17.0);
+        let next =
+            |k: u32, every, now: f64| now + next_in(Share::parse(&format!("{k}/4")), every, now);
+        // the same interval, last looks at any time: 5 s apart within the 20
+        for start in [1000.0, 1003.5, 1011.0, 1019.0] {
+            let mut at: Vec<f64> = (1..=4).map(|k| next(k, 17.0, start) % 20.0).collect();
+            at.sort_by(f64::total_cmp);
+            assert_eq!(at, [0.0, 5.0, 10.0, 15.0]);
+        }
+        // on time, the next one is a whole interval away
+        assert_eq!(next(2, 15.0, 1203.75), 1218.75);
+        // never sooner than half an interval, never later than the answers stay fresh; at the
+        // longest step a look may come sooner instead
+        for every in [15.0, 16.0, 25.0, 33.0, 55.0, 61.0, 80.0] {
+            for k in 1..=8 {
+                for now in 0..240 {
+                    let s = next_in(Share::parse(&format!("{k}/8")), every, f64::from(now));
+                    let least = match every {
+                        e if e > 60.0 => 0.0,
+                        e if e > 40.0 => 20.0,
+                        e => e / 2.0,
                     };
-                    assert!(
-                        !r.spent(now as i64),
-                        "{hosts} hosts: only the reserve was left at {now} s"
-                    );
-                    remaining = remaining.saturating_sub(u64::from(cost));
-                    let seen = Rate { remaining, ..r };
-                    *n = now + paced(15.0, cost, Some(seen), now as i64);
+                    assert!(s > 0.0 && s >= least && s <= 80.0, "{every} {k} {now}: {s}");
                 }
-                now += 1.0;
             }
         }
     }
