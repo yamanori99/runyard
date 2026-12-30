@@ -7,6 +7,9 @@
 //!   (`BatchMode=yes`), gh may not prompt, and a command line for the host may use sudo only as
 //!   `sudo -n`. So it can fail, but it can never sit waiting for an answer that you cannot see.
 //!
+//! A command line for the host may also use `sudo -S`, but only where the password is given with
+//! it as its input ([`Captured::sudo`]).
+//!
 //! Anything that needs root and may ask for a password runs as an [`Interactive`] session.
 //! `tests/process_rules.rs` checks that ssh and gh are started nowhere else.
 
@@ -83,15 +86,34 @@ impl Captured {
         connect_secs: u64,
     ) -> Result<Captured, String> {
         check_unattended(remote)?;
+        Ok(Captured::ssh_unchecked(extra, host, remote, connect_secs))
+    }
+
+    fn ssh_unchecked(extra: &[&str], host: &str, remote: &str, connect_secs: u64) -> Captured {
         let mut cmd = Command::new("ssh");
         cmd.args(["-o", "BatchMode=yes", "-o"])
             .arg(format!("ConnectTimeout={connect_secs}"))
             .args(extra)
             .args(["-T", "--", host, remote]);
-        Ok(Captured {
+        Captured {
             cmd,
             what: "ssh".into(),
-        })
+        }
+    }
+
+    /// `sudo remote` on `host`, with the password typed here before as its input; None: sudo asks
+    /// for none there. The password is on no command line, here or there.
+    pub fn sudo(host: &str, remote: &str, password: Option<&Secret>) -> Result<Output, String> {
+        let Some(p) = password else {
+            return Captured::ssh(host, &format!("sudo -n {remote}"))?.output();
+        };
+        check_unattended(remote)?;
+        let mut line = Secret(String::with_capacity(p.0.len() + 1));
+        line.0.push_str(&p.0);
+        line.0.push('\n');
+        // -k: this password, not one sudo remembers; -p '': no prompt among what is read here
+        let c = Captured::ssh_unchecked(&[], host, &format!("sudo -k -S -p '' {remote}"), 10);
+        c.output_with_input(line.0.as_bytes())
     }
 
     /// `gh ARGS`, which may not prompt.
@@ -205,6 +227,69 @@ impl Captured {
             }
         }
         child.wait().map_err(|e| format!("{what}: {e}"))
+    }
+}
+
+/// A password in memory only: it cannot be printed, and its bytes are overwritten at the end.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: String) -> Secret {
+        Secret(text)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        for b in &mut bytes {
+            // SAFETY: a valid, exclusive reference; volatile, so that it is not optimized away.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+    }
+}
+
+/// A session kept open on a host until this is dropped. When the last session of a user ends,
+/// systemd-logind deletes the user's files in /dev/shm some seconds later (RemoveIPC): what was
+/// put there for a later command stays only while a session is held.
+pub struct Held(std::process::Child);
+
+impl Held {
+    pub fn on(host: &str) -> Result<Held, String> {
+        let mut c = Captured::ssh_with(
+            &["-o", "ServerAliveInterval=30"],
+            host,
+            "echo held; while read -r _; do :; done",
+        )?;
+        let child = c
+            .cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot run ssh: {e}"))?;
+        let mut held = Held(child);
+        let mut said = [0u8; 1];
+        let n = held
+            .0
+            .stdout
+            .as_mut()
+            .map_or(Ok(0), |o| std::io::Read::read(o, &mut said));
+        match n {
+            Ok(1) => Ok(held),
+            _ => Err(format!("no session could be kept open on {host}")),
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // the session's read ends with the connection
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

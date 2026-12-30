@@ -2921,6 +2921,12 @@ case "$*" in
   *"rm -f /dev/shm/"*) rm -f "$FAKE_DIR/${*##*runyard-token.}" ;;
   *"test -f /dev/shm/"*) test -f "$FAKE_DIR/${*##*runyard-token.}"; exit $? ;;
   *"cat > "*) cat > /dev/null ;;
+  *"echo held"*) echo held; while read -r _; do :; done ;;
+  *"sudo -n true") test -e "$FAKE_DIR/sudo-is-free"; exit $? ;;
+  *"sudo -n runyard host sync-start"*) ;;
+  *"sudo -k -S -p '' "*)
+    read -r typed
+    [ "$typed" = "$(cat "$FAKE_DIR/password-$h")" ] || { echo "sudo: Authentication failed, try again." >&2; exit 1; } ;;
   *"host sync-start"*)
     printf '[sudo] password for hostadmin: '
     if [ $h = a ] && [ -e "$FAKE_DIR/no-password" ]; then
@@ -2997,12 +3003,16 @@ fn every_host_is_made_ready_before_the_first_sudo_password() {
     );
 }
 
-#[test]
-fn a_host_whose_sudo_got_no_password_is_asked_again_when_you_say_so() {
+/// `sync --yes` on a terminal of its own; each of `answers` is typed once its question was shown
+/// after the one before. How it ended, and what the terminal showed.
+fn sync_on_a_terminal(
+    f: &Fake,
+    file: &str,
+    answers: &[(&str, &str)],
+) -> (std::process::ExitStatus, String) {
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
-    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-ask-again");
     let (mut master, mut slave) = (0, 0);
     // SAFETY: openpty writes two descriptors; the null pointers ask for no name and defaults.
     let rc = unsafe {
@@ -3018,7 +3028,7 @@ fn a_host_whose_sudo_got_no_password_is_asked_again_when_you_say_so() {
     // SAFETY: both descriptors were just opened and are owned here only.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
     let mut c = Command::new(env!("CARGO_BIN_EXE_runyard"));
-    c.args(["sync", "--file", &file, "--yes"])
+    c.args(["sync", "--file", file, "--yes"])
         .env(
             "PATH",
             format!(
@@ -3050,30 +3060,143 @@ fn a_host_whose_sudo_got_no_password_is_asked_again_when_you_say_so() {
     // SAFETY: the parent's copy of the slave, used no more.
     unsafe { libc::close(fd) };
     let mut tty = fs::File::from(master);
-    let (mut out, mut buf, mut said) = (String::new(), [0u8; 4096], false);
+    let (mut out, mut buf, mut said, mut seen) = (String::new(), [0u8; 4096], 0, 0);
     // reading ends with an error (Linux) or 0 (macOS) when the program has ended
     while let Ok(n) = tty.read(&mut buf) {
         if n == 0 {
             break;
         }
         out.push_str(&String::from_utf8_lossy(&buf[..n]));
-        if !said && out.contains("Ask for the password again? [y/N]") {
-            said = true;
-            tty.write_all(b"y\n").unwrap();
+        if let Some((question, answer)) = answers.get(said)
+            && let Some(at) = out[seen..].find(question)
+        {
+            said += 1;
+            seen += at + question.len();
+            // the echo is off by the time the question stands there
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            tty.write_all(format!("{answer}\n").as_bytes()).unwrap();
         }
     }
     let status = child.wait().unwrap();
-    assert!(said, "not asked:\n{out}");
+    assert_eq!(said, answers.len(), "not asked:\n{out}");
+    (status, out)
+}
+
+/// The passwords sudo takes on host-a and host-b.
+fn sudo_takes(f: &Fake, a: &str, b: &str) {
+    fs::write(f.dir.join("password-a"), a).unwrap();
+    fs::write(f.dir.join("password-b"), b).unwrap();
+}
+
+const ASKED_ONCE: &str = "sudo password for host-a, host-b (asked once";
+
+#[test]
+fn a_password_that_every_host_takes_is_asked_once_before_anything_is_made_ready() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-password");
+    sudo_takes(&f, "hunter-2", "hunter-2");
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
     assert!(status.success(), "{out}");
+    assert!(out.contains("nothing more is asked"), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    assert_eq!(sudo_asks(&calls), ["a", "b", "a"], "{calls}");
-    // both are shown to their end, after the last password
-    let last = calls.rfind("sudo runyard host sync-start ").unwrap();
-    assert_eq!(
-        calls[last..].matches("sync-follow --events").count(),
-        2,
+    // tried on each before a token or a build goes anywhere, and no start asks for one itself
+    let tried: Vec<usize> = calls
+        .match_indices("sudo -k -S -p '' true")
+        .map(|x| x.0)
+        .collect();
+    assert_eq!(tried.len(), 2, "{calls}");
+    let upload = calls.find("mktemp").expect(&calls);
+    assert!(tried.iter().all(|t| *t < upload), "{calls}");
+    assert_eq!(sudo_asks(&calls), [""; 0], "{calls}");
+    let start = "sudo -k -S -p '' runyard host sync-start ";
+    assert_eq!(calls.matches(start).count(), 2, "{calls}");
+    // a session is held on each host before its files are put there
+    for h in ["host-a", "host-b"] {
+        let at = |what: &str| {
+            calls
+                .lines()
+                .position(|l| l.contains(h) && l.contains(what))
+                .expect(&calls)
+        };
+        assert!(at("echo held") < at("mktemp"), "{calls}");
+    }
+    assert_eq!(calls.matches("sync-follow --events").count(), 2, "{calls}");
+    // the password is on no command line and not on the terminal
+    assert!(
+        !calls.contains("hunter-2") && !out.contains("hunter-2"),
+        "{calls}{out}"
+    );
+    // no token and no job is left on a host
+    assert!(
+        !fs::read_dir(&f.dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("up-")),
         "{calls}"
     );
-    // the bell: at each password and at the question
-    assert_eq!(out.matches('\x07').count(), 4, "{out:?}");
+}
+
+#[test]
+fn a_host_with_another_password_is_asked_for_its_own() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-two-passwords");
+    sudo_takes(&f, "one", "two");
+    let own = "sudo password for host-b (";
+    let (status, out) = sync_on_a_terminal(
+        &f,
+        &file,
+        &[(ASKED_ONCE, "one"), (own, "wrong"), (own, "two")],
+    );
+    assert!(status.success(), "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    // host-a took the first and is not tried again
+    let tried = |h: &str| {
+        calls
+            .lines()
+            .filter(|l| l.contains(h) && l.ends_with("-p '' true"))
+            .count()
+    };
+    assert_eq!((tried("host-a"), tried("host-b")), (1, 3), "{calls}");
+}
+
+#[test]
+fn a_host_without_a_password_is_left_out_and_the_others_go_on() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-leave-out");
+    sudo_takes(&f, "one", "two");
+    let (status, out) = sync_on_a_terminal(
+        &f,
+        &file,
+        &[(ASKED_ONCE, "one"), ("sudo password for host-b (", "")],
+    );
+    assert_eq!(status.code(), Some(1), "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let ready = |h: &str| calls.lines().any(|l| l.contains(h) && l.contains("mktemp"));
+    assert!(ready("host-a") && !ready("host-b"), "{calls}");
+    assert!(
+        out.contains("host-b: no password that sudo takes there"),
+        "{out}"
+    );
+    assert!(out.contains("not as declared: host-b."), "{out}");
+}
+
+#[test]
+fn without_any_password_nothing_is_changed() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-give-up");
+    sudo_takes(&f, "one", "one");
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "")]);
+    assert_eq!(status.code(), Some(1), "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    for not in ["mktemp", "variable set", "variable delete"] {
+        assert!(!calls.contains(not), "{not}: {calls}");
+    }
+}
+
+#[test]
+fn hosts_whose_sudo_asks_for_no_password_are_not_asked_for() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-no-password-needed");
+    fs::write(f.dir.join("sudo-is-free"), "").unwrap();
+    let (status, out) = sync_on_a_terminal(&f, &file, &[]);
+    assert!(status.success(), "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let start = "sudo -n runyard host sync-start ";
+    assert_eq!(calls.matches(start).count(), 2, "{calls}");
 }

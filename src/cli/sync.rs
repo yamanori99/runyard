@@ -2,7 +2,7 @@
 //! tool, normally in a private repository of its own cloned to ~/.config/runyard.
 //!
 //! It shows the plan and, on a terminal, asks once (y/N; --yes does not ask), then changes each host in
-//! one ssh session (so sudo asks for the password once per host):
+//! one ssh session, with the sudo password asked for once, before any of them:
 //!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
 //!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
 //!      go offline first, a runner with a job keeps it until the job ends (host/master.rs),
@@ -2331,6 +2331,30 @@ pub fn run(o: &Opts) -> Result<i32, String> {
         ));
     }
 
+    // the passwords now, while a person is here: from here on nothing waits for one
+    let to_change: Vec<&Live> = live
+        .iter()
+        .filter(|l| !l.plan.steps.is_empty() || !l.state.pending.is_empty())
+        .collect();
+    let sudo = ask_passwords(
+        to_change
+            .iter()
+            .filter(|l| starts_at_once(&l.state))
+            .map(|l| l.spec.name.as_str())
+            .collect(),
+        &mut rp,
+    )?;
+    if sudo.len() == to_change.len() && !sudo.is_empty() {
+        if sudo.values().all(|s| matches!(s, Sudo::GivenUp)) {
+            return Ok(rp.verdict(
+                false,
+                "no host has a password that sudo takes; nothing was changed",
+                Some("runyard sync again when you have it"),
+            ));
+        }
+        rp.ok("nothing more is asked from here on; you can leave this running");
+    }
+
     // the groups first: an organization runner registers into its group
     for (org, ch) in &group_changes {
         match crate::orggroup::apply(&gh, org, ch) {
@@ -2381,8 +2405,8 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
 
     // What each host needs is made ready first, on all of them at the same time. Then a job is
-    // started on every host, so that the sudo passwords are asked right after one another, and
-    // then the jobs are shown: closing the view stops nothing.
+    // started on every host with the password typed before (a host that asks for its own, right
+    // after one another), and then the jobs are shown: closing the view stops nothing.
     let mut started = vec![];
     let mut todo: Vec<(&Live, Vec<String>)> = vec![];
     // the host whose heading came last: what follows it is read as that host's
@@ -2435,37 +2459,35 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             ));
             continue;
         }
+        if matches!(sudo.get(&l.spec.name), Some(Sudo::GivenUp)) {
+            results.push((
+                l.spec.name.clone(),
+                Outcome::Failed,
+                "no password that sudo takes there; nothing was changed".into(),
+            ));
+            continue;
+        }
         todo.push((l, forget));
     }
-    let mut sent = Builds::default();
-    while !todo.is_empty() {
-        let ready = make_ready(&fleet, &todo, o.wait_timeout, &mut sent, &mut rp);
-        let mut unanswered = vec![];
-        for ((l, forget), ready) in todo.into_iter().zip(ready) {
+    if !todo.is_empty() {
+        let ready = make_ready(&fleet, &todo, o.wait_timeout, &mut rp);
+        let said = start_with_passwords(&todo, &ready, &sudo);
+        for (((l, _), ready), said) in todo.iter().zip(ready).zip(said) {
             rp.heading(&l.spec.name, None);
             last_heading = Some(&l.spec.name);
-            match ready.and_then(|r| start_host(l, r, &mut rp)) {
-                Ok(Start::Follow) => started.push(l),
+            match ready.and_then(|r| match said {
+                Some(said) => started_with_password(r, said, &mut rp),
+                None => start_host(l, r, &mut rp),
+            }) {
+                Ok(Start::Follow) => started.push(*l),
                 Ok(Start::Finished) => {
                     let (how, text) = made(l, l.plan.steps.len());
                     results.push((l.spec.name.clone(), how, text));
                 }
-                Ok(Start::NoSudo) => unanswered.push((l, forget)),
                 // said once, with the other hosts' results below
                 Err(e) => results.push((l.spec.name.clone(), Outcome::Failed, e)),
             }
         }
-        todo = unanswered;
-        if todo.is_empty() || !ask_sudo_again(&todo, &mut rp)? {
-            break;
-        }
-    }
-    for (l, _) in todo {
-        results.push((
-            l.spec.name.clone(),
-            Outcome::Failed,
-            "sudo did not let the sync start there (see above); nothing was changed".into(),
-        ));
     }
     for l in &started {
         // each host was started under its heading, and others may have been started since:
@@ -2811,6 +2833,8 @@ impl Builds {
 /// the host are deleted when this is dropped.
 struct Ready {
     _files: Vec<TokenFile>,
+    /// Keeps the files there until then. After `_files`: they are deleted first.
+    _held: Option<crate::run::Held>,
     /// The job's file on the host. `sync-start` deletes it first of all, so while it is there,
     /// sudo has not run it.
     job: String,
@@ -2835,8 +2859,6 @@ enum Start {
     Follow,
     /// Nothing is left to follow: an update alone, by bootstrap, which showed its output.
     Finished,
-    /// sudo did not run it (no password in time, or not the right one); nothing was changed.
-    NoSudo,
 }
 
 /// Make every host of `todo` ready at the same time, in its order: tokens from GitHub, the build
@@ -2845,19 +2867,19 @@ fn make_ready(
     fleet: &Fleet,
     todo: &[(&Live, Vec<String>)],
     wait_timeout: u64,
-    builds: &mut Builds,
     rp: &mut Report,
 ) -> Vec<Result<Ready, String>> {
     use crate::builds::CtrlC;
     if todo.len() > 1 {
         rp.heading("prepare", None);
         rp.aside(&format!(
-            "{} at the same time; then sudo asks for the password on each, one right after another",
+            "{} at the same time, then their syncs start",
             count(todo.len(), "host", "hosts")
         ));
         rp.flush();
     }
     let _guard = CtrlC::catch();
+    let mut builds = Builds::default();
     for (l, _) in todo.iter().filter(|(l, _)| l.state.can_install) {
         for s in &l.plan.steps {
             if let Step::Update { to, .. } = s
@@ -2874,7 +2896,7 @@ fn make_ready(
         }
     }
     rp.flush();
-    let builds = &*builds;
+    let builds = &builds;
     let mut ready: Vec<Result<Ready, String>> = std::thread::scope(|s| {
         let made: Vec<_> = todo
             .iter()
@@ -2906,23 +2928,6 @@ fn bell(rp: &mut Report) {
     }
 }
 
-/// sudo did not start the sync on the hosts of `todo`: whether to ask for their passwords again.
-/// The question waits as long as it takes. Without a terminal the answer is no.
-fn ask_sudo_again(todo: &[(&Live, Vec<String>)], rp: &mut Report) -> Result<bool, String> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Ok(false);
-    }
-    let names: Vec<&str> = todo.iter().map(|(l, _)| l.spec.name.as_str()).collect();
-    rp.flush();
-    rp.raw(b"\n");
-    bell(rp);
-    crate::cli::admin::confirm(&format!(
-        "sudo did not let the sync start on {}. Ask for the password again?",
-        names.join(", ")
-    ))
-}
-
 fn make_host_ready(
     fleet: &Fleet,
     l: &Live,
@@ -2932,6 +2937,9 @@ fn make_host_ready(
 ) -> Result<Ready, String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
+    // without it the files go some seconds after the last upload, which may be long before the
+    // other hosts are ready; a start then says that its job is gone
+    let held = crate::run::Held::on(host).ok();
     let mut files: Vec<TokenFile> = vec![];
     let mut steps: Vec<JobStep> = forget
         .iter()
@@ -3065,10 +3073,200 @@ fn make_host_ready(
     };
     Ok(Ready {
         _files: files,
+        _held: held,
         job: path,
         how,
         copied,
         rest,
+    })
+}
+
+/// How sudo is used on a host.
+enum Sudo {
+    /// It asks for no password there.
+    Free,
+    /// With this password, which it took.
+    Password(std::sync::Arc<crate::run::Secret>),
+    /// It took none, and the person gave up.
+    GivenUp,
+}
+
+impl Sudo {
+    fn password(&self) -> Option<&crate::run::Secret> {
+        match self {
+            Sudo::Password(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// The start of its sync returns at once, with little to show: it can run with its output read.
+fn starts_at_once(s: &HostState) -> bool {
+    s.sync_install && s.events
+}
+
+/// Ask for the sudo password before anything is made ready: once for all `hosts`, and again only
+/// for a host whose sudo did not take it. Each is tried at once, so that nobody has to be there
+/// later. Without a terminal nothing is asked, and each start is left to its own sudo.
+fn ask_passwords(hosts: Vec<&str>, rp: &mut Report) -> Result<BTreeMap<String, Sudo>, String> {
+    use std::io::IsTerminal;
+    use std::sync::Arc;
+    let mut known = BTreeMap::new();
+    if hosts.is_empty() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(known);
+    }
+    let taken = |hosts: &[&str], p: Option<&crate::run::Secret>| -> Vec<Result<(), String>> {
+        std::thread::scope(|s| {
+            let each: Vec<_> = hosts
+                .iter()
+                .map(|h| {
+                    s.spawn(move || {
+                        let o = Captured::sudo(h, "true", p)?;
+                        match o.status.code() {
+                            Some(0) => Ok(()),
+                            // ssh's own failure says nothing about the password
+                            Some(255) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                            _ => Err(String::new()),
+                        }
+                    })
+                })
+                .collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap_or_else(|_| Err("internal error".into())))
+                .collect()
+        })
+    };
+    let mut left = vec![];
+    for (h, free) in hosts.iter().zip(taken(&hosts, None)) {
+        match free {
+            Ok(()) => {
+                known.insert(h.to_string(), Sudo::Free);
+            }
+            Err(_) => left.push(*h),
+        }
+    }
+    let ask = |rp: &mut Report, what: &str| -> Result<Option<Arc<crate::run::Secret>>, String> {
+        rp.flush();
+        bell(rp);
+        let p = rpassword::prompt_password(what)
+            .map(crate::run::Secret::new)
+            .map_err(|e| format!("cannot read the password: {e}"))?;
+        Ok((!p.is_empty()).then(|| Arc::new(p)))
+    };
+    if left.is_empty() {
+        return Ok(known);
+    }
+    // the same password on several hosts is typed once
+    let first = ask(
+        rp,
+        &format!(
+            "sudo password for {} (asked once, not stored; Enter alone: give up): ",
+            left.join(", ")
+        ),
+    )?;
+    let Some(first) = first else {
+        for h in left {
+            known.insert(h.to_string(), Sudo::GivenUp);
+        }
+        return Ok(known);
+    };
+    let results = taken(&left, Some(&first));
+    for (h, r) in left.into_iter().zip(results) {
+        let mut r = r;
+        let mut p = Arc::clone(&first);
+        // another password is sent to the host it was typed for only
+        for _ in 0..3 {
+            let Err(why) = &r else { break };
+            let why = if why.is_empty() {
+                "sudo did not take it".to_string()
+            } else {
+                why.clone()
+            };
+            rp.warn(&format!("{h}: {why}"));
+            let Some(next) = ask(
+                rp,
+                &format!("sudo password for {h} (Enter alone: leave this host out): "),
+            )?
+            else {
+                break;
+            };
+            r = taken(&[h], Some(&next)).pop().unwrap_or(Ok(()));
+            p = next;
+        }
+        known.insert(
+            h.to_string(),
+            match r {
+                Ok(()) => Sudo::Password(p),
+                Err(_) => Sudo::GivenUp,
+            },
+        );
+    }
+    Ok(known)
+}
+
+/// What the start on a host answered, and whether its job is still there (sudo did not run it).
+type Said = Result<(std::process::Output, bool), String>;
+
+/// Start the syncs of the hosts whose password is known, all at the same time. None: that host's
+/// is started on its own, by `start_host`.
+fn start_with_passwords(
+    todo: &[(&Live, Vec<String>)],
+    ready: &[Result<Ready, String>],
+    sudo: &BTreeMap<String, Sudo>,
+) -> Vec<Option<Said>> {
+    std::thread::scope(|s| {
+        let each: Vec<_> = todo
+            .iter()
+            .zip(ready)
+            .map(|((l, _), ready)| {
+                let host = l.spec.name.as_str();
+                let sudo = sudo.get(host)?;
+                let ready = ready.as_ref().ok()?;
+                let How::Command(cmd) = &ready.how else {
+                    return None;
+                };
+                let cmd = cmd.strip_prefix("sudo ")?;
+                Some(s.spawn(move || {
+                    let o = Captured::sudo(host, cmd, sudo.password())?;
+                    let there = !o.status.success() && job_is_there(host, &ready.job);
+                    Ok((o, there))
+                }))
+            })
+            .collect();
+        each.into_iter()
+            .map(|t| t.map(|t| t.join().unwrap_or_else(|_| Err("internal error".into()))))
+            .collect()
+    })
+}
+
+/// Lay out what the start on a host said.
+fn started_with_password(ready: Ready, said: Said, rp: &mut Report) -> Result<Start, String> {
+    if let Some(name) = &ready.copied {
+        rp.ok(&remote::copied(name));
+    }
+    let (o, there) = said?;
+    if o.status.success() {
+        return Ok(if ready.rest {
+            Start::Follow
+        } else {
+            Start::Finished
+        });
+    }
+    let why = [&o.stdout, &o.stderr]
+        .iter()
+        .flat_map(|t| {
+            String::from_utf8_lossy(t)
+                .lines()
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(if there {
+        format!("sudo did not let the sync start there ({why}); nothing was changed")
+    } else {
+        format!("the sync could not be started there ({why}); nothing was changed")
     })
 }
 
@@ -3137,7 +3335,9 @@ fn start_host(l: &Live, ready: Ready, rp: &mut Report) -> Result<Start, String> 
         Some(INSTALL_FAILED) => Err(format!(
             "runyard was not installed on {host} (see above); nothing else was changed there"
         )),
-        _ if job_is_there(host, &ready.job) => Ok(Start::NoSudo),
+        _ if job_is_there(host, &ready.job) => {
+            Err("sudo did not let the sync start there (see above); nothing was changed".into())
+        }
         _ => Err("the sync could not be started there (see above); nothing was changed".into()),
     }
 }
