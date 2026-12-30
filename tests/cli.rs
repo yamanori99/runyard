@@ -343,6 +343,8 @@ fn status_summary_says_what_is_wrong_and_what_it_could_not_tell() {
         "printf 'ActiveState=activating\nSubState=auto-restart\nResult=success\n'",
     );
     assert_eq!(summary(&f)["faults"], serde_json::json!([]));
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert_eq!(code, 0, "{out}");
     f.tool(
         "systemctl",
         "printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\n'",
@@ -351,6 +353,8 @@ fn status_summary_says_what_is_wrong_and_what_it_could_not_tell() {
         summary(&f)["faults"],
         serde_json::json!(["example/paper-2026 #1 failed"])
     );
+    let (code, out, _) = f.run(&["--root", &root_arg(&f), "status"]);
+    assert_eq!(code, 1, "{out}");
     // systemd does not answer: not known, and not well
     f.tool("systemctl", "echo 'no bus' >&2; exit 1");
     let v = summary(&f);
