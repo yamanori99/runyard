@@ -439,8 +439,9 @@ fn events_followed_on_a_terminal_are_not_wrapped() {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
+            // null_mut, not null: macOS takes *mut here and Linux *const, which *mut turns into
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
         )
     };
     assert_eq!(rc, 0, "openpty");
