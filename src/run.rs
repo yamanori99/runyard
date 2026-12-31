@@ -13,10 +13,19 @@
 //! Anything that needs root and may ask for a password runs as an [`Interactive`] session.
 //! `tests/process_rules.rs` checks that ssh and gh are started nowhere else.
 
+use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering::SeqCst};
 use std::sync::mpsc::Receiver;
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
+
+/// How many seconds ssh may take to connect to a host: a way through a relay or a jump host can
+/// take many of them and still work.
+const CONNECT_SECS: u64 = 30;
 
 /// A command that runyard reads the output of: it can never wait for input.
 pub struct Captured {
@@ -66,12 +75,14 @@ impl Captured {
     }
 
     /// As [`Captured::ssh`], with your ssh-agent forwarded for this one call.
+    /// It connects by itself: a shared [`Connection`] forwards no agent.
     pub fn ssh_with_agent(host: &str, remote: &str) -> Result<Captured, String> {
-        Captured::ssh_with(&["-A"], host, remote)
+        check_unattended(remote)?;
+        Ok(Captured::ssh_unshared(&["-A"], host, remote, CONNECT_SECS))
     }
 
     fn ssh_with(extra: &[&str], host: &str, remote: &str) -> Result<Captured, String> {
-        Captured::ssh_connecting(extra, host, remote, 10)
+        Captured::ssh_connecting(extra, host, remote, CONNECT_SECS)
     }
 
     /// As [`Captured::ssh`], with `limit` for the connection (for [`Captured::output_within`]).
@@ -90,6 +101,13 @@ impl Captured {
     }
 
     fn ssh_unchecked(extra: &[&str], host: &str, remote: &str, connect_secs: u64) -> Captured {
+        let shared = shared_options(host);
+        let mut options: Vec<&str> = shared.iter().map(String::as_str).collect();
+        options.extend(extra);
+        Captured::ssh_unshared(&options, host, remote, connect_secs)
+    }
+
+    fn ssh_unshared(extra: &[&str], host: &str, remote: &str, connect_secs: u64) -> Captured {
         let mut cmd = Command::new("ssh");
         cmd.args(["-o", "BatchMode=yes", "-o"])
             .arg(format!("ConnectTimeout={connect_secs}"))
@@ -112,7 +130,12 @@ impl Captured {
         line.0.push_str(&p.0);
         line.0.push('\n');
         // -k: this password, not one sudo remembers; -p '': no prompt among what is read here
-        let c = Captured::ssh_unchecked(&[], host, &format!("sudo -k -S -p '' {remote}"), 10);
+        let c = Captured::ssh_unchecked(
+            &[],
+            host,
+            &format!("sudo -k -S -p '' {remote}"),
+            CONNECT_SECS,
+        );
         c.output_with_input(line.0.as_bytes())
     }
 
@@ -252,10 +275,266 @@ impl Drop for Secret {
     }
 }
 
+/// The control socket of each host that has a [`Connection`] now.
+static SHARED: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+
+fn shared() -> MutexGuard<'static, BTreeMap<String, PathBuf>> {
+    SHARED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What makes an ssh to `host` use its [`Connection`]; nothing without one. When the connection
+/// has ended meanwhile, ssh finds no one at the socket and connects by itself.
+fn shared_options(host: &str) -> Vec<String> {
+    shared().get(host).map_or_else(Vec::new, |socket| {
+        vec![
+            "-o".into(),
+            "ControlMaster=no".into(),
+            "-o".into(),
+            format!("ControlPath={}", socket.display()),
+        ]
+    })
+}
+
+/// What a [`Connection`] leaves behind if the program ends without dropping it. Never freed, so
+/// that a signal handler can read it at any time.
+struct Traces {
+    /// The ssh's process, the leader of a group of its own; 0: none.
+    group: AtomicI32,
+    socket: CString,
+    dir: CString,
+    cleared: AtomicBool,
+    next: AtomicPtr<Traces>,
+}
+
+static TRACES: AtomicPtr<Traces> = AtomicPtr::new(std::ptr::null_mut());
+
+impl Traces {
+    fn new(dir: CString, socket: CString) -> &'static Traces {
+        let t: &'static Traces = Box::leak(Box::new(Traces {
+            group: AtomicI32::new(0),
+            socket,
+            dir,
+            cleared: AtomicBool::new(false),
+            next: AtomicPtr::new(std::ptr::null_mut()),
+        }));
+        let _ = TRACES.try_update(SeqCst, SeqCst, |first| {
+            t.next.store(first, SeqCst);
+            Some(std::ptr::from_ref(t).cast_mut())
+        });
+        t
+    }
+
+    /// Tell the ssh to end (and what it started, such as the ssh of a jump host).
+    fn stop(&self) {
+        let group = self.group.swap(0, SeqCst);
+        if group > 0 {
+            // SAFETY: signals the process group of a child that was not waited for yet.
+            unsafe {
+                libc::kill(-group, libc::SIGTERM);
+                libc::kill(-group, libc::SIGCONT);
+            }
+        }
+    }
+
+    fn remove_files(&self) {
+        if !self.cleared.swap(true, SeqCst) {
+            // SAFETY: valid C strings; the directory was made by this program.
+            unsafe {
+                libc::unlink(self.socket.as_ptr());
+                libc::rmdir(self.dir.as_ptr());
+            }
+        }
+    }
+}
+
+/// Ends every [`Connection`], then the program as the signal would have. Only calls that are
+/// async-signal-safe.
+extern "C" fn end_connections(signal: libc::c_int) {
+    let mut at = TRACES.load(SeqCst);
+    // SAFETY: null, or a `Traces`, which is never freed.
+    while let Some(t) = unsafe { at.as_ref() } {
+        t.stop();
+        t.remove_files();
+        at = t.next.load(SeqCst);
+    }
+    // SAFETY: the default action, taken once this handler returns.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+}
+
+/// One connection to a host, shared by every ssh to it until this is dropped: each of them then
+/// only opens a session on it. The ssh that holds it is a child of this program, not one that
+/// ssh puts in the background (ControlPersist), which would keep an error output open that is
+/// read here.
+///
+/// sshd allows a number of sessions on a connection at once (MaxSessions, 10 unless set). A sync
+/// has two at most: [`Held`] and one command.
+pub struct Connection {
+    host: String,
+    child: Child,
+    traces: &'static Traces,
+}
+
+impl Connection {
+    /// From the start of ssh until the connection can be used: connecting and signing in.
+    const READY_WITHIN: Duration = Duration::from_secs(2 * CONNECT_SECS);
+
+    /// Connect to `host`. None: ssh ended early, and each command connects by itself, as without
+    /// this (it then also says what is wrong). Err: the host did not answer in the time a
+    /// command would wait too, so there is no use in trying again.
+    pub fn open(host: &str) -> Result<Option<Connection>, String> {
+        static HANDLERS: Once = Once::new();
+        HANDLERS.call_once(|| {
+            for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
+                // SAFETY: the handler makes only async-signal-safe calls. A signal that is
+                // ignored (nohup) or handled already stays so.
+                unsafe {
+                    let before = libc::signal(
+                        s,
+                        end_connections as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                    );
+                    if before != libc::SIG_DFL {
+                        libc::signal(s, before);
+                    }
+                }
+            }
+        });
+        let Some((socket, traces)) = private_socket() else {
+            return Ok(None);
+        };
+        let Some((said, child)) = start_shared(host, &socket) else {
+            traces.remove_files();
+            return Ok(None);
+        };
+        traces
+            .group
+            .store(i32::try_from(child.id()).unwrap_or(0), SeqCst);
+        // dropped on each way out below that does not return it
+        let mut c = Connection {
+            host: host.to_string(),
+            child,
+            traces,
+        };
+        let start = Instant::now();
+        loop {
+            match c.child.try_wait() {
+                Ok(None) if socket.exists() => {
+                    shared().insert(host.to_string(), socket);
+                    return Ok(Some(c));
+                }
+                Ok(None) if start.elapsed() < Self::READY_WITHIN => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(None) => {
+                    return Err(format!(
+                        "no connection within {} s",
+                        Self::READY_WITHIN.as_secs()
+                    ));
+                }
+                Ok(Some(_)) => {
+                    // it is waited for: its number may belong to another process now
+                    c.traces.group.store(0, SeqCst);
+                    return ended_early(start.elapsed(), &read_all(&said)).map(|()| None);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+}
+
+/// The ssh of a [`Connection`] ended after `waited`, having `said` this.
+fn ended_early(waited: Duration, said: &str) -> Result<(), String> {
+    if waited < Duration::from_secs(CONNECT_SECS - 1) {
+        return Ok(());
+    }
+    Err(said
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .map_or_else(
+            || format!("no connection within {CONNECT_SECS} s"),
+            str::to_string,
+        ))
+}
+
+/// A path for a control socket in a new directory that only this user can enter. In /tmp: the
+/// path of a socket may have 104 bytes on macOS, where $TMPDIR alone takes half of them.
+fn private_socket() -> Option<(PathBuf, &'static Traces)> {
+    let mut dir = *b"/tmp/runyard-ssh.XXXXXX\0";
+    // SAFETY: a writable, NUL-terminated template; mkdtemp makes the directory with mode 0700.
+    if unsafe { libc::mkdtemp(dir.as_mut_ptr().cast()) }.is_null() {
+        return None;
+    }
+    let dir = CString::from_vec_with_nul(dir.to_vec()).ok()?;
+    let path = format!("{}/s", dir.to_str().ok()?);
+    let traces = Traces::new(dir, CString::new(path.as_str()).ok()?);
+    Some((PathBuf::from(path), traces))
+}
+
+/// Start the ssh that holds a [`Connection`]. Its errors go to a file without a name, not to a
+/// pipe that something it started could keep open.
+fn start_shared(host: &str, socket: &Path) -> Option<(std::fs::File, Child)> {
+    use std::os::unix::process::CommandExt;
+    let file = socket.with_extension("err");
+    let said = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .open(&file)
+        .ok()?;
+    let _ = std::fs::remove_file(&file);
+    let child = Command::new("ssh")
+        .args(["-M", "-N", "-T", "-o", "BatchMode=yes"])
+        .args(["-o", &format!("ConnectTimeout={CONNECT_SECS}")])
+        // a connection that is gone is noticed after a minute
+        .args(["-o", "ServerAliveInterval=15"])
+        .args(["-o", "ServerAliveCountMax=4"])
+        // whatever ~/.ssh/config says: not in the background, and no forwarding for the sync
+        .args(["-o", "ControlPersist=no"])
+        .args(["-o", "ClearAllForwardings=yes"])
+        .args(["-o", &format!("ControlPath={}", socket.display())])
+        .args(["--", host])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(said.try_clone().ok()?)
+        // Ctrl-C reaches this program, which then deletes what it put on the hosts over it
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    Some((said, child))
+}
+
+fn read_all(file: &std::fs::File) -> String {
+    use std::io::{Read, Seek};
+    let (mut file, mut text) = (file, vec![]);
+    let _ = file.rewind();
+    let _ = file.read_to_end(&mut text);
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        shared().remove(&self.host);
+        self.traces.stop();
+        let end = Instant::now() + Duration::from_secs(2);
+        while matches!(self.child.try_wait(), Ok(None)) {
+            if Instant::now() > end {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.traces.remove_files();
+    }
+}
+
 /// A session kept open on a host until this is dropped. When the last session of a user ends,
 /// systemd-logind deletes the user's files in /dev/shm some seconds later (RemoveIPC): what was
 /// put there for a later command stays only while a session is held.
-pub struct Held(std::process::Child);
+pub struct Held(Child);
 
 impl Held {
     pub fn on(host: &str) -> Result<Held, String> {
@@ -298,7 +577,9 @@ impl Interactive {
     pub fn ssh(host: &str, remote: &str) -> Interactive {
         let mut cmd = Command::new("ssh");
         // LogLevel=ERROR: not "Connection to <host> closed." after each command
-        cmd.args(["-t", "-o", "LogLevel=ERROR", "--", host, remote]);
+        cmd.args(["-t", "-o", "LogLevel=ERROR"])
+            .args(shared_options(host))
+            .args(["--", host, remote]);
         Interactive {
             cmd,
             what: "ssh".into(),
@@ -371,6 +652,53 @@ mod tests {
         let o = within("sleep 30 >/dev/null & echo out", 20_000).unwrap();
         assert_eq!(o.stdout, b"out\n");
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_host_that_took_all_the_time_to_connect_is_not_tried_again() {
+        // a fast end (no such option, no access): each command tries by itself and says why
+        assert_eq!(ended_early(Duration::from_secs(2), "refused"), Ok(()));
+        let all = Duration::from_secs(CONNECT_SECS);
+        assert_eq!(
+            ended_early(all, "note\r\nConnection to h timed out\r\n\n"),
+            Err("Connection to h timed out".into())
+        );
+        assert!(ended_early(all, "").is_err());
+    }
+
+    #[test]
+    fn a_control_socket_has_a_short_path_in_a_private_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let (socket, traces) = private_socket().unwrap();
+        // ssh binds it under a longer name first (17 bytes more)
+        assert!(socket.as_os_str().len() + 17 < 104);
+        let dir = socket.parent().unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::write(&socket, "").unwrap();
+        traces.remove_files();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn only_a_connected_host_is_reached_over_its_connection() {
+        let args = |c: &Command| -> Vec<String> {
+            c.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let path = "ControlPath=/tmp/x/s";
+        shared().insert("connected".into(), PathBuf::from("/tmp/x/s"));
+        let c = Captured::ssh("connected", "true").unwrap();
+        assert!(args(&c.cmd).contains(&path.to_string()));
+        let c = Interactive::ssh("connected", "true");
+        assert!(args(&c.cmd).contains(&path.to_string()));
+        // the agent goes over a connection of its own
+        let c = Captured::ssh_with_agent("connected", "true").unwrap();
+        assert!(!args(&c.cmd).contains(&path.to_string()));
+        shared().remove("connected");
+        let c = Captured::ssh("connected", "true").unwrap();
+        assert!(!args(&c.cmd).iter().any(|a| a.contains("Control")));
     }
 
     #[test]

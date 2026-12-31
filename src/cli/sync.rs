@@ -23,7 +23,7 @@ use crate::config::{self, Key};
 use crate::host::master::demand;
 use crate::registration_token::Kind;
 use crate::report::{Event, Report, Same, Setting, count};
-use crate::run::{Captured, Interactive};
+use crate::run::{Captured, Connection, Interactive};
 use crate::sys::Conf;
 use crate::target::{self, Target};
 
@@ -1553,13 +1553,20 @@ fn minutes(secs: u64) -> String {
     }
 }
 
-/// The state of each host, read from all of them at the same time.
-fn read_states(hosts: &[&HostSpec]) -> Vec<Result<HostState, String>> {
+/// `read_state` over a connection that the later commands to the host share.
+fn connect_and_read(host: &str) -> Result<(Option<Connection>, HostState), String> {
+    let c = Connection::open(host)
+        .map_err(|e| format!("cannot read the host's state over ssh ({e})"))?;
+    Ok((c, read_state(host)?))
+}
+
+/// What `read` finds on each host, on all of them at the same time.
+fn read_each<T: Send>(
+    hosts: &[&HostSpec],
+    read: impl Fn(&str) -> Result<T, String> + Sync,
+) -> Vec<Result<T, String>> {
     std::thread::scope(|s| {
-        let each: Vec<_> = hosts
-            .iter()
-            .map(|h| s.spawn(|| read_state(&h.name)))
-            .collect();
+        let each: Vec<_> = hosts.iter().map(|h| s.spawn(|| read(&h.name))).collect();
         each.into_iter()
             .map(|t| {
                 t.join()
@@ -2060,11 +2067,14 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     let mut on_github: BTreeMap<String, Result<BTreeSet<String>, String>> = BTreeMap::new();
     let hosts = chosen(&fleet, o);
     let clock = std::time::Instant::now();
-    let states = read_states(&hosts);
+    let states = read_each(&hosts, connect_and_read);
+    // one connection to each host, kept to the end of this sync
+    let mut connections = vec![];
     let mut took = vec![("reading the hosts", clock.elapsed())];
     for (h, state) in hosts.into_iter().zip(states) {
         match state {
-            Ok(mut state) => {
+            Ok((connection, mut state)) => {
+                connections.extend(connection);
                 let mut unknown = vec![];
                 state.gone = gone_on_github(&fleet, h, &state, &mut on_github, &mut unknown);
                 let want = newest.wanted(&h.want);
@@ -2110,7 +2120,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
             .filter(|h| !live.iter().any(|l| l.spec.name == h.name))
             .filter(|h| !unreached.contains(&h.name))
             .collect();
-        let states = read_states(&rest);
+        let states = read_each(&rest, read_state);
         for (h, state) in rest.into_iter().zip(states) {
             match state {
                 Ok(st) => others.push((h.name.as_str(), st)),
@@ -2922,6 +2932,20 @@ enum Start {
     Finished,
 }
 
+/// What a host that is made ready says of it, for the person who waits.
+enum Doing {
+    Now(String),
+    Ready,
+    /// Its result says why.
+    Failed,
+}
+
+/// "5.2 MiB".
+fn mebibytes(bytes: u64) -> String {
+    let tenths = bytes.saturating_mul(10).div_ceil(1 << 20);
+    format!("{}.{} MiB", tenths / 10, tenths % 10)
+}
+
 /// Make every host of `todo` ready at the same time, in its order: tokens from GitHub, the build
 /// and the job, all without sudo. Ctrl-C ends it, and what was put on the hosts is deleted.
 fn make_ready(
@@ -2931,21 +2955,23 @@ fn make_ready(
     rp: &mut Report,
 ) -> Vec<Result<Ready, String>> {
     use crate::builds::CtrlC;
+    rp.heading("prepare", None);
     if todo.len() > 1 {
-        rp.heading("prepare", None);
         rp.aside(&format!(
             "{} at the same time, then their syncs start",
             count(todo.len(), "host", "hosts")
         ));
-        rp.flush();
     }
+    rp.flush();
     let _guard = CtrlC::catch();
     let mut builds = Builds::default();
     for (l, _) in todo.iter().filter(|(l, _)| l.state.can_install) {
         for s in &l.plan.steps {
-            if let Step::Update { to, .. } = s
+            if let Step::Update { to, name, .. } = s
                 && !builds.0.iter().any(|(b, _)| b == to)
             {
+                rp.aside(&format!("getting {name} from GitHub and checking it"));
+                rp.flush();
                 let got = remote::fetch_for_hosts(to).map(|(f, checks)| {
                     for c in checks {
                         rp.detail(&c);
@@ -2959,12 +2985,36 @@ fn make_ready(
     rp.flush();
     let builds = &builds;
     let mut ready: Vec<Result<Ready, String>> = std::thread::scope(|s| {
+        let (tell, told) = std::sync::mpsc::channel::<(&str, Doing)>();
         let made: Vec<_> = todo
             .iter()
             .map(|(l, forget)| {
-                s.spawn(move || make_host_ready(fleet, l, forget, wait_timeout, builds))
+                let tell = tell.clone();
+                s.spawn(move || {
+                    let host = l.spec.name.as_str();
+                    let say = |d: Doing| {
+                        let _ = tell.send((host, d));
+                    };
+                    let r = make_host_ready(fleet, l, forget, wait_timeout, builds, &say);
+                    say(if r.is_ok() {
+                        Doing::Ready
+                    } else {
+                        Doing::Failed
+                    });
+                    r
+                })
             })
             .collect();
+        drop(tell);
+        // each line as it comes, until every host has said its last
+        for (host, doing) in told {
+            match doing {
+                Doing::Now(what) => rp.aside(&format!("{host}: {what}")),
+                Doing::Ready => rp.ok(&format!("{host}: ready")),
+                Doing::Failed => rp.warn(&format!("{host}: not ready (why: see its result below)")),
+            }
+            rp.flush();
+        }
         made.into_iter()
             .map(|t| {
                 t.join()
@@ -2995,9 +3045,26 @@ fn make_host_ready(
     forget: &[String],
     wait_timeout: u64,
     builds: &Builds,
+    say: &dyn Fn(Doing),
 ) -> Result<Ready, String> {
     use crate::host::sync_job::{Job, JobStep};
     let host = &l.spec.name;
+    let tokens: usize = l
+        .plan
+        .steps
+        .iter()
+        .map(|s| match s {
+            Step::Add { .. } | Step::Switch { .. } | Step::Reregister { .. } => 2,
+            Step::Remove { repo: Some(_), .. } => 1,
+            _ => 0,
+        })
+        .sum();
+    if tokens > 0 {
+        say(Doing::Now(format!(
+            "{} from GitHub",
+            count(tokens, "token", "tokens")
+        )));
+    }
     // without it the files go some seconds after the last upload, which may be long before the
     // other hosts are ready; a start then says that its job is gone
     let held = crate::run::Held::on(host).ok();
@@ -3084,6 +3151,10 @@ fn make_host_ready(
         let f = builds
             .get(to)
             .map_err(|e| format!("{e}; nothing was changed on {host}"))?;
+        let size = std::fs::metadata(f.dir.join(&f.archive))
+            .map(|m| format!(" ({})", mebibytes(m.len())))
+            .unwrap_or_default();
+        say(Doing::Now(format!("copying {name}{size}")));
         remote::copy_to_host(host, f)?;
         copied = Some(name.clone());
         if l.state.sync_install {
@@ -3209,6 +3280,7 @@ fn ask_passwords(hosts: Vec<&str>, rp: &mut Report) -> Result<BTreeMap<String, S
     let ask = |rp: &mut Report, what: &str| -> Result<Option<Arc<crate::run::Secret>>, String> {
         rp.flush();
         bell(rp);
+        crate::ui::discard_typed_ahead();
         let p = rpassword::prompt_password(what)
             .map(crate::run::Secret::new)
             .map_err(|e| format!("cannot read the password: {e}"))?;
@@ -3218,13 +3290,15 @@ fn ask_passwords(hosts: Vec<&str>, rp: &mut Report) -> Result<BTreeMap<String, S
         return Ok(known);
     }
     // the same password on several hosts is typed once
-    let first = ask(
+    let of = left.join(", ");
+    let mut first = ask(
         rp,
-        &format!(
-            "sudo password for {} (asked once, not stored; Enter alone: give up): ",
-            left.join(", ")
-        ),
+        &format!("sudo password for {of} (asked once, not stored): "),
     )?;
+    if first.is_none() {
+        rp.warn("that was empty: type the password, or Enter alone once more to give up");
+        first = ask(rp, &format!("sudo password for {of}: "))?;
+    }
     let Some(first) = first else {
         for h in left {
             known.insert(h.to_string(), Sudo::GivenUp);
