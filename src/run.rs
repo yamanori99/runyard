@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering::SeqCst};
@@ -275,24 +276,61 @@ impl Drop for Secret {
     }
 }
 
-/// The control socket of each host that has a [`Connection`] now.
-static SHARED: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+/// The [`Connection`] of a host.
+#[derive(Clone)]
+struct Shared {
+    socket: PathBuf,
+    /// The host refuses a session beside [`Held`] (MaxSessions 1): each command must be able to
+    /// connect by itself.
+    one_session: bool,
+}
 
-fn shared() -> MutexGuard<'static, BTreeMap<String, PathBuf>> {
+/// Each host that has a [`Connection`] now.
+static SHARED: Mutex<BTreeMap<String, Shared>> = Mutex::new(BTreeMap::new());
+
+fn shared() -> MutexGuard<'static, BTreeMap<String, Shared>> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// What makes an ssh to `host` use its [`Connection`]; nothing without one. When the connection
-/// has ended meanwhile, ssh finds no one at the socket and connects by itself.
+/// For an ssh that only opens a session on a [`Connection`]. ssh reads its configuration before
+/// it looks at the control socket, so a `Match exec` there would run, and may wait, for every
+/// command: it reads none.
+const WITHOUT_CONFIG: [&str; 8] = [
+    "-F",
+    "/dev/null",
+    // Never a connection of its own: without the configuration it could go to the wrong place,
+    // as the wrong user or past the jump host.
+    "-o",
+    "ProxyCommand=false",
+    // What the system-wide configuration of macOS and Debian sends, which -F leaves out too:
+    // runyard on the host chooses its characters by the locale.
+    "-o",
+    "SendEnv=LANG",
+    "-o",
+    "SendEnv=LC_*",
+];
+
+/// What makes an ssh to `host` use its [`Connection`]; nothing without one. While the connection
+/// is there, ssh does not read its configuration ([`WITHOUT_CONFIG`]). When it has ended
+/// meanwhile, ssh reads the configuration, finds no one at the socket and connects by itself.
 fn shared_options(host: &str) -> Vec<String> {
-    shared().get(host).map_or_else(Vec::new, |socket| {
-        vec![
-            "-o".into(),
-            "ControlMaster=no".into(),
-            "-o".into(),
-            format!("ControlPath={}", socket.display()),
-        ]
-    })
+    let Some(Shared {
+        socket,
+        one_session,
+    }) = shared().get(host).cloned()
+    else {
+        return vec![];
+    };
+    let mut options = vec![
+        "-o".into(),
+        "ControlMaster=no".into(),
+        "-o".into(),
+        format!("ControlPath={}", socket.display()),
+    ];
+    if !one_session && UnixStream::connect(&socket).is_ok() {
+        options.extend(WITHOUT_CONFIG.map(String::from));
+    }
+    options
 }
 
 /// What a [`Connection`] leaves behind if the program ends without dropping it. Never freed, so
@@ -370,7 +408,8 @@ extern "C" fn end_connections(signal: libc::c_int) {
 /// read here.
 ///
 /// sshd allows a number of sessions on a connection at once (MaxSessions, 10 unless set). A sync
-/// has two at most: [`Held`] and one command.
+/// has two at most: [`Held`] and one command. Where only one is allowed, [`Held::on`] finds out,
+/// and the commands beside it connect by themselves.
 pub struct Connection {
     host: String,
     child: Child,
@@ -421,7 +460,14 @@ impl Connection {
         loop {
             match c.child.try_wait() {
                 Ok(None) if socket.exists() => {
-                    shared().insert(host.to_string(), socket);
+                    let one_session = false;
+                    shared().insert(
+                        host.to_string(),
+                        Shared {
+                            socket,
+                            one_session,
+                        },
+                    );
                     return Ok(Some(c));
                 }
                 Ok(None) if start.elapsed() < Self::READY_WITHIN => {
@@ -558,7 +604,16 @@ impl Held {
             .as_mut()
             .map_or(Ok(0), |o| std::io::Read::read(o, &mut said));
         match n {
-            Ok(1) => Ok(held),
+            Ok(1) => {
+                // an ssh without its configuration cannot connect by itself when it is refused
+                if shared_options(host).iter().any(|o| o == "-F")
+                    && !Captured::ssh(host, "true")?.succeeds()
+                    && let Some(s) = shared().get_mut(host)
+                {
+                    s.one_session = true;
+                }
+                Ok(held)
+            }
             _ => Err(format!("no session could be kept open on {host}")),
         }
     }
@@ -687,15 +742,55 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
         };
-        let path = "ControlPath=/tmp/x/s";
-        shared().insert("connected".into(), PathBuf::from("/tmp/x/s"));
-        let c = Captured::ssh("connected", "true").unwrap();
-        assert!(args(&c.cmd).contains(&path.to_string()));
-        let c = Interactive::ssh("connected", "true");
-        assert!(args(&c.cmd).contains(&path.to_string()));
+        let (socket, traces) = private_socket().unwrap();
+        let path = format!("ControlPath={}", socket.display());
+        let connected = |one_session| {
+            let socket = socket.clone();
+            shared().insert(
+                "connected".into(),
+                Shared {
+                    socket,
+                    one_session,
+                },
+            );
+        };
+        let both = || {
+            let c = Captured::ssh("connected", "true").unwrap();
+            [
+                args(&c.cmd),
+                args(&Interactive::ssh("connected", "true").cmd),
+            ]
+        };
+        let without_config = |a: &[String]| {
+            let options = a.split(|a| a == "--").next().unwrap();
+            let has = |o: [&str; 2]| options.windows(2).any(|w| w == o);
+            let has = [
+                has(["-F", "/dev/null"]),
+                has(["-o", "ProxyCommand=false"]),
+                has(["-o", "SendEnv=LC_*"]),
+            ];
+            assert!(has == [true; 3] || has == [false; 3], "{a:?}");
+            has[0]
+        };
+        // no one at the socket: ssh connects by itself, as its configuration says
+        connected(false);
+        for a in both() {
+            assert!(a.contains(&path) && !without_config(&a), "{a:?}");
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        for a in both() {
+            assert!(a.contains(&path) && without_config(&a), "{a:?}");
+        }
         // the agent goes over a connection of its own
         let c = Captured::ssh_with_agent("connected", "true").unwrap();
-        assert!(!args(&c.cmd).contains(&path.to_string()));
+        assert!(!args(&c.cmd).contains(&path) && !without_config(&args(&c.cmd)));
+        // a host that refuses a second session
+        connected(true);
+        for a in both() {
+            assert!(a.contains(&path) && !without_config(&a), "{a:?}");
+        }
+        drop(listener);
+        traces.remove_files();
         shared().remove("connected");
         let c = Captured::ssh("connected", "true").unwrap();
         assert!(!args(&c.cmd).iter().any(|a| a.contains("Control")));
