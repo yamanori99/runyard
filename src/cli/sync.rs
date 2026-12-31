@@ -1149,8 +1149,16 @@ pub fn plan_host(fleet: &Fleet, h: &HostSpec, st: &HostState, want: Option<&Want
     let mut notes = vec![];
     let mut desired = st.conf.clone();
     for (k, v) in &h.config {
-        // a host whose runyard does not know the setting yet gets it from the sync after its update
+        // Not in the job that also updates the host: the runyard there now checks every step
+        // before it installs the new one, and refuses the whole job for a setting it does not
+        // know. The sync after the update sets it.
         if k.name == GITHUB_SHARE && !st.knows_share {
+            if v != k.default {
+                notes.push(format!(
+                    "{}: the host's runyard does not know this setting yet; once the host runs 0.24.0 or later, the next runyard sync sets it to {v}",
+                    k.name
+                ));
+            }
             continue;
         }
         let (cur, _) = config::effective(&st.conf, k);
@@ -3964,6 +3972,39 @@ runs-on = false
     }
 
     #[test]
+    fn a_setting_the_host_does_not_know_yet_is_left_to_the_next_sync_and_said() {
+        let f = parse("[hosts.a]\n[hosts.b]\n").unwrap();
+        let plan = |state: &str, want: Option<&Wanted>| {
+            let p = plan_host(&f, &f.hosts[0], &parse_state(state), want);
+            let steps: Vec<String> = p.steps.iter().map(describe).collect();
+            let said = p.notes.iter().any(|n| {
+                n.starts_with("github-share: ")
+                    && n.ends_with("the next runyard sync sets it to 1/2")
+            });
+            (steps, said)
+        };
+        let up = Wanted::release("v0.24.0", false).unwrap();
+        let pinned = Wanted::release("v0.23.1", true).unwrap();
+        let old = "RUNYARD-VERSION runyard 0.23.0\nRUNYARD-INSTALL\n";
+        let installs = format!("{old}RUNYARD-SYNC-INSTALL\nRUNYARD-CONF\n");
+        // updated by this sync, whether or not its sync installs runyard itself: the update alone
+        for state in [&installs, &format!("{old}RUNYARD-CONF\n")] {
+            let (steps, said) = plan(state, Some(&up));
+            assert!(said);
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert!(steps[0].starts_with("update "), "{steps:?}");
+        }
+        // moved to a version that does not know it either, or not moved
+        let (steps, said) = plan(&installs, Some(&pinned));
+        assert!(said && !steps.iter().any(|s| s.contains("github-share")));
+        assert_eq!(plan(&installs, None), (vec![], true));
+        // the host after its update: the setting, and nothing more to say
+        let new = "RUNYARD-VERSION runyard 0.24.0\nRUNYARD-GITHUB-SHARE\nRUNYARD-CONF\n";
+        let set = vec!["config  github-share: auto -> 1/2".to_string()];
+        assert_eq!(plan(new, Some(&up)), (set, false));
+    }
+
+    #[test]
     fn the_runners_of_a_repository_follow_the_automatic_number_of_jobs() {
         let auto = Conf::parse("RUNYARD_MAX_CONCURRENT_JOBS=auto\n");
         // a host that says its size: 20 GiB and 8 CPUs have room for 4 jobs
@@ -4107,10 +4148,11 @@ runs-on = false
     #[test]
     fn a_host_as_declared_has_no_steps_and_org_records_are_left_alone() {
         let f = fleet(FILE);
-        let s = state(
+        let mut s = state(
             &[("acme.paper-2026.1", "acme/paper-2026"), ("shared", "acme")],
-            "RUNYARD_MAX_CONCURRENT_JOBS=1\n",
+            "RUNYARD_MAX_CONCURRENT_JOBS=1\nRUNYARD_GITHUB_SHARE=2/2\n",
         );
+        s.knows_share = true;
         let p = plan_host(&f, &f.hosts[1], &s, Some(&rel((0, 20, 0))));
         assert!(p.steps.is_empty(), "{:?}", p.steps);
         assert_eq!(p.notes.len(), 1);
