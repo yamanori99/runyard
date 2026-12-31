@@ -6,6 +6,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-31
+
 ### Action required
 
 - `job-network` is `isolated` by default (breaking): a job no longer reaches services on the host's `localhost`. To keep that, write `job-network = "shared"` in the host's `config` before you update.
@@ -24,6 +26,8 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Known issues
 
 - Jobs GitHub cancels as "not acquired": re-run them.
+
+**Full Changelog**: https://github.com/yamanori99/runyard/compare/v0.23.0...v0.24.0
 
 ## [0.23.1] - 2026-12-29
 
