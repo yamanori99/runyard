@@ -1002,7 +1002,7 @@ exit 0"#,
     assert!(lines[0].contains("BatchMode=yes"), "{calls}");
     assert!(lines[1].starts_with("ssh-copy-id host-a"), "{calls}");
     assert!(
-        lines[2].starts_with("ssh -o BatchMode=yes -o ConnectTimeout=10 -A -T -- host-a set -eu"),
+        lines[2].starts_with("ssh -o BatchMode=yes -o ConnectTimeout=30 -A -T -- host-a set -eu"),
         "{calls}"
     );
     assert!(
@@ -1060,7 +1060,7 @@ exit 0"#,
     assert!(
         fetches
             .iter()
-            .all(|l| l.starts_with("ssh -o BatchMode=yes -o ConnectTimeout=10 -A -T -- ")),
+            .all(|l| l.starts_with("ssh -o BatchMode=yes -o ConnectTimeout=30 -A -T -- ")),
         "{calls}"
     );
     let make = calls
@@ -3113,6 +3113,8 @@ fn sudo_takes(f: &Fake, a: &str, b: &str) {
 }
 
 const ASKED_ONCE: &str = "sudo password for host-a, host-b (asked once";
+/// The same question, once more after an empty answer.
+const ASKED_AGAIN: &str = "sudo password for host-a, host-b: ";
 
 #[test]
 fn a_password_that_every_host_takes_is_asked_once_before_anything_is_made_ready() {
@@ -3207,8 +3209,9 @@ fn a_host_without_a_password_is_left_out_and_the_others_go_on() {
 fn without_any_password_nothing_is_changed() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-give-up");
     sudo_takes(&f, "one", "one");
-    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "")]);
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, ""), (ASKED_AGAIN, "")]);
     assert_eq!(status.code(), Some(1), "{out}");
+    assert!(out.contains("no host has a password"), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     for not in ["mktemp", "variable set", "variable delete"] {
         assert!(!calls.contains(not), "{not}: {calls}");
@@ -3224,4 +3227,146 @@ fn hosts_whose_sudo_asks_for_no_password_are_not_asked_for() {
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let start = "sudo -n runyard host sync-start ";
     assert_eq!(calls.matches(start).count(), 2, "{calls}");
+}
+
+#[test]
+fn an_empty_answer_is_asked_again_once() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-empty-answer");
+    sudo_takes(&f, "hunter-2", "hunter-2");
+    let (status, out) =
+        sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, ""), (ASKED_AGAIN, "hunter-2")]);
+    assert!(status.success(), "{out}");
+    assert!(out.contains("that was empty"), "{out}");
+}
+
+#[test]
+fn an_enter_from_before_the_question_is_no_answer() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-typed-ahead");
+    sudo_takes(&f, "hunter-2", "hunter-2");
+    // the question comes some time after the plan was shown, and Enter is typed in between
+    let ssh = f.dir.join("bin/ssh");
+    let text = fs::read_to_string(&ssh).unwrap();
+    let free = r#"*"sudo -n true") "#;
+    assert!(text.contains(free));
+    fs::write(&ssh, text.replace(free, &format!("{free}sleep 2; "))).unwrap();
+    let (status, out) =
+        sync_on_a_terminal(&f, &file, &[("CI_RUNS_ON=", ""), (ASKED_ONCE, "hunter-2")]);
+    assert!(status.success(), "{out}");
+    assert!(!out.contains("that was empty"), "{out}");
+}
+
+/// The ssh of `two_hosts_and_a_sudo_without_a_password`, which can also hold a connection for
+/// others (-M) as the real one does: it stays, with its control socket, until it is told to end,
+/// and an ssh that is given that path connects by itself only when nothing is there. Each
+/// connection is a line of `connections`: the host, and `shared` or `own`.
+fn ssh_that_shares_connections(f: &Fake) {
+    let ssh = f.dir.join("bin/ssh");
+    let host = "case \"$*\" in *host-a*) h=a ;; *) h=b ;; esac\n";
+    let text = fs::read_to_string(&ssh).unwrap();
+    assert!(text.contains(host));
+    let shares = r#"p=
+all=$*
+case "$all" in *ControlPath=*) p=${all#*ControlPath=}; p=${p%% *} ;; esac
+case "$*" in
+  "-M "*)
+    echo "$h shared" >> "$FAKE_DIR/connections"
+    echo "$$ $p" >> "$FAKE_DIR/masters"
+    trap 'rm -f "$p"; exit 255' TERM
+    : > "$p"
+    while [ -e "$p" ]; do sleep 0.05; done
+    exit 255 ;;
+esac
+[ -n "$p" ] && [ -e "$p" ] || echo "$h own" >> "$FAKE_DIR/connections"
+"#;
+    fs::write(&ssh, text.replace(host, &format!("{host}{shares}"))).unwrap();
+}
+
+/// The connections made, sorted; and that nothing of the shared ones is left.
+fn connections_made(f: &Fake) -> Vec<String> {
+    let masters = fs::read_to_string(f.dir.join("masters")).unwrap();
+    assert_eq!(masters.lines().count(), 2, "{masters}");
+    for l in masters.lines() {
+        let (pid, socket) = l.split_once(' ').unwrap();
+        let socket = std::path::Path::new(socket);
+        assert!(!socket.parent().unwrap().exists(), "{socket:?} is left");
+        // one that was told to end may take a moment
+        let pid: i32 = pid.parse().unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(std::time::Instant::now() < end, "{pid} still runs");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let made = fs::read_to_string(f.dir.join("connections")).unwrap();
+    let mut made: Vec<String> = made.lines().map(str::to_string).collect();
+    made.sort();
+    made
+}
+
+#[test]
+fn a_sync_makes_one_connection_to_each_host() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-connection");
+    ssh_that_shares_connections(&f);
+    sudo_takes(&f, "hunter-2", "hunter-2");
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
+    assert!(status.success(), "{out}");
+    assert_eq!(connections_made(&f), ["a shared", "b shared"], "{out}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    assert_eq!(calls.matches("sync-follow --events").count(), 2, "{calls}");
+    assert!(!calls.contains("hunter-2"), "{calls}");
+}
+
+#[test]
+fn a_host_whose_shared_connection_ended_is_reached_by_each_command_itself() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-connection-ended");
+    ssh_that_shares_connections(&f);
+    sudo_takes(&f, "hunter-2", "hunter-2");
+    // host-a's ends once its state was read
+    let ssh = f.dir.join("bin/ssh");
+    let text = fs::read_to_string(&ssh).unwrap();
+    let read = r#"*RUNYARD-VERSION*) cat "$FAKE_DIR/state" ;;"#;
+    assert!(text.contains(read));
+    let ends = r#"*RUNYARD-VERSION*) cat "$FAKE_DIR/state"; [ $h = b ] || rm "$p" ;;"#;
+    fs::write(&ssh, text.replace(read, ends)).unwrap();
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
+    assert!(status.success(), "{out}");
+    let made = connections_made(&f);
+    let count = |what: &str| made.iter().filter(|m| *m == what).count();
+    assert_eq!((count("a shared"), count("b shared")), (1, 1), "{made:?}");
+    assert!(count("a own") > 3 && count("b own") == 0, "{made:?}");
+}
+
+#[test]
+fn ctrl_c_ends_the_shared_connections_too() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-connection-ctrl-c");
+    ssh_that_shares_connections(&f);
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "\u{3}")]);
+    // it ends as Ctrl-C ends any program
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    assert_eq!(signal, Some(libc::SIGINT), "{out}");
+    assert_eq!(connections_made(&f), ["a shared", "b shared"], "{out}");
+}
+
+#[test]
+fn what_is_done_on_each_host_is_said_while_it_is_made_ready() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-progress");
+    fs::remove_file(f.dir.join("no-password")).unwrap();
+    // not a terminal
+    let (code, out, err) = f.run_dev(&["sync", "--file", &file, "--yes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let prepare = &out[out.find("\nprepare\n").expect(&out)..out.rfind("\nhost-a\n").expect(&out)];
+    let at = |what: &str| {
+        prepare
+            .find(what)
+            .unwrap_or_else(|| panic!("no {what:?} in:\n{out}"))
+    };
+    let got = at(" from GitHub and checking it\n");
+    for h in ["host-a", "host-b"] {
+        let tokens = at(&format!("  {h}: 3 tokens from GitHub\n"));
+        let copy = at(&format!("  {h}: copying "));
+        let ready = at(&format!("  ok {h}: ready\n"));
+        assert!(got < tokens && tokens < copy && copy < ready, "{out}");
+    }
+    assert_eq!(prepare.matches(" MiB)\n").count(), 2, "{out}");
 }

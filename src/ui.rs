@@ -29,6 +29,15 @@ pub fn columns() -> usize {
     n.max(60)
 }
 
+/// Forget what was typed on the terminal and not read yet: an Enter from before a question is no
+/// answer to it.
+pub fn discard_typed_ahead() {
+    if let Ok(tty) = std::fs::File::open("/dev/tty") {
+        // SAFETY: tcflush on a descriptor that is open here.
+        unsafe { libc::tcflush(std::os::fd::AsRawFd::as_raw_fd(&tty), libc::TCIFLUSH) };
+    }
+}
+
 /// A path as a person types it: ~/... under the home directory.
 pub fn tilde(p: &std::path::Path) -> String {
     match std::env::var_os("HOME").map(std::path::PathBuf::from) {

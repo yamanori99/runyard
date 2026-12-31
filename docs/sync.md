@@ -218,7 +218,9 @@ Then, on GitHub, `sync` handles the repository variable `CI_RUNS_ON`:
 
 ### On each host
 
-`sync` asks for the `sudo` password once, right after you confirm the plan, and tries it on every host to be changed. It asks again only for a host whose `sudo` did not take it; Enter alone leaves that host out. After that, `sync` needs nobody: it copies what the hosts need (tokens, the new build) to all of them at the same time, starts every host's job, and then shows each job to its end.
+`sync` asks for the `sudo` password once, right after you confirm the plan, and tries it on every host to be changed. What was typed before the question is dropped, and an empty answer is asked for once more before `sync` gives up. It asks again only for a host whose `sudo` did not take it; Enter alone leaves that host out. After that, `sync` needs nobody: it copies what the hosts need (tokens, the new build) to all of them at the same time and says how far each is, starts every host's job, and then shows each job to its end.
+
+`sync` makes one SSH connection to each host when it reads the host's state, and all its later commands share it (OpenSSH's `ControlMaster`, with a socket in a private directory in `/tmp`, whatever `~/.ssh/config` says about sharing). It ends with `sync`, also on Ctrl-C. If it breaks off earlier, each command connects by itself. A host that cannot be connected to within 30 seconds is out of reach.
 
 The password stays in the memory of `sync` and goes to `sudo` over SSH as input. It is never stored, never on a command line, and a password typed for one host is sent to that host only. Without a terminal, `sync` asks for nothing, and changes only hosts whose `sudo` needs no password.
 

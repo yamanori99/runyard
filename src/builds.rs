@@ -698,17 +698,15 @@ extern "C" fn on_ctrl_c(_: libc::c_int) {
     CAUGHT.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Ctrl-C ends a wait instead of the program, until this is dropped.
-pub struct CtrlC;
+/// Ctrl-C ends a wait instead of the program, until this is dropped. It holds what Ctrl-C did
+/// before.
+pub struct CtrlC(libc::sighandler_t);
 
 impl CtrlC {
     pub fn catch() -> CtrlC {
         CAUGHT.store(false, std::sync::atomic::Ordering::SeqCst);
         // SAFETY: the handler only stores into an atomic, which is async-signal-safe.
-        unsafe {
-            libc::signal(libc::SIGINT, on_ctrl_c as *const () as libc::sighandler_t);
-        }
-        CtrlC
+        CtrlC(unsafe { libc::signal(libc::SIGINT, on_ctrl_c as *const () as libc::sighandler_t) })
     }
     pub fn caught() -> bool {
         CAUGHT.load(std::sync::atomic::Ordering::SeqCst)
@@ -717,9 +715,9 @@ impl CtrlC {
 
 impl Drop for CtrlC {
     fn drop(&mut self) {
-        // SAFETY: back to the default action.
+        // SAFETY: back to the action from before `catch`.
         unsafe {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGINT, self.0);
         }
     }
 }
