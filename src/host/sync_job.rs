@@ -947,6 +947,17 @@ fn remove(
 mod tests {
     use super::*;
 
+    /// sync-start checks every step before the install that the same job may carry, so sync does
+    /// not send a host a setting that its runyard does not know (`plan_host`).
+    #[test]
+    fn a_setting_this_program_does_not_know_is_refused_before_anything_runs() {
+        let s: JobStep =
+            serde_json::from_str(r#"{"do":"config","key":"of-a-later-version","value":"1"}"#)
+                .unwrap();
+        let e = s.check().unwrap_err();
+        assert!(e.contains("unknown setting 'of-a-later-version'"), "{e}");
+    }
+
     #[test]
     fn job_round_trip_and_checks() {
         let j = r#"{"steps":[{"do":"config","key":"max-concurrent-jobs","value":"3"},
