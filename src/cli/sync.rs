@@ -2,7 +2,7 @@
 //! tool, normally in a private repository of its own cloned to ~/.config/runyard.
 //!
 //! It shows the plan and, on a terminal, asks once (y/N; --yes does not ask), then changes each host in
-//! one ssh session, with the sudo password asked for once, before any of them:
+//! one ssh session, with each host's sudo password asked for before any of them:
 //!   1. host settings that differ from the file (`config set`; [defaults] config applies to every
 //!      host, a host's own config wins). Lowering max-concurrent-jobs cuts no job: idle runners
 //!      go offline first, a runner with a job keeps it until the job ends (host/master.rs),
@@ -2464,7 +2464,7 @@ pub fn run(o: &Opts) -> Result<i32, String> {
     }
 
     // What each host needs is made ready first, on all of them at the same time. Then a job is
-    // started on every host with the password typed before (a host that asks for its own, right
+    // started on every host with the password typed for it before (a host that asks for its own, right
     // after one another), and then the jobs are shown: closing the view stops nothing.
     let mut started = vec![];
     let mut todo: Vec<(&Live, Vec<String>)> = vec![];
@@ -3218,7 +3218,7 @@ enum Sudo {
     /// It asks for no password there.
     Free,
     /// With this password, which it took.
-    Password(std::sync::Arc<crate::run::Secret>),
+    Password(crate::run::Secret),
     /// It took none, and the person gave up.
     GivenUp,
 }
@@ -3237,104 +3237,88 @@ fn starts_at_once(s: &HostState) -> bool {
     s.sync_install && s.events
 }
 
-/// Ask for the sudo password before anything is made ready: once for all `hosts`, and again only
-/// for a host whose sudo did not take it. Each is tried at once, so that nobody has to be there
-/// later. Without a terminal nothing is asked, and each start is left to its own sudo.
+/// Ask for the sudo passwords before anything is made ready: for each of `hosts` whose sudo wants
+/// one, one host after another. Each is tried at once, so that a mistake is corrected on the spot
+/// and nobody has to be there later, and only on the host it was typed for. Without a terminal
+/// nothing is asked, and each start is left to its own sudo.
 fn ask_passwords(hosts: Vec<&str>, rp: &mut Report) -> Result<BTreeMap<String, Sudo>, String> {
+    use crate::run::Secret;
     use std::io::IsTerminal;
-    use std::sync::Arc;
     let mut known = BTreeMap::new();
     if hosts.is_empty() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(known);
     }
-    let taken = |hosts: &[&str], p: Option<&crate::run::Secret>| -> Vec<Result<(), String>> {
-        std::thread::scope(|s| {
-            let each: Vec<_> = hosts
-                .iter()
-                .map(|h| {
-                    s.spawn(move || {
-                        let o = Captured::sudo(h, "true", p)?;
-                        match o.status.code() {
-                            Some(0) => Ok(()),
-                            // ssh's own failure says nothing about the password
-                            Some(255) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                            _ => Err(String::new()),
-                        }
-                    })
-                })
-                .collect();
-            each.into_iter()
-                .map(|t| t.join().unwrap_or_else(|_| Err("internal error".into())))
-                .collect()
-        })
+    let takes = |host: &str, p: Option<&Secret>| -> Result<(), String> {
+        let o = Captured::sudo(host, "true", p)?;
+        match o.status.code() {
+            Some(0) => Ok(()),
+            // ssh's own failure says nothing about the password
+            Some(255) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            _ => Err(String::new()),
+        }
     };
+    // which ask at all: no password is sent here, so all hosts at the same time
+    let free: Vec<bool> = std::thread::scope(|s| {
+        let each: Vec<_> = hosts
+            .iter()
+            .map(|h| s.spawn(move || takes(h, None).is_ok()))
+            .collect();
+        each.into_iter()
+            .map(|t| t.join().unwrap_or(false))
+            .collect()
+    });
     let mut left = vec![];
-    for (h, free) in hosts.iter().zip(taken(&hosts, None)) {
-        match free {
-            Ok(()) => {
-                known.insert(h.to_string(), Sudo::Free);
-            }
-            Err(_) => left.push(*h),
+    for (h, free) in hosts.into_iter().zip(free) {
+        if free {
+            known.insert(h.to_string(), Sudo::Free);
+        } else {
+            left.push(h);
         }
     }
-    let ask = |rp: &mut Report, what: &str| -> Result<Option<Arc<crate::run::Secret>>, String> {
+    let ask = |rp: &mut Report, what: &str| -> Result<Option<Secret>, String> {
         rp.flush();
         bell(rp);
         crate::ui::discard_typed_ahead();
         let p = rpassword::prompt_password(what)
-            .map(crate::run::Secret::new)
+            .map(Secret::new)
             .map_err(|e| format!("cannot read the password: {e}"))?;
-        Ok((!p.is_empty()).then(|| Arc::new(p)))
+        Ok((!p.is_empty()).then_some(p))
     };
-    if left.is_empty() {
-        return Ok(known);
+    if left.len() > 1 {
+        rp.aside(&format!(
+            "{} hosts ask for a sudo password: {}",
+            left.len(),
+            left.join(", ")
+        ));
     }
-    // the same password on several hosts is typed once
-    let of = left.join(", ");
-    let mut first = ask(
-        rp,
-        &format!("sudo password for {of} (asked once, not stored): "),
-    )?;
-    if first.is_none() {
-        rp.warn("that was empty: type the password, or Enter alone once more to give up");
-        first = ask(rp, &format!("sudo password for {of}: "))?;
-    }
-    let Some(first) = first else {
-        for h in left {
-            known.insert(h.to_string(), Sudo::GivenUp);
+    for h in left {
+        let again = format!("sudo password for {h} (Enter alone: leave this host out): ");
+        let mut typed = ask(rp, &format!("sudo password for {h} (not stored): "))?;
+        if typed.is_none() {
+            rp.warn(&format!(
+                "that was empty: type the password, or Enter alone once more to leave {h} out"
+            ));
+            typed = ask(rp, &again)?;
         }
-        return Ok(known);
-    };
-    let results = taken(&left, Some(&first));
-    for (h, r) in left.into_iter().zip(results) {
-        let mut r = r;
-        let mut p = Arc::clone(&first);
-        // another password is sent to the host it was typed for only
-        for _ in 0..3 {
-            let Err(why) = &r else { break };
+        let mut more = 3;
+        let sudo = loop {
+            let Some(p) = typed else { break Sudo::GivenUp };
+            let Err(why) = takes(h, Some(&p)) else {
+                break Sudo::Password(p);
+            };
             let why = if why.is_empty() {
-                "sudo did not take it".to_string()
+                "sudo did not take it"
             } else {
-                why.clone()
+                &why
             };
             rp.warn(&format!("{h}: {why}"));
-            let Some(next) = ask(
-                rp,
-                &format!("sudo password for {h} (Enter alone: leave this host out): "),
-            )?
-            else {
-                break;
-            };
-            r = taken(&[h], Some(&next)).pop().unwrap_or(Ok(()));
-            p = next;
-        }
-        known.insert(
-            h.to_string(),
-            match r {
-                Ok(()) => Sudo::Password(p),
-                Err(_) => Sudo::GivenUp,
-            },
-        );
+            if more == 0 {
+                break Sudo::GivenUp;
+            }
+            more -= 1;
+            typed = ask(rp, &again)?;
+        };
+        known.insert(h.to_string(), sudo);
     }
     Ok(known)
 }

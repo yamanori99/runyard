@@ -2925,7 +2925,7 @@ case "$*" in
   *"sudo -n true") test -e "$FAKE_DIR/sudo-is-free"; exit $? ;;
   *"sudo -n runyard host sync-start"*) ;;
   *"sudo -k -S -p '' "*)
-    read -r typed
+    read -r typed; echo "$h $typed" >> "$FAKE_DIR/typed"
     [ "$typed" = "$(cat "$FAKE_DIR/password-$h")" ] || { echo "sudo: Authentication failed, try again." >&2; exit 1; } ;;
   *"host sync-start"*)
     printf '[sudo] password for hostadmin: '
@@ -3027,12 +3027,15 @@ fn every_host_is_made_ready_before_the_first_sudo_password() {
     );
 }
 
+/// Questions, and what is typed at each.
+type Answers<'a> = &'a [(&'a str, &'a str)];
+
 /// `sync --yes` on a terminal of its own; each of `answers` is typed once its question was shown
 /// after the one before. How it ended, and what the terminal showed.
 fn sync_on_a_terminal(
     f: &Fake,
     file: &str,
-    answers: &[(&str, &str)],
+    answers: Answers,
 ) -> (std::process::ExitStatus, String) {
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -3112,16 +3115,38 @@ fn sudo_takes(f: &Fake, a: &str, b: &str) {
     fs::write(f.dir.join("password-b"), b).unwrap();
 }
 
-const ASKED_ONCE: &str = "sudo password for host-a, host-b (asked once";
-/// The same question, once more after an empty answer.
-const ASKED_AGAIN: &str = "sudo password for host-a, host-b: ";
+/// The first question for each host.
+const ASKED_A: &str = "sudo password for host-a (not stored): ";
+const ASKED_B: &str = "sudo password for host-b (not stored): ";
+/// The question after an answer that was empty or that sudo did not take.
+const AGAIN_A: &str = "sudo password for host-a (Enter alone: leave this host out): ";
+const AGAIN_B: &str = "sudo password for host-b (Enter alone: leave this host out): ";
+/// Both hosts asked, with the same password.
+const SAME_ON_BOTH: Answers = &[(ASKED_A, "hunter-2"), (ASKED_B, "hunter-2")];
+
+/// Every password that reached a host's sudo, in order: the host and the password. The starts
+/// come after the questions, on both hosts at the same time, so the last ones are sorted.
+fn passwords_sent(f: &Fake, starts: usize) -> Vec<String> {
+    let sent = fs::read_to_string(f.dir.join("typed")).unwrap_or_default();
+    let mut sent: Vec<String> = sent.lines().map(str::to_string).collect();
+    let questions = sent
+        .len()
+        .checked_sub(starts)
+        .expect("a start without a password");
+    sent[questions..].sort();
+    sent
+}
 
 #[test]
-fn a_password_that_every_host_takes_is_asked_once_before_anything_is_made_ready() {
-    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-password");
+fn each_host_is_asked_for_its_password_before_anything_is_made_ready() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-same-password");
+    // the same password on both is no reason to send it to a host it was not typed for
     sudo_takes(&f, "hunter-2", "hunter-2");
-    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
+    let (status, out) = sync_on_a_terminal(&f, &file, SAME_ON_BOTH);
     assert!(status.success(), "{out}");
+    let how_many = out.find("2 hosts ask for a sudo password: host-a, host-b");
+    assert!(how_many.is_some() && how_many < out.find(ASKED_A), "{out}");
+    assert_eq!(out.matches("sudo password for host-").count(), 2, "{out}");
     assert!(out.contains("nothing more is asked"), "{out}");
     assert!(out.contains("time: reading the hosts "), "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
@@ -3164,54 +3189,121 @@ fn a_password_that_every_host_takes_is_asked_once_before_anything_is_made_ready(
 }
 
 #[test]
-fn a_host_with_another_password_is_asked_for_its_own() {
+fn a_password_goes_only_to_the_host_it_was_typed_for() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-two-passwords");
     sudo_takes(&f, "one", "two");
-    let own = "sudo password for host-b (";
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_A, "one"), (ASKED_B, "two")]);
+    assert!(status.success(), "{out}");
+    // tried on its host, then used for the start there
+    assert_eq!(
+        passwords_sent(&f, 2),
+        ["a one", "b two", "a one", "b two"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_wrong_password_is_asked_for_again_before_the_next_host() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-wrong-password");
+    // what is wrong on host-a is right on host-b: it is not tried there
+    sudo_takes(&f, "one", "two");
     let (status, out) = sync_on_a_terminal(
         &f,
         &file,
-        &[(ASKED_ONCE, "one"), (own, "wrong"), (own, "two")],
+        &[
+            (ASKED_A, "two"),
+            (AGAIN_A, "one"),
+            (ASKED_B, "wrong"),
+            (AGAIN_B, "two"),
+        ],
     );
     assert!(status.success(), "{out}");
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    // host-a took the first and is not tried again
-    let tried = |h: &str| {
-        calls
-            .lines()
-            .filter(|l| l.contains(h) && l.ends_with("-p '' true"))
-            .count()
-    };
-    assert_eq!((tried("host-a"), tried("host-b")), (1, 3), "{calls}");
+    assert_eq!(
+        passwords_sent(&f, 2),
+        ["a two", "a one", "b wrong", "b two", "a one", "b two"],
+        "{out}"
+    );
+    for h in ["host-a", "host-b"] {
+        let said = format!("{h}: sudo did not take it");
+        assert_eq!(out.matches(&said).count(), 1, "{out}");
+    }
+}
+
+#[test]
+fn a_host_is_left_out_after_three_more_wrong_passwords() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-wrong-four-times");
+    sudo_takes(&f, "one", "two");
+    let (status, out) = sync_on_a_terminal(
+        &f,
+        &file,
+        &[
+            (ASKED_A, "w1"),
+            (AGAIN_A, "w2"),
+            (AGAIN_A, "w3"),
+            (AGAIN_A, "w4"),
+            (ASKED_B, "two"),
+        ],
+    );
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert_eq!(
+        passwords_sent(&f, 1),
+        ["a w1", "a w2", "a w3", "a w4", "b two", "b two"],
+        "{out}"
+    );
+    assert!(out.contains("not as declared: host-a."), "{out}");
 }
 
 #[test]
 fn a_host_without_a_password_is_left_out_and_the_others_go_on() {
-    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-leave-out");
-    sudo_takes(&f, "one", "two");
-    let (status, out) = sync_on_a_terminal(
-        &f,
-        &file,
-        &[(ASKED_ONCE, "one"), ("sudo password for host-b (", "")],
-    );
-    assert_eq!(status.code(), Some(1), "{out}");
-    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
-    let ready = |h: &str| calls.lines().any(|l| l.contains(h) && l.contains("mktemp"));
-    assert!(ready("host-a") && !ready("host-b"), "{calls}");
-    assert!(
-        out.contains("host-b: no password that sudo takes there"),
-        "{out}"
-    );
-    assert!(out.contains("not as declared: host-b."), "{out}");
+    // left out: host-a after an empty answer, or host-b after a wrong one
+    let cases: [(&str, &str, &str, Answers, &[&str]); 2] = [
+        (
+            "sync-leave-out-first",
+            "host-a",
+            "host-b",
+            &[(ASKED_A, ""), (AGAIN_A, ""), (ASKED_B, "two")],
+            &["b two", "b two"],
+        ),
+        (
+            "sync-leave-out-last",
+            "host-b",
+            "host-a",
+            &[(ASKED_A, "one"), (ASKED_B, "wrong"), (AGAIN_B, "")],
+            &["a one", "b wrong", "a one"],
+        ),
+    ];
+    for (name, left_out, other, answers, sent) in cases {
+        let (f, file) = two_hosts_and_a_sudo_without_a_password(name);
+        sudo_takes(&f, "one", "two");
+        let (status, out) = sync_on_a_terminal(&f, &file, answers);
+        assert_eq!(status.code(), Some(1), "{out}");
+        assert_eq!(passwords_sent(&f, 1), sent, "{out}");
+        let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+        let ready = |h: &str| calls.lines().any(|l| l.contains(h) && l.contains("mktemp"));
+        assert!(ready(other) && !ready(left_out), "{calls}");
+        assert!(
+            out.contains(&format!("{left_out}: no password that sudo takes there")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("not as declared: {left_out}.")),
+            "{out}"
+        );
+    }
 }
 
 #[test]
 fn without_any_password_nothing_is_changed() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-give-up");
     sudo_takes(&f, "one", "one");
-    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, ""), (ASKED_AGAIN, "")]);
+    let (status, out) = sync_on_a_terminal(
+        &f,
+        &file,
+        &[(ASKED_A, ""), (AGAIN_A, ""), (ASKED_B, ""), (AGAIN_B, "")],
+    );
     assert_eq!(status.code(), Some(1), "{out}");
     assert!(out.contains("no host has a password"), "{out}");
+    assert_eq!(passwords_sent(&f, 0), [""; 0], "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     for not in ["mktemp", "variable set", "variable delete"] {
         assert!(!calls.contains(not), "{not}: {calls}");
@@ -3227,16 +3319,38 @@ fn hosts_whose_sudo_asks_for_no_password_are_not_asked_for() {
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     let start = "sudo -n runyard host sync-start ";
     assert_eq!(calls.matches(start).count(), 2, "{calls}");
+    assert!(!out.contains("sudo password"), "{out}");
+}
+
+#[test]
+fn only_the_host_whose_sudo_asks_is_asked_for() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-asks");
+    fs::write(f.dir.join("sudo-is-free"), "").unwrap();
+    let ssh = f.dir.join("bin/ssh");
+    let text = fs::read_to_string(&ssh).unwrap();
+    let free = r#"*"sudo -n true") "#;
+    assert!(text.contains(free));
+    fs::write(&ssh, text.replace(free, &format!("{free}[ $h = a ] && "))).unwrap();
+    sudo_takes(&f, "one", "two");
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_B, "two")]);
+    assert!(status.success(), "{out}");
+    assert!(!out.contains("sudo password for host-a"), "{out}");
+    // one question needs no list
+    assert!(!out.contains("ask for a sudo password"), "{out}");
+    assert_eq!(passwords_sent(&f, 1), ["b two", "b two"], "{out}");
 }
 
 #[test]
 fn an_empty_answer_is_asked_again_once() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-empty-answer");
     sudo_takes(&f, "hunter-2", "hunter-2");
-    let (status, out) =
-        sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, ""), (ASKED_AGAIN, "hunter-2")]);
+    let (status, out) = sync_on_a_terminal(
+        &f,
+        &file,
+        &[(ASKED_A, ""), (AGAIN_A, "hunter-2"), (ASKED_B, "hunter-2")],
+    );
     assert!(status.success(), "{out}");
-    assert!(out.contains("that was empty"), "{out}");
+    assert_eq!(out.matches("that was empty").count(), 1, "{out}");
 }
 
 #[test]
@@ -3249,8 +3363,15 @@ fn an_enter_from_before_the_question_is_no_answer() {
     let free = r#"*"sudo -n true") "#;
     assert!(text.contains(free));
     fs::write(&ssh, text.replace(free, &format!("{free}sleep 2; "))).unwrap();
-    let (status, out) =
-        sync_on_a_terminal(&f, &file, &[("CI_RUNS_ON=", ""), (ASKED_ONCE, "hunter-2")]);
+    let (status, out) = sync_on_a_terminal(
+        &f,
+        &file,
+        &[
+            ("CI_RUNS_ON=", ""),
+            (ASKED_A, "hunter-2"),
+            (ASKED_B, "hunter-2"),
+        ],
+    );
     assert!(status.success(), "{out}");
     assert!(!out.contains("that was empty"), "{out}");
 }
@@ -3309,7 +3430,7 @@ fn a_sync_makes_one_connection_to_each_host() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-connection");
     ssh_that_shares_connections(&f);
     sudo_takes(&f, "hunter-2", "hunter-2");
-    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
+    let (status, out) = sync_on_a_terminal(&f, &file, SAME_ON_BOTH);
     assert!(status.success(), "{out}");
     assert_eq!(connections_made(&f), ["a shared", "b shared"], "{out}");
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
@@ -3329,7 +3450,7 @@ fn a_host_whose_shared_connection_ended_is_reached_by_each_command_itself() {
     assert!(text.contains(read));
     let ends = r#"*RUNYARD-VERSION*) cat "$FAKE_DIR/state"; [ $h = b ] || rm "$p" ;;"#;
     fs::write(&ssh, text.replace(read, ends)).unwrap();
-    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "hunter-2")]);
+    let (status, out) = sync_on_a_terminal(&f, &file, SAME_ON_BOTH);
     assert!(status.success(), "{out}");
     let made = connections_made(&f);
     let count = |what: &str| made.iter().filter(|m| *m == what).count();
@@ -3341,7 +3462,7 @@ fn a_host_whose_shared_connection_ended_is_reached_by_each_command_itself() {
 fn ctrl_c_ends_the_shared_connections_too() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-connection-ctrl-c");
     ssh_that_shares_connections(&f);
-    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_ONCE, "\u{3}")]);
+    let (status, out) = sync_on_a_terminal(&f, &file, &[(ASKED_A, "\u{3}")]);
     // it ends as Ctrl-C ends any program
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     assert_eq!(signal, Some(libc::SIGINT), "{out}");
