@@ -6,25 +6,23 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 
 ## [Unreleased]
 
-### Added
+### Action required
 
-- `runyard status --all` shows every host of your declaration, one line each: ok, a pending reboot, a problem, out of reach, or not known. It asks all hosts at the same time and needs no sudo password. A host that does not answer within `status-timeout` seconds (a new key at the top of the declaration, 20 by default) is said to be out of reach. A host shows as not known until it runs this version. `status --json` has a new field, `reboot_pending`.
+- `job-network` is `isolated` by default (breaking): a job no longer reaches services on the host's `localhost`. To keep that, write `job-network = "shared"` in the host's `config` before you update.
+- Run `runyard sync` once more when the hosts run 0.24.0, and after you add or remove a host: it tells each host its share of GitHub's request limit (`github-share`).
 
-### Changed
+### Highlights
 
-- **Breaking:** `job-network` is `isolated` by default, and no longer experimental. Each runner has a network of its own, out to the internet through NAT only. A job's `localhost` is its own, so a job can no longer reach a service that runs on the host. This applies to every host whose declaration does not name `job-network`, from its update on. A host whose network uses the `/24` of `10.237.0.1`, or whose firewall drops forwarded traffic, brings no runner online, and `runyard doctor` says why. To keep the behavior of before, write `job-network = "shared"` in the host's `config` before the update.
-- A job no longer sees what runyard keeps about the host: the seats (`/run/runyard-seats`), what runyard-scout found on GitHub, and the records of past jobs (`/var/lib/runyard`). That state names the jobs of every repository the host serves, and a runner's unit now keeps it out of sight. What the job hooks need to know about their own runner (its seat, a stop for lack of memory, the stuck jobs of its repository) root writes to `/run/runyard-job`, readable by that runner's group only. runyard-scout's files are now in `/run/runyard-scout/out`. `status` and `doctor` read as before.
-- `runyard sync` asks for the sudo passwords of all hosts in a row, right after you confirm the plan. Before, each host asked for its own when its turn came, some of them minutes later. Each password is tried at once and sent to its own host only, and a wrong one is asked for again before the next host. An Enter typed before a question is no answer to it, an empty answer is asked for once more, and Enter alone then leaves that host out. The passwords are kept in memory while `sync` runs and are not stored. The hosts are then made ready and changed at the same time, without waiting for you.
-- The hosts of a declaration divide GitHub's request limit by their number, where each planned with a quarter of it before, and look for queued jobs one after the other instead of at the same moment. A host asks less often while all its seats have a job. `sync` writes the new setting `github-share` to each host that runs this version, so run it once more after the hosts are updated, and for all hosts whenever you add or remove one.
-- `runyard sync` reads the state of all hosts at the same time, not one after another, and says at the end how long its stages took.
-- `runyard sync` makes one SSH connection to each host and uses it for all its steps, where each step made its own before. `~/.ssh/config` is read once per host, for that connection, so a `Match exec` there no longer runs for every step. Over a slow way to a host (a relay, a jump host) the hosts are ready sooner.
-- `runyard sync` says what it does on each host while it makes them ready: the tokens, the build it copies and its size, and when the host is ready.
-- Commands over SSH wait up to 30 seconds for a connection, not 10. `runyard status --all` keeps its own limit (`status-timeout`).
-- Building runyard takes Rust 1.101 (`rust-toolchain.toml`). The prebuilt releases are not affected.
+- `runyard status --all` shows every host of your declaration, one line each.
+- `sync` asks for the sudo passwords of all hosts right after you confirm the plan, then changes all hosts at the same time without you.
+- `sync` makes one SSH connection to each host, so a slow way there costs less.
+- Hosts divide GitHub's request limit by their number, and ask less often while every seat has a job.
+- A job no longer sees what runyard keeps about the host, such as the jobs of other repositories.
+- Fixed: `status` ends with exit code 0 while a runner is between two jobs.
 
-### Fixed
+### Known issues
 
-- `runyard status` ends with exit code 0 while a runner is between two jobs. It ended with 1, as if something were wrong.
+- Jobs GitHub cancels as "not acquired": re-run them.
 
 ## [0.23.1] - 2026-12-29
 
