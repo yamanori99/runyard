@@ -3377,9 +3377,11 @@ fn an_enter_from_before_the_question_is_no_answer() {
 }
 
 /// The ssh of `two_hosts_and_a_sudo_without_a_password`, which can also hold a connection for
-/// others (-M) as the real one does: it stays, with its control socket, until it is told to end,
-/// and an ssh that is given that path connects by itself only when nothing is there. Each
-/// connection is a line of `connections`: the host, and `shared` or `own`.
+/// others (-M) as the real one does: it stays, listening on its control socket, until it is told
+/// to end, and an ssh that is given that path connects by itself only when nothing is there, or
+/// when the host refuses the session: with the file `one-session-<h>`, one beside the held one.
+/// To connect by itself, it needs its way there (ProxyCommand=false is none). Each connection is
+/// a line of `connections`: the host, and `shared` or `own`.
 fn ssh_that_shares_connections(f: &Fake) {
     let ssh = f.dir.join("bin/ssh");
     let host = "case \"$*\" in *host-a*) h=a ;; *) h=b ;; esac\n";
@@ -3392,12 +3394,29 @@ case "$*" in
   "-M "*)
     echo "$h shared" >> "$FAKE_DIR/connections"
     echo "$$ $p" >> "$FAKE_DIR/masters"
-    trap 'rm -f "$p"; exit 255' TERM
-    : > "$p"
-    while [ -e "$p" ]; do sleep 0.05; done
-    exit 255 ;;
+    # as ssh does: it listens before the socket has its name
+    exec perl -MSocket -e '
+      my $p = shift;
+      $SIG{TERM} = sub { unlink $p, "$p.new"; exit 255 };
+      my $s;
+      socket($s, PF_UNIX, SOCK_STREAM, 0) && bind($s, sockaddr_un("$p.new"))
+        && listen($s, 16) && rename("$p.new", $p) or die "$p: $!";
+      while (-e $p) {
+        vec(my $r = "", fileno($s), 1) = 1;
+        accept(my $c, $s) if select($r, undef, undef, 0.05) > 0;
+      }
+      exit 255' "$p" ;;
 esac
-[ -n "$p" ] && [ -e "$p" ] || echo "$h own" >> "$FAKE_DIR/connections"
+over=
+[ -z "$p" ] || [ ! -e "$p" ] || over=1
+if [ -n "$over" ] && [ -e "$FAKE_DIR/one-session-$h" ]; then
+  if kill -0 "$(cat "$FAKE_DIR/held-$h" 2>/dev/null)" 2>/dev/null; then over=; fi
+  case "$*" in *"echo held"*) echo $$ > "$FAKE_DIR/held-$h" ;; esac
+fi
+if [ -z "$over" ]; then
+  case "$*" in *ProxyCommand=false*) exit 255 ;; esac
+  echo "$h own" >> "$FAKE_DIR/connections"
+fi
 "#;
     fs::write(&ssh, text.replace(host, &format!("{host}{shares}"))).unwrap();
 }
@@ -3425,6 +3444,23 @@ fn connections_made(f: &Fake) -> Vec<String> {
     made
 }
 
+/// The calls to a host that hold a connection for others, and the rest of them, in order.
+fn masters_and_commands<'a>(calls: &'a str, host: &str) -> (Vec<&'a str>, Vec<&'a str>) {
+    calls
+        .lines()
+        .filter(|l| l.starts_with("ssh ") && l.contains(&format!(" -- {host}")))
+        .partition(|l| l.starts_with("ssh -M "))
+}
+
+/// Whether an ssh reads no configuration, and then cannot connect by itself either.
+fn without_config(call: &str) -> bool {
+    let (options, _) = call.split_once(" -- ").unwrap();
+    let no_file = options.contains(" -F /dev/null");
+    let no_way = options.contains(" -o ProxyCommand=false");
+    assert_eq!(no_file, no_way, "{call}");
+    no_file
+}
+
 #[test]
 fn a_sync_makes_one_connection_to_each_host() {
     let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-connection");
@@ -3436,6 +3472,38 @@ fn a_sync_makes_one_connection_to_each_host() {
     let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
     assert_eq!(calls.matches("sync-follow --events").count(), 2, "{calls}");
     assert!(!calls.contains("hunter-2"), "{calls}");
+    // the configuration is read for that connection only
+    for h in ["host-a", "host-b"] {
+        let (masters, commands) = masters_and_commands(&calls, h);
+        assert!(masters.len() == 1 && commands.len() > 3, "{calls}");
+        assert!(!without_config(masters[0]), "{calls}");
+        assert!(commands.iter().all(|c| without_config(c)), "{calls}");
+    }
+}
+
+#[test]
+fn a_host_that_refuses_a_session_beside_the_held_one_is_synced_too() {
+    let (f, file) = two_hosts_and_a_sudo_without_a_password("sync-one-session");
+    ssh_that_shares_connections(&f);
+    sudo_takes(&f, "hunter-2", "hunter-2");
+    fs::write(f.dir.join("one-session-a"), "").unwrap();
+    let (status, out) = sync_on_a_terminal(&f, &file, SAME_ON_BOTH);
+    assert!(status.success(), "{out}");
+    let made = connections_made(&f);
+    let count = |what: &str| made.iter().filter(|m| *m == what).count();
+    assert_eq!((count("a shared"), count("b shared")), (1, 1), "{made:?}");
+    assert!(count("a own") > 3 && count("b own") == 0, "{made:?}");
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    // tried once beside the held session; from then on ssh can connect by itself
+    let (_, commands) = masters_and_commands(&calls, "host-a");
+    let held = commands.iter().position(|c| c.contains("echo held"));
+    let (before, after) = commands.split_at(held.expect(&calls) + 1);
+    assert!(before.iter().all(|c| without_config(c)), "{calls}");
+    assert!(after[0].ends_with(" -- host-a true"), "{calls}");
+    assert!(without_config(after[0]) && after.len() > 4, "{calls}");
+    assert!(!after[1..].iter().any(|c| without_config(c)), "{calls}");
+    let (_, commands) = masters_and_commands(&calls, "host-b");
+    assert!(commands.iter().all(|c| without_config(c)), "{calls}");
 }
 
 #[test]
@@ -3456,6 +3524,18 @@ fn a_host_whose_shared_connection_ended_is_reached_by_each_command_itself() {
     let count = |what: &str| made.iter().filter(|m| *m == what).count();
     assert_eq!((count("a shared"), count("b shared")), (1, 1), "{made:?}");
     assert!(count("a own") > 3 && count("b own") == 0, "{made:?}");
+    // they read the configuration again, to find the way
+    let calls = fs::read_to_string(f.dir.join("calls.log")).unwrap();
+    let (_, commands) = masters_and_commands(&calls, "host-a");
+    // (the first line of what reads the state)
+    let read = commands
+        .iter()
+        .position(|c| c.contains("v=$(runyard --version"));
+    let after = &commands[read.expect(&calls) + 1..];
+    assert!(after.len() > 3, "{calls}");
+    assert!(!after.iter().any(|c| without_config(c)), "{calls}");
+    let (_, commands) = masters_and_commands(&calls, "host-b");
+    assert!(commands.iter().all(|c| without_config(c)), "{calls}");
 }
 
 #[test]
