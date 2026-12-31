@@ -9,6 +9,7 @@ To upgrade to any release: `runyard update`, then `runyard sync`. Extra steps ar
 ### Action required
 
 - `job-network` is `isolated` by default (breaking): a job no longer reaches services on the host's `localhost`. To keep that, write `job-network = "shared"` in the host's `config` before you update.
+- A host whose network uses the `/24` of `10.237.0.1`, or whose firewall drops forwarded traffic, brings no runner online with `isolated`; `runyard doctor` says why.
 - Run `runyard sync` once more when the hosts run 0.24.0, and after you add or remove a host: it tells each host its share of GitHub's request limit (`github-share`).
 
 ### Highlights
